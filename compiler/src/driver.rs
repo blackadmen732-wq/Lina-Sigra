@@ -4,8 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::BTreeSet;
+
+use crate::backend::{llvm, toolchain};
 use crate::diag::{render, render_json, Diags};
 use crate::semantic::collect::FsLoader;
+use crate::semantic::types::{effect_covers, FnId, FnKind};
 use crate::semantic::{analyze, Program};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -13,10 +17,17 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "Lina Sigra compiler
 
 usage:
-  sigra check [--json] FILE.sg           check a program without building it
-  sigra --version
-
-The other commands (build, run, effects, inspect, explain) are documented in `sigra help`.";
+  sigra check [--json] FILE.sg            check a program without building it
+  sigra build [options] FILE.sg           compile to a native executable
+      -o PATH          output path (default: the file name without .sg)
+      --debug          no optimisation (faster to compile)
+      --emit-ir        print the Sigra IR instead of building
+      --emit-llvm      print the LLVM IR instead of building
+      --link ARG       pass ARG to the linker (e.g. --link mylib.a, --link -lfoo)
+  sigra run [--allow EFFECTS | --allow-all] FILE.sg [ARGS...]
+                                          build and run; the program may only use the
+                                          effects granted (console is granted by default)
+  sigra --version";
 
 pub fn main(args: Vec<String>) -> i32 {
     match args.first().map(|s| s.as_str()) {
@@ -29,6 +40,8 @@ pub fn main(args: Vec<String>) -> i32 {
             0
         }
         Some("check") => cmd_check(&args[1..]),
+        Some("build") => cmd_build(&args[1..]),
+        Some("run") => cmd_run(&args[1..]),
         Some(other) => {
             eprintln!("sigra: unknown command `{}`\n\n{}", other, USAGE);
             2
@@ -108,5 +121,201 @@ fn cmd_check(args: &[String]) -> i32 {
             0
         }
         Err(c) => c,
+    }
+}
+
+/// Effects the program can actually perform: the effects of every built-in or foreign function
+/// reachable from `main`.
+pub fn footprint(prog: &Program) -> (BTreeSet<String>, Vec<FnId>) {
+    let mut seen = BTreeSet::new();
+    let mut effects = BTreeSet::new();
+    let mut foreign = Vec::new();
+    let mut stack: Vec<FnId> = prog.main.into_iter().collect();
+    while let Some(f) = stack.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        let fd = prog.func(f);
+        match &fd.kind {
+            FnKind::User(_) => {
+                if let Some(b) = prog.bodies.get(&f) {
+                    stack.extend(b.calls.iter().copied());
+                }
+            }
+            FnKind::Builtin(_) => effects.extend(fd.effects.iter().cloned()),
+            FnKind::Extern(..) => {
+                effects.extend(fd.effects.iter().cloned());
+                foreign.push(f);
+            }
+        }
+    }
+    (effects, foreign)
+}
+
+fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i).cloned().ok_or_else(|| format!("`{}` needs a value", flag))
+}
+
+fn build_exe(prog: &Program, out: &Path, debug: bool, link: &[String]) -> Result<(), String> {
+    let mut ir = crate::ir::lower::lower_program(prog);
+    crate::optimizer::optimize(&mut ir);
+    let ll = llvm::emit(&ir);
+    toolchain::link(&ll, out, if debug { toolchain::OptLevel::Debug } else { toolchain::OptLevel::Release }, link)
+}
+
+fn cmd_build(args: &[String]) -> i32 {
+    let mut file = None;
+    let mut out: Option<PathBuf> = None;
+    let (mut debug, mut emit_ir, mut emit_llvm) = (false, false, false);
+    let mut link = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r = match a {
+            "-o" => take_value(args, &mut i, a).map(|v| out = Some(PathBuf::from(v))),
+            "--debug" => {
+                debug = true;
+                Ok(())
+            }
+            "--release" => Ok(()),
+            "--emit-ir" => {
+                emit_ir = true;
+                Ok(())
+            }
+            "--emit-llvm" => {
+                emit_llvm = true;
+                Ok(())
+            }
+            "--link" => take_value(args, &mut i, a).map(|v| link.push(v)),
+            s if s.starts_with('-') => Err(format!("unknown option `{}`", s)),
+            s => {
+                file = Some(PathBuf::from(s));
+                Ok(())
+            }
+        };
+        if let Err(e) = r {
+            eprintln!("sigra build: {}", e);
+            return 2;
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        eprintln!("sigra build: give a source file");
+        return 2;
+    };
+    let prog = match analyze_file(&file, false) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    if emit_ir || emit_llvm {
+        let mut ir = crate::ir::lower::lower_program(&prog);
+        crate::optimizer::optimize(&mut ir);
+        if emit_ir {
+            print!("{}", crate::ir::print(&ir));
+        } else {
+            print!("{}", llvm::emit(&ir));
+        }
+        return 0;
+    }
+    let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out")));
+    match build_exe(&prog, &out, debug, &link) {
+        Ok(()) => {
+            let (effects, foreign) = footprint(&prog);
+            let fx: Vec<String> = effects.into_iter().collect();
+            eprintln!(
+                "sigra: built {} (effects: {}{})",
+                out.display(),
+                if fx.is_empty() { "none".to_string() } else { fx.join(", ") },
+                if foreign.is_empty() { String::new() } else { format!("; {} trusted foreign function{}", foreign.len(), if foreign.len() == 1 { "" } else { "s" }) }
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("error[E0702]: {}", e);
+            1
+        }
+    }
+}
+
+fn cmd_run(args: &[String]) -> i32 {
+    let mut granted: Vec<String> = vec!["console".into()];
+    let mut all = false;
+    let mut link = Vec::new();
+    let mut i = 0;
+    let mut file = None;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--allow" => match take_value(args, &mut i, a) {
+                Ok(v) => granted.extend(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
+                Err(e) => {
+                    eprintln!("sigra run: {}", e);
+                    return 2;
+                }
+            },
+            "--allow-all" => all = true,
+            "--link" => match take_value(args, &mut i, a) {
+                Ok(v) => link.push(v),
+                Err(e) => {
+                    eprintln!("sigra run: {}", e);
+                    return 2;
+                }
+            },
+            s if s.starts_with('-') && file.is_none() => {
+                eprintln!("sigra run: unknown option `{}`", s);
+                return 2;
+            }
+            s => {
+                file = Some(PathBuf::from(s));
+                i += 1;
+                break;
+            }
+        }
+        i += 1;
+    }
+    let program_args: Vec<String> = args[i.min(args.len())..].to_vec();
+    let Some(file) = file else {
+        eprintln!("sigra run: give a source file");
+        return 2;
+    };
+    let prog = match analyze_file(&file, false) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    let (effects, _) = footprint(&prog);
+    if !all {
+        let missing: Vec<&String> = effects.iter().filter(|e| !granted.iter().any(|g| effect_covers(g, e))).collect();
+        if !missing.is_empty() {
+            let list: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+            eprintln!(
+                "error[E0603]: the program uses effects that were not granted: {}\n  = help: grant them with `sigra run --allow {} {}`, or review them with `sigra effects {}`",
+                list.join(", "),
+                list.join(","),
+                file.display(),
+                file.display()
+            );
+            return 1;
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("sigra-run-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("sigra run: {}", e);
+        return 2;
+    }
+    let exe = dir.join(file.file_stem().and_then(|s| s.to_str()).unwrap_or("program"));
+    if let Err(e) = build_exe(&prog, &exe, false, &link) {
+        eprintln!("error[E0702]: {}", e);
+        let _ = std::fs::remove_dir_all(&dir);
+        return 1;
+    }
+    let status = std::process::Command::new(&exe).args(&program_args).status();
+    let _ = std::fs::remove_dir_all(&dir);
+    match status {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("sigra run: cannot start the program: {}", e);
+            1
+        }
     }
 }

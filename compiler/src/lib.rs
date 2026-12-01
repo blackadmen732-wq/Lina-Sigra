@@ -11,3 +11,6 @@ pub mod driver;
 pub mod diag;
 pub mod frontend;
 pub mod semantic;
+pub mod ir;
+pub mod optimizer;
+pub mod backend;

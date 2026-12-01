@@ -1,0 +1,659 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Lina Sigra runtime: the small amount of C that every compiled Sigra program links.
+//
+// Strings and lists are { ptr, len, cap }. A string with cap == 0 does not own its bytes
+// (string literals live in static memory); it is copied the first time it is changed.
+// Panics print a message with the Sigra source location and exit with status 101.
+// Generated code calls these functions with pointers and scalars only.
+
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    uint8_t *ptr;
+    int64_t len;
+    int64_t cap;
+} sg_str;
+
+typedef struct {
+    uint8_t *ptr;
+    int64_t len;
+    int64_t cap;
+} sg_list;
+
+typedef void (*sg_drop_fn)(void *);
+typedef void (*sg_clone_fn)(void *dst, const void *src);
+typedef int8_t (*sg_eq_fn)(const void *, const void *);
+typedef int32_t (*sg_cmp_fn)(const void *, const void *);
+typedef void (*sg_show_fn)(sg_str *buf, const void *value, int32_t mode);
+
+static int g_argc;
+static char **g_argv;
+
+#define NORETURN __attribute__((noreturn))
+
+// ----- failure -----------------------------------------------------------------------------
+
+NORETURN void sg_panic(const char *msg, int64_t len, const char *file, int32_t line, int32_t col) {
+    fflush(stdout);
+    fprintf(stderr, "panic at %s:%d:%d: %.*s\n", file, (int)line, (int)col, (int)len, msg);
+    exit(101);
+}
+
+NORETURN void sg_panic_str(const sg_str *msg, const char *file, int32_t line, int32_t col) {
+    sg_panic((const char *)msg->ptr, msg->len, file, line, col);
+}
+
+static NORETURN void panicf(const char *file, int32_t line, int32_t col, const char *fmt, long long a, long long b) {
+    char text[256];
+    int n = snprintf(text, sizeof text, fmt, a, b);
+    sg_panic(text, n, file, line, col);
+}
+
+NORETURN void sg_panic_index(int64_t index, int64_t len, const char *file, int32_t line, int32_t col) {
+    panicf(file, line, col, "index %lld is out of range for a list of length %lld", (long long)index, (long long)len);
+}
+
+static NORETURN void out_of_memory(void) {
+    fflush(stdout);
+    fputs("fatal: out of memory\n", stderr);
+    exit(102);
+}
+
+void *sg_alloc(int64_t size) {
+    void *p = malloc(size > 0 ? (size_t)size : 1);
+    if (!p) out_of_memory();
+    return p;
+}
+
+void sg_free(void *p) { free(p); }
+
+static void *grow(void *p, int64_t size) {
+    void *q = realloc(p, size > 0 ? (size_t)size : 1);
+    if (!q) out_of_memory();
+    return q;
+}
+
+NORETURN void sg_exit(int64_t code) {
+    fflush(stdout);
+    exit((int)code);
+}
+
+// ----- numbers -----------------------------------------------------------------------------
+
+int64_t sg_int_pow(int64_t base, int64_t exp, const char *file, int32_t line, int32_t col) {
+    if (exp < 0) panicf(file, line, col, "negative exponent %lld in Int.pow", (long long)exp, 0);
+    int64_t result = 1;
+    while (exp > 0) {
+        if (exp & 1) {
+            if (__builtin_mul_overflow(result, base, &result)) panicf(file, line, col, "integer overflow in Int.pow", 0, 0);
+        }
+        exp >>= 1;
+        if (exp > 0 && __builtin_mul_overflow(base, base, &base)) panicf(file, line, col, "integer overflow in Int.pow", 0, 0);
+    }
+    return result;
+}
+
+int64_t sg_float_to_int(double x, const char *file, int32_t line, int32_t col) {
+    if (isnan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
+        char text[128];
+        int n = snprintf(text, sizeof text, "Float %g does not fit in an Int", x);
+        sg_panic(text, n, file, line, col);
+    }
+    return (int64_t)x;
+}
+
+// ----- strings -----------------------------------------------------------------------------
+
+static void str_reserve(sg_str *s, int64_t extra) {
+    int64_t need = s->len + extra;
+    if (s->cap > 0 && need <= s->cap) return;
+    int64_t cap = s->cap > 0 ? s->cap : 16;
+    while (cap < need) cap *= 2;
+    if (s->cap > 0) {
+        s->ptr = grow(s->ptr, cap);
+    } else {
+        uint8_t *p = sg_alloc(cap);
+        if (s->len) memcpy(p, s->ptr, (size_t)s->len);
+        s->ptr = p;
+    }
+    s->cap = cap;
+}
+
+void sg_str_drop(sg_str *s) {
+    if (s->cap > 0) free(s->ptr);
+    s->ptr = NULL;
+    s->len = 0;
+    s->cap = 0;
+}
+
+void sg_str_clone(sg_str *d, const sg_str *s) {
+    if (s->cap == 0) {  // static data is shared, never freed
+        *d = *s;
+        return;
+    }
+    d->ptr = sg_alloc(s->len);
+    if (s->len) memcpy(d->ptr, s->ptr, (size_t)s->len);
+    d->len = s->len;
+    d->cap = s->len > 0 ? s->len : 1;
+}
+
+void sg_str_append_raw(sg_str *s, const char *p, int64_t n) {
+    if (n <= 0) return;
+    str_reserve(s, n);
+    memcpy(s->ptr + s->len, p, (size_t)n);
+    s->len += n;
+}
+
+void sg_str_append(sg_str *s, const sg_str *t) {
+    int64_t n = t->len;
+    if (n == 0) return;
+    if (s == t) {
+        str_reserve(s, n);
+        memcpy(s->ptr + s->len, s->ptr, (size_t)n);
+        s->len += n;
+        return;
+    }
+    str_reserve(s, n);
+    memcpy(s->ptr + s->len, t->ptr, (size_t)n);
+    s->len += n;
+}
+
+void sg_str_concat(sg_str *out, const sg_str *a, const sg_str *b) {
+    int64_t n = a->len + b->len;
+    sg_str r = {sg_alloc(n), 0, n > 0 ? n : 1};
+    if (a->len) memcpy(r.ptr, a->ptr, (size_t)a->len);
+    if (b->len) memcpy(r.ptr + a->len, b->ptr, (size_t)b->len);
+    r.len = n;
+    *out = r;
+}
+
+int8_t sg_str_eq(const sg_str *a, const sg_str *b) {
+    return a->len == b->len && (a->len == 0 || memcmp(a->ptr, b->ptr, (size_t)a->len) == 0);
+}
+
+int32_t sg_str_cmp(const sg_str *a, const sg_str *b) {
+    int64_t n = a->len < b->len ? a->len : b->len;
+    int c = n ? memcmp(a->ptr, b->ptr, (size_t)n) : 0;
+    if (c) return c < 0 ? -1 : 1;
+    return a->len < b->len ? -1 : (a->len > b->len ? 1 : 0);
+}
+
+int64_t sg_str_byte(const sg_str *s, int64_t i, const char *file, int32_t line, int32_t col) {
+    if (i < 0 || i >= s->len) panicf(file, line, col, "byte index %lld is out of range for a string of length %lld", (long long)i, (long long)s->len);
+    return s->ptr[i];
+}
+
+static void str_from(sg_str *out, const uint8_t *p, int64_t n) {
+    sg_str r = {NULL, 0, 0};
+    if (n > 0) {
+        r.ptr = sg_alloc(n);
+        memcpy(r.ptr, p, (size_t)n);
+        r.len = n;
+        r.cap = n;
+    }
+    *out = r;
+}
+
+void sg_str_slice(sg_str *out, const sg_str *s, int64_t a, int64_t b, const char *file, int32_t line, int32_t col) {
+    if (a < 0 || b < a || b > s->len) {
+        char text[160];
+        int n = snprintf(text, sizeof text, "slice %lld..%lld is out of range for a string of length %lld", (long long)a, (long long)b, (long long)s->len);
+        sg_panic(text, n, file, line, col);
+    }
+    str_from(out, s->ptr + a, b - a);
+}
+
+static int64_t find_from(const sg_str *s, const sg_str *t, int64_t from) {
+    if (t->len == 0) return from <= s->len ? from : -1;
+    for (int64_t i = from; i + t->len <= s->len; i++) {
+        if (s->ptr[i] == t->ptr[0] && memcmp(s->ptr + i, t->ptr, (size_t)t->len) == 0) return i;
+    }
+    return -1;
+}
+
+int64_t sg_str_find(const sg_str *s, const sg_str *t) { return find_from(s, t, 0); }
+int8_t sg_str_contains(const sg_str *s, const sg_str *t) { return find_from(s, t, 0) >= 0; }
+int8_t sg_str_starts_with(const sg_str *s, const sg_str *t) {
+    return t->len <= s->len && (t->len == 0 || memcmp(s->ptr, t->ptr, (size_t)t->len) == 0);
+}
+int8_t sg_str_ends_with(const sg_str *s, const sg_str *t) {
+    return t->len <= s->len && (t->len == 0 || memcmp(s->ptr + s->len - t->len, t->ptr, (size_t)t->len) == 0);
+}
+
+void sg_list_reserve(sg_list *l, int64_t extra, int64_t esize);
+
+static void list_push_str(sg_list *l, const uint8_t *p, int64_t n) {
+    sg_list_reserve(l, 1, (int64_t)sizeof(sg_str));
+    str_from((sg_str *)(l->ptr) + l->len, p, n);
+    l->len++;
+}
+
+void sg_str_split(sg_list *out, const sg_str *s, const sg_str *sep) {
+    sg_list r = {NULL, 0, 0};
+    if (sep->len == 0) {
+        for (int64_t i = 0; i < s->len; i++) list_push_str(&r, s->ptr + i, 1);
+        *out = r;
+        return;
+    }
+    int64_t start = 0;
+    for (;;) {
+        int64_t at = find_from(s, sep, start);
+        if (at < 0) break;
+        list_push_str(&r, s->ptr + start, at - start);
+        start = at + sep->len;
+    }
+    list_push_str(&r, s->ptr + start, s->len - start);
+    *out = r;
+}
+
+void sg_str_lines(sg_list *out, const sg_str *s) {
+    sg_list r = {NULL, 0, 0};
+    int64_t start = 0;
+    while (start < s->len) {
+        int64_t end = start;
+        while (end < s->len && s->ptr[end] != '\n') end++;
+        int64_t stop = end;
+        if (stop > start && s->ptr[stop - 1] == '\r') stop--;
+        list_push_str(&r, s->ptr + start, stop - start);
+        start = end + 1;
+    }
+    *out = r;
+}
+
+static int is_space(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
+void sg_str_trim(sg_str *out, const sg_str *s) {
+    int64_t a = 0, b = s->len;
+    while (a < b && is_space(s->ptr[a])) a++;
+    while (b > a && is_space(s->ptr[b - 1])) b--;
+    str_from(out, s->ptr + a, b - a);
+}
+
+void sg_str_to_upper(sg_str *out, const sg_str *s) {
+    str_from(out, s->ptr, s->len);
+    for (int64_t i = 0; i < out->len; i++) if (out->ptr[i] >= 'a' && out->ptr[i] <= 'z') out->ptr[i] -= 32;
+}
+
+void sg_str_to_lower(sg_str *out, const sg_str *s) {
+    str_from(out, s->ptr, s->len);
+    for (int64_t i = 0; i < out->len; i++) if (out->ptr[i] >= 'A' && out->ptr[i] <= 'Z') out->ptr[i] += 32;
+}
+
+int8_t sg_str_parse_int(const sg_str *s, int64_t *out) {
+    int64_t i = 0, n = s->len;
+    int neg = 0;
+    if (n == 0) return 0;
+    if (s->ptr[0] == '+' || s->ptr[0] == '-') {
+        neg = s->ptr[0] == '-';
+        i = 1;
+    }
+    if (i == n) return 0;
+    int64_t v = 0;
+    for (; i < n; i++) {
+        uint8_t c = s->ptr[i];
+        if (c == '_' && i > 0 && i + 1 < n) continue;
+        if (c < '0' || c > '9') return 0;
+        if (__builtin_mul_overflow(v, 10, &v)) return 0;
+        if (neg ? __builtin_sub_overflow(v, (int64_t)(c - '0'), &v) : __builtin_add_overflow(v, (int64_t)(c - '0'), &v)) return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+int8_t sg_str_parse_float(const sg_str *s, double *out) {
+    if (s->len == 0 || s->len > 400) return 0;
+    char tmp[401];
+    memcpy(tmp, s->ptr, (size_t)s->len);
+    tmp[s->len] = 0;
+    if (is_space((uint8_t)tmp[0])) return 0;
+    char *end = NULL;
+    errno = 0;
+    double v = strtod(tmp, &end);
+    if (end != tmp + s->len) return 0;
+    *out = v;
+    return 1;
+}
+
+void sg_str_repeat(sg_str *out, const sg_str *s, int64_t times, const char *file, int32_t line, int32_t col) {
+    int64_t total;
+    if (times < 0) panicf(file, line, col, "cannot repeat a string %lld times", (long long)times, 0);
+    if (__builtin_mul_overflow(s->len, times, &total)) panicf(file, line, col, "repeated string would be too long", 0, 0);
+    sg_str r = {NULL, 0, 0};
+    if (total > 0) {
+        r.ptr = sg_alloc(total);
+        for (int64_t i = 0; i < times; i++) memcpy(r.ptr + i * s->len, s->ptr, (size_t)s->len);
+        r.len = total;
+        r.cap = total;
+    }
+    *out = r;
+}
+
+void sg_str_from_byte(sg_str *out, int64_t b, const char *file, int32_t line, int32_t col) {
+    if (b < 0 || b > 255) panicf(file, line, col, "byte value %lld is out of range 0..=255", (long long)b, 0);
+    uint8_t c = (uint8_t)b;
+    str_from(out, &c, 1);
+}
+
+// ----- text formatting ---------------------------------------------------------------------
+
+void sg_show_int(sg_str *buf, int64_t v) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof tmp, "%lld", (long long)v);
+    sg_str_append_raw(buf, tmp, n);
+}
+
+// Shortest representation that reads back as the same double, in Python's repr style:
+// positional notation for exponents from -4 to 15, otherwise scientific; integral values keep
+// a ".0" so a Float never looks like an Int.
+static int float_repr(char *out, size_t cap, double v) {
+    if (isnan(v)) return snprintf(out, cap, "NaN");
+    if (isinf(v)) return snprintf(out, cap, v > 0 ? "inf" : "-inf");
+    char e[48];
+    int p;
+    for (p = 1; p <= 17; p++) {
+        snprintf(e, sizeof e, "%.*e", p - 1, v);
+        if (strtod(e, NULL) == v) break;
+    }
+    // e looks like "-d.ddde+XX"
+    char digits[32];
+    int nd = 0, i = 0, neg = 0;
+    if (e[0] == '-') {
+        neg = 1;
+        i = 1;
+    }
+    for (; e[i] && e[i] != 'e'; i++)
+        if (e[i] >= '0' && e[i] <= '9') digits[nd++] = e[i];
+    int exp = atoi(e + i + 1);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    digits[nd] = 0;
+    int k = 0;
+    if (neg) out[k++] = '-';
+    if (exp >= -4 && exp < 16) {
+        if (exp >= 0) {
+            for (int j = 0; j <= exp; j++) out[k++] = j < nd ? digits[j] : '0';
+            out[k++] = '.';
+            if (exp + 1 < nd)
+                for (int j = exp + 1; j < nd; j++) out[k++] = digits[j];
+            else
+                out[k++] = '0';
+        } else {
+            out[k++] = '0';
+            out[k++] = '.';
+            for (int j = 0; j < -exp - 1; j++) out[k++] = '0';
+            for (int j = 0; j < nd; j++) out[k++] = digits[j];
+        }
+        out[k] = 0;
+        return k;
+    }
+    out[k++] = digits[0];
+    if (nd > 1) {
+        out[k++] = '.';
+        for (int j = 1; j < nd; j++) out[k++] = digits[j];
+    }
+    k += snprintf(out + k, cap - (size_t)k, "e%c%02d", exp < 0 ? '-' : '+', exp < 0 ? -exp : exp);
+    return k;
+}
+
+void sg_show_float(sg_str *buf, double v, int32_t mode) {
+    char tmp[400];
+    int n;
+    if (mode >= 100) {
+        if (isnan(v)) n = snprintf(tmp, sizeof tmp, "NaN");
+        else if (isinf(v)) n = snprintf(tmp, sizeof tmp, v > 0 ? "inf" : "-inf");
+        else n = snprintf(tmp, sizeof tmp, "%.*f", (int)(mode - 100), v);
+    } else {
+        n = float_repr(tmp, sizeof tmp, v);
+    }
+    sg_str_append_raw(buf, tmp, n);
+}
+
+void sg_show_bool(sg_str *buf, int8_t v) {
+    if (v) sg_str_append_raw(buf, "true", 4);
+    else sg_str_append_raw(buf, "false", 5);
+}
+
+void sg_show_str(sg_str *buf, const sg_str *s, int32_t mode) {
+    if (mode != 1) {
+        sg_str_append(buf, s);
+        return;
+    }
+    sg_str_append_raw(buf, "\"", 1);
+    for (int64_t i = 0; i < s->len; i++) {
+        uint8_t c = s->ptr[i];
+        char tmp[16];
+        switch (c) {
+        case '"': sg_str_append_raw(buf, "\\\"", 2); break;
+        case '\\': sg_str_append_raw(buf, "\\\\", 2); break;
+        case '\n': sg_str_append_raw(buf, "\\n", 2); break;
+        case '\t': sg_str_append_raw(buf, "\\t", 2); break;
+        case '\r': sg_str_append_raw(buf, "\\r", 2); break;
+        case 0: sg_str_append_raw(buf, "\\0", 2); break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                int n = snprintf(tmp, sizeof tmp, "\\u{%x}", c);
+                sg_str_append_raw(buf, tmp, n);
+            } else {
+                sg_str_append_raw(buf, (const char *)&c, 1);
+            }
+        }
+    }
+    sg_str_append_raw(buf, "\"", 1);
+}
+
+void sg_show_list(sg_str *buf, const sg_list *l, int64_t esize, sg_show_fn show) {
+    sg_str_append_raw(buf, "[", 1);
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) sg_str_append_raw(buf, ", ", 2);
+        show(buf, l->ptr + i * esize, 1);
+    }
+    sg_str_append_raw(buf, "]", 1);
+}
+
+// ----- console, environment, clock ---------------------------------------------------------
+
+void sg_print(const sg_str *s, int32_t newline, int32_t to_stderr) {
+    FILE *f = to_stderr ? stderr : stdout;
+    if (to_stderr) fflush(stdout);
+    if (s->len) fwrite(s->ptr, 1, (size_t)s->len, f);
+    if (newline) fputc('\n', f);
+}
+
+int8_t sg_read_line(sg_str *out) {
+    fflush(stdout);
+    sg_str r = {NULL, 0, 0};
+    int c, any = 0;
+    while ((c = fgetc(stdin)) != EOF) {
+        any = 1;
+        if (c == '\n') break;
+        char ch = (char)c;
+        sg_str_append_raw(&r, &ch, 1);
+    }
+    if (!any) {
+        *out = r;
+        return 0;
+    }
+    if (r.len && r.ptr[r.len - 1] == '\r') r.len--;
+    *out = r;
+    return 1;
+}
+
+void sg_args(sg_list *out) {
+    sg_list r = {NULL, 0, 0};
+    for (int i = 1; i < g_argc; i++) list_push_str(&r, (const uint8_t *)g_argv[i], (int64_t)strlen(g_argv[i]));
+    *out = r;
+}
+
+int64_t sg_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// ----- lists -------------------------------------------------------------------------------
+
+void sg_list_init(sg_list *l, int64_t n, int64_t esize) {
+    l->ptr = n ? sg_alloc(n * esize) : NULL;
+    l->len = n;
+    l->cap = n;
+}
+
+void sg_list_with_capacity(sg_list *l, int64_t n, int64_t esize, const char *file, int32_t line, int32_t col) {
+    if (n < 0) panicf(file, line, col, "negative list capacity %lld", (long long)n, 0);
+    l->ptr = n ? sg_alloc(n * esize) : NULL;
+    l->len = 0;
+    l->cap = n;
+}
+
+void sg_list_filled(sg_list *l, int64_t n, const void *x, int64_t esize, sg_clone_fn clone, const char *file, int32_t line, int32_t col) {
+    if (n < 0) panicf(file, line, col, "cannot create a list of %lld values", (long long)n, 0);
+    sg_list_init(l, n, esize);
+    for (int64_t i = 0; i < n; i++) {
+        if (clone) clone(l->ptr + i * esize, x);
+        else memcpy(l->ptr + i * esize, x, (size_t)esize);
+    }
+}
+
+void sg_list_reserve(sg_list *l, int64_t extra, int64_t esize) {
+    int64_t need = l->len + extra;
+    if (need <= l->cap) return;
+    int64_t cap = l->cap * 2;
+    if (cap < 4) cap = 4;
+    if (cap < need) cap = need;
+    l->ptr = grow(l->ptr, cap * esize);
+    l->cap = cap;
+}
+
+void *sg_list_insert_slot(sg_list *l, int64_t i, int64_t esize, const char *file, int32_t line, int32_t col) {
+    if (i < 0 || i > l->len) panicf(file, line, col, "insertion index %lld is out of range for a list of length %lld", (long long)i, (long long)l->len);
+    sg_list_reserve(l, 1, esize);
+    memmove(l->ptr + (i + 1) * esize, l->ptr + i * esize, (size_t)((l->len - i) * esize));
+    l->len++;
+    return l->ptr + i * esize;
+}
+
+void sg_list_remove_slot(sg_list *l, int64_t i, void *out, int64_t esize, const char *file, int32_t line, int32_t col) {
+    if (i < 0 || i >= l->len) panicf(file, line, col, "removal index %lld is out of range for a list of length %lld", (long long)i, (long long)l->len);
+    memcpy(out, l->ptr + i * esize, (size_t)esize);
+    memmove(l->ptr + i * esize, l->ptr + (i + 1) * esize, (size_t)((l->len - i - 1) * esize));
+    l->len--;
+}
+
+void sg_list_clear(sg_list *l, int64_t esize, sg_drop_fn drop) {
+    if (drop)
+        for (int64_t i = 0; i < l->len; i++) drop(l->ptr + i * esize);
+    l->len = 0;
+}
+
+void sg_list_free(sg_list *l) {
+    free(l->ptr);
+    l->ptr = NULL;
+    l->len = 0;
+    l->cap = 0;
+}
+
+void sg_list_clone(sg_list *d, const sg_list *s, int64_t esize, sg_clone_fn clone) {
+    sg_list_init(d, s->len, esize);
+    if (clone) {
+        for (int64_t i = 0; i < s->len; i++) clone(d->ptr + i * esize, s->ptr + i * esize);
+    } else if (s->len) {
+        memcpy(d->ptr, s->ptr, (size_t)(s->len * esize));
+    }
+}
+
+int8_t sg_list_eq(const sg_list *a, const sg_list *b, int64_t esize, sg_eq_fn eq) {
+    if (a->len != b->len) return 0;
+    for (int64_t i = 0; i < a->len; i++)
+        if (!eq(a->ptr + i * esize, b->ptr + i * esize)) return 0;
+    return 1;
+}
+
+int64_t sg_list_index_of(const sg_list *l, const void *x, int64_t esize, sg_eq_fn eq) {
+    for (int64_t i = 0; i < l->len; i++)
+        if (eq(l->ptr + i * esize, x)) return i;
+    return -1;
+}
+
+void sg_list_reverse(sg_list *l, int64_t esize) {
+    uint8_t tmp[256];
+    uint8_t *t = esize <= 256 ? tmp : sg_alloc(esize);
+    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {
+        memcpy(t, l->ptr + i * esize, (size_t)esize);
+        memcpy(l->ptr + i * esize, l->ptr + j * esize, (size_t)esize);
+        memcpy(l->ptr + j * esize, t, (size_t)esize);
+    }
+    if (t != tmp) free(t);
+}
+
+void sg_list_swap(sg_list *l, int64_t i, int64_t j, int64_t esize, const char *file, int32_t line, int32_t col) {
+    if (i < 0 || i >= l->len) sg_panic_index(i, l->len, file, line, col);
+    if (j < 0 || j >= l->len) sg_panic_index(j, l->len, file, line, col);
+    if (i == j) return;
+    uint8_t tmp[256];
+    uint8_t *t = esize <= 256 ? tmp : sg_alloc(esize);
+    memcpy(t, l->ptr + i * esize, (size_t)esize);
+    memcpy(l->ptr + i * esize, l->ptr + j * esize, (size_t)esize);
+    memcpy(l->ptr + j * esize, t, (size_t)esize);
+    if (t != tmp) free(t);
+}
+
+// Stable bottom-up merge sort, so equal elements keep their order on every platform.
+void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
+    int64_t n = l->len;
+    if (n < 2) return;
+    uint8_t *a = l->ptr, *b = sg_alloc(n * esize);
+    for (int64_t width = 1; width < n; width *= 2) {
+        for (int64_t lo = 0; lo < n; lo += 2 * width) {
+            int64_t mid = lo + width < n ? lo + width : n;
+            int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int64_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (cmp(a + j * esize, a + i * esize) < 0) memcpy(b + (k++) * esize, a + (j++) * esize, (size_t)esize);
+                else memcpy(b + (k++) * esize, a + (i++) * esize, (size_t)esize);
+            }
+            if (i < mid) memcpy(b + k * esize, a + i * esize, (size_t)((mid - i) * esize)), k += mid - i;
+            if (j < hi) memcpy(b + k * esize, a + j * esize, (size_t)((hi - j) * esize));
+        }
+        uint8_t *t = a;
+        a = b;
+        b = t;
+    }
+    if (a != l->ptr) {
+        memcpy(l->ptr, a, (size_t)(n * esize));
+        free(a);
+    } else {
+        free(b);
+    }
+}
+
+void sg_list_join(sg_str *out, const sg_list *l, const sg_str *sep) {
+    sg_str r = {NULL, 0, 0};
+    const sg_str *items = (const sg_str *)l->ptr;
+    for (int64_t i = 0; i < l->len; i++) {
+        if (i) sg_str_append(&r, sep);
+        sg_str_append(&r, &items[i]);
+    }
+    *out = r;
+}
+
+// ----- entry -------------------------------------------------------------------------------
+
+extern int32_t sigra_main(void);
+
+int main(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+    static char outbuf[1 << 16];
+    setvbuf(stdout, outbuf, isatty(1) ? _IOLBF : _IOFBF, sizeof outbuf);
+    int32_t r = sigra_main();
+    fflush(stdout);
+    return r;
+}
