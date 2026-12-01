@@ -80,4 +80,4 @@ identified by a saved receipt to replay it.
 
 ## License
 
-Same as the repository: AGPL-3.0-only, copyright (c) 2026 Jahf Mark Aldonza. See `../LICENSE` and `../README.md`.
+Same as the repository: Apache License 2.0, copyright (c) 2026 Jahf Mark Aldonza. See `../LICENSE`, `../NOTICE` and `../README.md`.

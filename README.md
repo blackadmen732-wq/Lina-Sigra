@@ -14,17 +14,23 @@ now lives, unchanged and runnable, in [`preview/`](preview/README.md):
 
 Copyright (c) 2026 Jahf Mark Aldonza.
 
-Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only); see `LICENSE`. In short:
-you may use, study, change and share this code; if you share it or a changed version, or run a changed version
-for others over a network, you must make the full source available under the same license, keep this copyright
-notice, and mark what you changed. The license also includes a patent grant.
+Licensed under the Apache License, Version 2.0; see `LICENSE` and `NOTICE`. In short, you may use, change and
+share this code, including in commercial and closed-source products, provided you keep the copyright and
+license notices and mark files you changed. The license includes an express patent grant. Programs you write in
+Sigra and compile with this compiler are yours, under any license you choose.
 
-For a different license (for example, to use Lina Sigra inside a closed product), contact the copyright holder.
+Contributors keep the copyright in their contributions and license them under the same terms; see
+`CONTRIBUTING.md`.
 
-This covers this repository only (Sigra Code, Sigra Wire and the word registry). EdgeBot, its strategies and
-its Decision Replay are not part of it.
+License history: until 2026-12-01 this repository was published under AGPL-3.0-only (and briefly under MIT).
+Copies obtained under those licenses keep those terms. From 2026-12-01 the repository is licensed under
+Apache-2.0.
+
+This covers this repository only (the compiler, runtime, standard library, specification, Sigra Wire, the word
+registry and the preview). EdgeBot, its strategies and its Decision Replay are not part of it.
 
 ## Trademark
 
-"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza. The license covers the code,
-not the names: a changed version must not be presented as the official Lina Sigra.
+"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza. The Apache License does not
+grant permission to use these names (section 6): a changed version must not be presented as the official
+Lina Sigra.

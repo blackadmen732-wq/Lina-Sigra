@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Jahf Mark Aldonza
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: Apache-2.0
 import json
 from pathlib import Path
 import unittest

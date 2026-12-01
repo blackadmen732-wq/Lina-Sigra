@@ -148,14 +148,14 @@ Choices that follow from "familiar":
 
 ```
 source (.sg)
-  -> frontend   lexer -> parser -> AST, with spans                    sigra-core/compiler/src/frontend
-  -> semantic   name resolution -> type inference & checking ->       sigra-core/compiler/src/semantic
+  -> frontend   lexer -> parser -> AST, with spans                    compiler/src/frontend
+  -> semantic   name resolution -> type inference & checking ->       compiler/src/semantic
                 ownership & borrow checking -> effect checking
-  -> ir         lowering to Sigra IR: typed, monomorphic,              sigra-core/compiler/src/ir
+  -> ir         lowering to Sigra IR: typed, monomorphic,              compiler/src/ir
                 explicit temporaries, moves and drops
-  -> optimizer  passes on Sigra IR (constant folding, dead code)      sigra-core/compiler/src/optimizer
-  -> backend    Sigra IR -> LLVM IR -> clang/LLVM -> native code       sigra-core/compiler/src/backend
-  + runtime     small C runtime: allocation, String/List, panics       sigra-core/runtime
+  -> optimizer  passes on Sigra IR (constant folding, dead code)      compiler/src/optimizer
+  -> backend    Sigra IR -> LLVM IR -> clang/LLVM -> native code       compiler/src/backend
+  + runtime     small C runtime: allocation, String/List, panics       runtime
 ```
 
 Decisions:

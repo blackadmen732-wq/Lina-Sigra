@@ -19,7 +19,7 @@ Recommendation, now carried out on this branch:
 - Keep the prototype running, unchanged, in `preview/`.
 - Carry its good parts forward: Wire, the registry, its testing discipline, and host-set limits.
 - Build the permanent language as a compiled, statically typed language with its own
-  specification (`spec/SPEC.md`), its own IR, and an LLVM-based native compiler (`sigra-core/`).
+  specification (`spec/SPEC.md`), its own IR, and an LLVM-based native compiler (`compiler/`, `runtime/`, `stdlib/`).
 - Number the new milestone **0.3**. `VERSION = "0.2.0"` has already shipped in the preview, so
   reusing "0.2" would give two different things the same version number.
 
