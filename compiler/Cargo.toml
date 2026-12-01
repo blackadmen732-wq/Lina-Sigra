@@ -1,0 +1,21 @@
+[package]
+name = "sigra"
+version = "0.3.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "The Lina Sigra compiler: frontend, semantic analysis, Sigra IR, optimizer and LLVM backend"
+publish = false
+
+[lib]
+name = "sigra"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sigra"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

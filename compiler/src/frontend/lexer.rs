@@ -1,0 +1,874 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//! The lexer: source text to tokens.
+//!
+//! Statements end at the end of a line. The lexer emits a `Newline` token only where a line break
+//! can end a statement: outside `(...)` and `[...]`, after a token that can end an expression, and
+//! not when the next line starts with `.` (a method chain).
+
+use crate::diag::{Diagnostic, FileId, Span};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Int(u128),
+    Float(f64),
+    Str(String),
+    FStr(Vec<FPart>),
+    // keywords
+    Fn,
+    Let,
+    Var,
+    If,
+    Else,
+    While,
+    For,
+    In,
+    Break,
+    Continue,
+    Return,
+    Match,
+    Struct,
+    Enum,
+    Impl,
+    Import,
+    Pub,
+    True,
+    False,
+    Uses,
+    Own,
+    Mut,
+    SelfValue,
+    SelfType,
+    Const,
+    As,
+    Extern,
+    Requires,
+    Ensures,
+    Underscore,
+    // punctuation
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    Dot,
+    DotDot,
+    DotDotEq,
+    Arrow,
+    FatArrow,
+    Question,
+    Assign,
+    PlusAssign,
+    MinusAssign,
+    StarAssign,
+    SlashAssign,
+    PercentAssign,
+    EqEq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    AndAnd,
+    OrOr,
+    Bang,
+    Amp,
+    Pipe,
+    Caret,
+    Shl,
+    Shr,
+    Newline,
+    Eof,
+}
+
+/// A piece of an f-string: literal text, or an embedded expression given by its byte range in
+/// the source file (the parser lexes and parses it).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FPart {
+    Lit(String),
+    Expr { lo: u32, hi: u32, spec: FSpec, span: Span },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FSpec {
+    Display,
+    Debug,
+    Fixed(u8),
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+}
+
+/// Words reserved for planned features. Using one as a name is error E0207.
+pub const RESERVED: &[&str] = &[
+    "agent", "async", "await", "defer", "dyn", "loop", "move", "ref", "region", "scope", "spawn", "static",
+    "super", "trait", "type", "unsafe", "where", "yield",
+];
+
+pub fn keyword(word: &str) -> Option<Tok> {
+    Some(match word {
+        "fn" => Tok::Fn,
+        "let" => Tok::Let,
+        "var" => Tok::Var,
+        "if" => Tok::If,
+        "else" => Tok::Else,
+        "while" => Tok::While,
+        "for" => Tok::For,
+        "in" => Tok::In,
+        "break" => Tok::Break,
+        "continue" => Tok::Continue,
+        "return" => Tok::Return,
+        "match" => Tok::Match,
+        "struct" => Tok::Struct,
+        "enum" => Tok::Enum,
+        "impl" => Tok::Impl,
+        "import" => Tok::Import,
+        "pub" => Tok::Pub,
+        "true" => Tok::True,
+        "false" => Tok::False,
+        "uses" => Tok::Uses,
+        "own" => Tok::Own,
+        "mut" => Tok::Mut,
+        "self" => Tok::SelfValue,
+        "Self" => Tok::SelfType,
+        "const" => Tok::Const,
+        "as" => Tok::As,
+        "extern" => Tok::Extern,
+        "requires" => Tok::Requires,
+        "ensures" => Tok::Ensures,
+        "_" => Tok::Underscore,
+        _ => return None,
+    })
+}
+
+/// A human-readable description of a token, for error messages.
+pub fn describe(t: &Tok) -> String {
+    match t {
+        Tok::Ident(s) => format!("`{}`", s),
+        Tok::Int(v) => format!("`{}`", v),
+        Tok::Float(v) => format!("`{}`", v),
+        Tok::Str(_) => "a string".into(),
+        Tok::FStr(_) => "an f-string".into(),
+        Tok::Newline => "end of line".into(),
+        Tok::Eof => "end of file".into(),
+        other => format!("`{}`", spelling(other)),
+    }
+}
+
+pub fn spelling(t: &Tok) -> &'static str {
+    match t {
+        Tok::Fn => "fn",
+        Tok::Let => "let",
+        Tok::Var => "var",
+        Tok::If => "if",
+        Tok::Else => "else",
+        Tok::While => "while",
+        Tok::For => "for",
+        Tok::In => "in",
+        Tok::Break => "break",
+        Tok::Continue => "continue",
+        Tok::Return => "return",
+        Tok::Match => "match",
+        Tok::Struct => "struct",
+        Tok::Enum => "enum",
+        Tok::Impl => "impl",
+        Tok::Import => "import",
+        Tok::Pub => "pub",
+        Tok::True => "true",
+        Tok::False => "false",
+        Tok::Uses => "uses",
+        Tok::Own => "own",
+        Tok::Mut => "mut",
+        Tok::SelfValue => "self",
+        Tok::SelfType => "Self",
+        Tok::Const => "const",
+        Tok::As => "as",
+        Tok::Extern => "extern",
+        Tok::Requires => "requires",
+        Tok::Ensures => "ensures",
+        Tok::Underscore => "_",
+        Tok::LParen => "(",
+        Tok::RParen => ")",
+        Tok::LBrace => "{",
+        Tok::RBrace => "}",
+        Tok::LBracket => "[",
+        Tok::RBracket => "]",
+        Tok::Comma => ",",
+        Tok::Colon => ":",
+        Tok::Dot => ".",
+        Tok::DotDot => "..",
+        Tok::DotDotEq => "..=",
+        Tok::Arrow => "->",
+        Tok::FatArrow => "=>",
+        Tok::Question => "?",
+        Tok::Assign => "=",
+        Tok::PlusAssign => "+=",
+        Tok::MinusAssign => "-=",
+        Tok::StarAssign => "*=",
+        Tok::SlashAssign => "/=",
+        Tok::PercentAssign => "%=",
+        Tok::EqEq => "==",
+        Tok::NotEq => "!=",
+        Tok::Lt => "<",
+        Tok::Le => "<=",
+        Tok::Gt => ">",
+        Tok::Ge => ">=",
+        Tok::Plus => "+",
+        Tok::Minus => "-",
+        Tok::Star => "*",
+        Tok::Slash => "/",
+        Tok::Percent => "%",
+        Tok::AndAnd => "&&",
+        Tok::OrOr => "||",
+        Tok::Bang => "!",
+        Tok::Amp => "&",
+        Tok::Pipe => "|",
+        Tok::Caret => "^",
+        Tok::Shl => "<<",
+        Tok::Shr => ">>",
+        Tok::Newline => "newline",
+        Tok::Eof => "end of file",
+        Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::FStr(_) => "literal",
+    }
+}
+
+fn ends_statement(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Ident(_)
+            | Tok::Int(_)
+            | Tok::Float(_)
+            | Tok::Str(_)
+            | Tok::FStr(_)
+            | Tok::True
+            | Tok::False
+            | Tok::SelfValue
+            | Tok::SelfType
+            | Tok::RParen
+            | Tok::RBracket
+            | Tok::RBrace
+            | Tok::Question
+            | Tok::Break
+            | Tok::Continue
+            | Tok::Return
+    )
+}
+
+struct Lexer<'a> {
+    text: &'a str,
+    src: &'a [u8],
+    pos: usize,
+    end: usize,
+    file: FileId,
+    out: Vec<Token>,
+    brackets: Vec<u8>,
+    diags: Vec<Diagnostic>,
+}
+
+/// Lex a whole file.
+pub fn lex(text: &str, file: FileId) -> (Vec<Token>, Vec<Diagnostic>) {
+    lex_range(text, file, 0, text.len(), false)
+}
+
+/// Lex `text[lo..hi]`. With `nested`, line breaks are never significant (used for the
+/// expressions inside f-strings).
+pub fn lex_range(text: &str, file: FileId, lo: usize, hi: usize, nested: bool) -> (Vec<Token>, Vec<Diagnostic>) {
+    let mut lx = Lexer {
+        text,
+        src: text.as_bytes(),
+        pos: lo,
+        end: hi,
+        file,
+        out: Vec::new(),
+        brackets: if nested { vec![b'('] } else { Vec::new() },
+        diags: Vec::new(),
+    };
+    lx.run();
+    let eof = Span::new(file, hi as u32, hi as u32);
+    if !nested {
+        if let Some(last) = lx.out.last() {
+            if ends_statement(&last.tok) {
+                lx.out.push(Token { tok: Tok::Newline, span: eof });
+            }
+        }
+    }
+    lx.out.push(Token { tok: Tok::Eof, span: eof });
+    (lx.out, lx.diags)
+}
+
+impl<'a> Lexer<'a> {
+    fn peek(&self, k: usize) -> u8 {
+        let i = self.pos + k;
+        if i < self.end {
+            self.src[i]
+        } else {
+            0
+        }
+    }
+
+    fn span(&self, lo: usize, hi: usize) -> Span {
+        Span::new(self.file, lo as u32, hi as u32)
+    }
+
+    fn push(&mut self, tok: Tok, lo: usize) {
+        let span = self.span(lo, self.pos);
+        self.out.push(Token { tok, span });
+    }
+
+    fn error(&mut self, code: &'static str, lo: usize, hi: usize, msg: impl Into<String>) -> Diagnostic {
+        let d = Diagnostic::error(code, self.span(lo, hi.max(lo + 1).min(self.end.max(lo + 1))), msg);
+        d
+    }
+
+    fn run(&mut self) {
+        while self.pos < self.end {
+            let c = self.src[self.pos];
+            match c {
+                b' ' | b'\t' | b'\r' => self.pos += 1,
+                b'\n' => {
+                    self.newline(self.pos);
+                    self.pos += 1;
+                }
+                b'/' if self.peek(1) == b'/' => {
+                    while self.pos < self.end && self.src[self.pos] != b'\n' {
+                        self.pos += 1;
+                    }
+                }
+                b'/' if self.peek(1) == b'*' => self.block_comment(),
+                b'0'..=b'9' => self.number(),
+                b'"' => {
+                    let lo = self.pos;
+                    let s = self.string();
+                    self.push(Tok::Str(s), lo);
+                }
+                b'f' if self.peek(1) == b'"' && !self.ident_char_before() => self.fstring(),
+                c if c == b'_' || c.is_ascii_alphabetic() => self.ident(),
+                _ => self.punct(),
+            }
+        }
+    }
+
+    fn ident_char_before(&self) -> bool {
+        self.pos > 0 && {
+            let b = self.src[self.pos - 1];
+            b == b'_' || b.is_ascii_alphanumeric()
+        }
+    }
+
+    fn newline(&mut self, at: usize) {
+        if let Some(&top) = self.brackets.last() {
+            if top != b'{' {
+                return;
+            }
+        }
+        match self.out.last() {
+            Some(t) if ends_statement(&t.tok) => {}
+            _ => return,
+        }
+        if self.next_line_starts_with_dot(at + 1) {
+            return;
+        }
+        let span = self.span(at, at + 1);
+        self.out.push(Token { tok: Tok::Newline, span });
+    }
+
+    /// Does the next significant character (skipping blank space, line breaks and comments)
+    /// start a `.method` continuation?
+    fn next_line_starts_with_dot(&self, mut i: usize) -> bool {
+        while i < self.end {
+            let c = self.src[i];
+            if c == b' ' || c == b'\t' || c == b'\r' || c == b'\n' {
+                i += 1;
+            } else if c == b'/' && i + 1 < self.end && self.src[i + 1] == b'/' {
+                while i < self.end && self.src[i] != b'\n' {
+                    i += 1;
+                }
+            } else if c == b'/' && i + 1 < self.end && self.src[i + 1] == b'*' {
+                let mut depth = 0;
+                while i < self.end {
+                    if self.src[i] == b'/' && i + 1 < self.end && self.src[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if self.src[i] == b'*' && i + 1 < self.end && self.src[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            } else {
+                return c == b'.' && !(i + 1 < self.end && self.src[i + 1] == b'.');
+            }
+        }
+        false
+    }
+
+    fn block_comment(&mut self) {
+        let lo = self.pos;
+        let mut depth = 0;
+        let mut saw_newline = None;
+        while self.pos < self.end {
+            if self.peek(0) == b'/' && self.peek(1) == b'*' {
+                depth += 1;
+                self.pos += 2;
+            } else if self.peek(0) == b'*' && self.peek(1) == b'/' {
+                depth -= 1;
+                self.pos += 2;
+                if depth == 0 {
+                    if let Some(at) = saw_newline {
+                        self.newline(at);
+                    }
+                    return;
+                }
+            } else {
+                if self.src[self.pos] == b'\n' && saw_newline.is_none() {
+                    saw_newline = Some(self.pos);
+                }
+                self.pos += 1;
+            }
+        }
+        let d = self.error("E0105", lo, lo + 2, "unterminated block comment").label("this comment is never closed");
+        self.diags.push(d);
+    }
+
+    fn ident(&mut self) {
+        let lo = self.pos;
+        while self.pos < self.end && (self.src[self.pos] == b'_' || self.src[self.pos].is_ascii_alphanumeric()) {
+            self.pos += 1;
+        }
+        let word = &self.text[lo..self.pos];
+        let tok = keyword(word).unwrap_or_else(|| Tok::Ident(word.to_string()));
+        self.push(tok, lo);
+    }
+
+    fn number(&mut self) {
+        let lo = self.pos;
+        let radix = if self.peek(0) == b'0' {
+            match self.peek(1) {
+                b'x' | b'X' => 16,
+                b'o' | b'O' => 8,
+                b'b' | b'B' => 2,
+                _ => 10,
+            }
+        } else {
+            10
+        };
+        if radix != 10 {
+            self.pos += 2;
+            let start = self.pos;
+            while self.pos < self.end && (self.src[self.pos] == b'_' || self.src[self.pos].is_ascii_alphanumeric()) {
+                self.pos += 1;
+            }
+            let digits: String = self.text[start..self.pos].chars().filter(|c| *c != '_').collect();
+            match u128::from_str_radix(&digits, radix) {
+                Ok(v) if !digits.is_empty() => self.push(Tok::Int(v), lo),
+                _ => {
+                    let d = self.error("E0104", lo, self.pos, format!("invalid base-{} literal `{}`", radix, &self.text[lo..self.pos]));
+                    self.diags.push(d);
+                    self.push(Tok::Int(0), lo);
+                }
+            }
+            return;
+        }
+        let mut is_float = false;
+        while self.pos < self.end && (self.src[self.pos].is_ascii_digit() || self.src[self.pos] == b'_') {
+            self.pos += 1;
+        }
+        if self.peek(0) == b'.' && self.peek(1).is_ascii_digit() {
+            is_float = true;
+            self.pos += 1;
+            while self.pos < self.end && (self.src[self.pos].is_ascii_digit() || self.src[self.pos] == b'_') {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(0), b'e' | b'E')
+            && (self.peek(1).is_ascii_digit() || (matches!(self.peek(1), b'+' | b'-') && self.peek(2).is_ascii_digit()))
+        {
+            is_float = true;
+            self.pos += 2;
+            while self.pos < self.end && self.src[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+        }
+        if self.pos < self.end && (self.src[self.pos] == b'_' || self.src[self.pos].is_ascii_alphabetic()) {
+            let bad_lo = self.pos;
+            while self.pos < self.end && (self.src[self.pos] == b'_' || self.src[self.pos].is_ascii_alphanumeric()) {
+                self.pos += 1;
+            }
+            let d = self
+                .error("E0104", lo, self.pos, format!("invalid number literal `{}`", &self.text[lo..self.pos]))
+                .label(format!("`{}` is not a valid suffix", &self.text[bad_lo..self.pos]));
+            self.diags.push(d);
+            self.push(Tok::Int(0), lo);
+            return;
+        }
+        let digits: String = self.text[lo..self.pos].chars().filter(|c| *c != '_').collect();
+        if is_float {
+            match digits.parse::<f64>() {
+                Ok(v) if v.is_finite() => self.push(Tok::Float(v), lo),
+                _ => {
+                    let d = self.error("E0104", lo, self.pos, "float literal is out of range");
+                    self.diags.push(d);
+                    self.push(Tok::Float(0.0), lo);
+                }
+            }
+        } else {
+            match digits.parse::<u128>() {
+                Ok(v) => self.push(Tok::Int(v), lo),
+                Err(_) => {
+                    let d = self.error("E0104", lo, self.pos, "integer literal is too large");
+                    self.diags.push(d);
+                    self.push(Tok::Int(0), lo);
+                }
+            }
+        }
+    }
+
+    /// Reads an escape after `\`; `self.pos` is at the backslash.
+    fn escape(&mut self, out: &mut String) {
+        let lo = self.pos;
+        let c = self.peek(1);
+        self.pos += 2;
+        match c {
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'0' => out.push('\0'),
+            b'\\' => out.push('\\'),
+            b'"' => out.push('"'),
+            b'\'' => out.push('\''),
+            b'u' if self.peek(0) == b'{' => {
+                let start = self.pos + 1;
+                let mut i = start;
+                while i < self.end && self.src[i].is_ascii_hexdigit() && i - start < 7 {
+                    i += 1;
+                }
+                let ok = i < self.end && self.src[i] == b'}' && i > start && i - start <= 6;
+                let value = if ok { u32::from_str_radix(&self.text[start..i], 16).ok().and_then(char::from_u32) } else { None };
+                match value {
+                    Some(ch) => {
+                        out.push(ch);
+                        self.pos = i + 1;
+                    }
+                    None => {
+                        let hi = if i < self.end && self.src[i] == b'}' { i + 1 } else { i };
+                        let d = self.error("E0103", lo, hi, "invalid unicode escape").help("write `\\u{...}` with 1 to 6 hex digits naming a Unicode scalar value");
+                        self.diags.push(d);
+                        self.pos = hi.max(self.pos);
+                    }
+                }
+            }
+            0 | b'\n' => {
+                self.pos -= 1;
+                let d = self.error("E0103", lo, lo + 1, "a string cannot end with `\\`");
+                self.diags.push(d);
+            }
+            _ => {
+                let ch_len = self.text[lo + 1..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                self.pos = lo + 1 + ch_len;
+                let d = self
+                    .error("E0103", lo, self.pos, format!("unknown escape `{}`", &self.text[lo..self.pos]))
+                    .help("valid escapes are \\n \\r \\t \\0 \\\\ \\\" \\' and \\u{...}");
+                self.diags.push(d);
+            }
+        }
+    }
+
+    /// Reads a plain string literal; `self.pos` is at the opening quote.
+    fn string(&mut self) -> String {
+        let lo = self.pos;
+        self.pos += 1;
+        let mut out = String::new();
+        loop {
+            if self.pos >= self.end || self.src[self.pos] == b'\n' {
+                let d = self.error("E0102", lo, self.pos, "unterminated string literal").label("the string starts here and the line ends before its closing `\"`");
+                self.diags.push(d);
+                return out;
+            }
+            match self.src[self.pos] {
+                b'"' => {
+                    self.pos += 1;
+                    return out;
+                }
+                b'\\' => self.escape(&mut out),
+                _ => {
+                    let ch = self.text[self.pos..].chars().next().unwrap();
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    /// Reads `f"..."`; `self.pos` is at the `f`.
+    fn fstring(&mut self) {
+        let lo = self.pos;
+        self.pos += 2;
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        loop {
+            if self.pos >= self.end || self.src[self.pos] == b'\n' {
+                let d = self.error("E0102", lo, self.pos, "unterminated f-string").label("the string starts here and the line ends before its closing `\"`");
+                self.diags.push(d);
+                break;
+            }
+            match self.src[self.pos] {
+                b'"' => {
+                    self.pos += 1;
+                    break;
+                }
+                b'\\' => self.escape(&mut lit),
+                b'{' if self.peek(1) == b'{' => {
+                    lit.push('{');
+                    self.pos += 2;
+                }
+                b'}' if self.peek(1) == b'}' => {
+                    lit.push('}');
+                    self.pos += 2;
+                }
+                b'}' => {
+                    let d = self.error("E0106", self.pos, self.pos + 1, "unmatched `}` in f-string").help("write `}}` for a literal brace");
+                    self.diags.push(d);
+                    self.pos += 1;
+                }
+                b'{' => {
+                    if !lit.is_empty() {
+                        parts.push(FPart::Lit(std::mem::take(&mut lit)));
+                    }
+                    let open = self.pos;
+                    let expr_lo = self.pos + 1;
+                    let mut i = expr_lo;
+                    let mut depth = 0i32;
+                    let mut colon = None;
+                    let mut closed = false;
+                    while i < self.end && self.src[i] != b'\n' {
+                        match self.src[i] {
+                            b'"' => {
+                                i += 1;
+                                while i < self.end && self.src[i] != b'"' && self.src[i] != b'\n' {
+                                    if self.src[i] == b'\\' {
+                                        i += 1;
+                                    }
+                                    i += 1;
+                                }
+                            }
+                            b'(' | b'[' | b'{' => depth += 1,
+                            b')' | b']' => depth -= 1,
+                            b'}' => {
+                                if depth == 0 {
+                                    closed = true;
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            b':' if depth == 0 && colon.is_none() => colon = Some(i),
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        let d = self.error("E0106", open, open + 1, "unclosed `{` in f-string").help("close the expression with `}`, or write `{{` for a literal brace");
+                        self.diags.push(d);
+                        self.pos = i;
+                        continue;
+                    }
+                    let expr_hi = colon.unwrap_or(i);
+                    let spec = match colon {
+                        None => Some(FSpec::Display),
+                        Some(c) => {
+                            let s = &self.text[c + 1..i];
+                            if s == "?" {
+                                Some(FSpec::Debug)
+                            } else if let Some(d) = s.strip_prefix('.') {
+                                d.parse::<u8>().ok().filter(|n| *n <= 17).map(FSpec::Fixed)
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    let span = self.span(open, i + 1);
+                    match spec {
+                        None => {
+                            let c = colon.unwrap();
+                            let d = Diagnostic::error("E0106", self.span(c, i), format!("unsupported format specification `{}`", &self.text[c..i]))
+                                .help("use `{x}`, `{x:?}` or `{x:.N}` with N from 0 to 17");
+                            self.diags.push(d);
+                        }
+                        Some(spec) => {
+                            if self.text[expr_lo..expr_hi].trim().is_empty() {
+                                let d = Diagnostic::error("E0106", span, "empty expression in f-string").help("write `{{` for a literal brace");
+                                self.diags.push(d);
+                            } else {
+                                parts.push(FPart::Expr { lo: expr_lo as u32, hi: expr_hi as u32, spec, span });
+                            }
+                        }
+                    }
+                    self.pos = i + 1;
+                }
+                _ => {
+                    let ch = self.text[self.pos..].chars().next().unwrap();
+                    lit.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+        if !lit.is_empty() {
+            parts.push(FPart::Lit(lit));
+        }
+        self.push(Tok::FStr(parts), lo);
+    }
+
+    fn punct(&mut self) {
+        let lo = self.pos;
+        let (c0, c1, c2) = (self.peek(0), self.peek(1), self.peek(2));
+        let (tok, len) = match (c0, c1, c2) {
+            (b'.', b'.', b'=') => (Tok::DotDotEq, 3),
+            (b'.', b'.', _) => (Tok::DotDot, 2),
+            (b'-', b'>', _) => (Tok::Arrow, 2),
+            (b'=', b'>', _) => (Tok::FatArrow, 2),
+            (b'=', b'=', _) => (Tok::EqEq, 2),
+            (b'!', b'=', _) => (Tok::NotEq, 2),
+            (b'<', b'=', _) => (Tok::Le, 2),
+            (b'>', b'=', _) => (Tok::Ge, 2),
+            (b'<', b'<', _) => (Tok::Shl, 2),
+            (b'>', b'>', _) => (Tok::Shr, 2),
+            (b'&', b'&', _) => (Tok::AndAnd, 2),
+            (b'|', b'|', _) => (Tok::OrOr, 2),
+            (b'+', b'=', _) => (Tok::PlusAssign, 2),
+            (b'-', b'=', _) => (Tok::MinusAssign, 2),
+            (b'*', b'=', _) => (Tok::StarAssign, 2),
+            (b'/', b'=', _) => (Tok::SlashAssign, 2),
+            (b'%', b'=', _) => (Tok::PercentAssign, 2),
+            (b'(', _, _) => (Tok::LParen, 1),
+            (b')', _, _) => (Tok::RParen, 1),
+            (b'{', _, _) => (Tok::LBrace, 1),
+            (b'}', _, _) => (Tok::RBrace, 1),
+            (b'[', _, _) => (Tok::LBracket, 1),
+            (b']', _, _) => (Tok::RBracket, 1),
+            (b',', _, _) => (Tok::Comma, 1),
+            (b':', _, _) => (Tok::Colon, 1),
+            (b'.', _, _) => (Tok::Dot, 1),
+            (b'?', _, _) => (Tok::Question, 1),
+            (b'=', _, _) => (Tok::Assign, 1),
+            (b'<', _, _) => (Tok::Lt, 1),
+            (b'>', _, _) => (Tok::Gt, 1),
+            (b'+', _, _) => (Tok::Plus, 1),
+            (b'-', _, _) => (Tok::Minus, 1),
+            (b'*', _, _) => (Tok::Star, 1),
+            (b'/', _, _) => (Tok::Slash, 1),
+            (b'%', _, _) => (Tok::Percent, 1),
+            (b'!', _, _) => (Tok::Bang, 1),
+            (b'&', _, _) => (Tok::Amp, 1),
+            (b'|', _, _) => (Tok::Pipe, 1),
+            (b'^', _, _) => (Tok::Caret, 1),
+            _ => {
+                let ch = self.text[self.pos..].chars().next().unwrap_or('?');
+                self.pos += ch.len_utf8().max(1);
+                let mut d = self.error("E0101", lo, self.pos, format!("unexpected character `{}`", ch.escape_default()));
+                if ch == ';' {
+                    d = d.help("Sigra statements end at the end of a line; remove the `;`").fix(self.span(lo, self.pos), "", "remove the semicolon");
+                } else if ch == '\'' {
+                    d = d.help("strings use double quotes: \"text\"");
+                } else if !ch.is_ascii() {
+                    d = d.help("identifiers are ASCII; put other text inside a string literal");
+                }
+                self.diags.push(d);
+                return;
+            }
+        };
+        self.pos += len;
+        match tok {
+            Tok::LParen => self.brackets.push(b'('),
+            Tok::LBracket => self.brackets.push(b'['),
+            Tok::LBrace => self.brackets.push(b'{'),
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                self.brackets.pop();
+            }
+            _ => {}
+        }
+        self.push(tok, lo);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toks(src: &str) -> Vec<Tok> {
+        let (t, d) = lex(src, FileId(0));
+        assert!(d.is_empty(), "unexpected diagnostics: {:?}", d);
+        t.into_iter().map(|t| t.tok).collect()
+    }
+
+    #[test]
+    fn newlines_end_statements_only_where_they_can() {
+        use Tok::*;
+        assert_eq!(toks("let x = 1\nlet y = x +\n 2\n"), vec![
+            Let, Ident("x".into()), Assign, Int(1), Newline,
+            Let, Ident("y".into()), Assign, Ident("x".into()), Plus, Int(2), Newline, Eof
+        ]);
+        // inside parentheses line breaks are ignored
+        assert_eq!(toks("f(1,\n2)"), vec![Ident("f".into()), LParen, Int(1), Comma, Int(2), RParen, Newline, Eof]);
+        // a leading dot continues the previous line
+        assert_eq!(toks("x\n  .len()\n"), vec![Ident("x".into()), Dot, Ident("len".into()), LParen, RParen, Newline, Eof]);
+    }
+
+    #[test]
+    fn ranges_methods_and_floats() {
+        use Tok::*;
+        assert_eq!(toks("0..10"), vec![Int(0), DotDot, Int(10), Newline, Eof]);
+        assert_eq!(toks("1..=n"), vec![Int(1), DotDotEq, Ident("n".into()), Newline, Eof]);
+        assert_eq!(toks("5.abs()"), vec![Int(5), Dot, Ident("abs".into()), LParen, RParen, Newline, Eof]);
+        assert_eq!(toks("2.5e3 1_000 0xff 0b101"), vec![Float(2500.0), Int(1000), Int(255), Int(5), Newline, Eof]);
+    }
+
+    #[test]
+    fn fstrings_keep_expression_ranges() {
+        let src = "f\"a{x + 1}b{{c}}{y:.2}{z:?}\"";
+        let (t, d) = lex(src, FileId(0));
+        assert!(d.is_empty());
+        match &t[0].tok {
+            Tok::FStr(parts) => {
+                assert_eq!(parts.len(), 5);
+                assert_eq!(parts[0], FPart::Lit("a".into()));
+                if let FPart::Expr { lo, hi, spec, .. } = &parts[1] {
+                    assert_eq!(&src[*lo as usize..*hi as usize], "x + 1");
+                    assert_eq!(*spec, FSpec::Display);
+                } else {
+                    panic!()
+                }
+                assert_eq!(parts[2], FPart::Lit("b{c}".into()));
+                assert!(matches!(parts[3], FPart::Expr { spec: FSpec::Fixed(2), .. }));
+                assert!(matches!(parts[4], FPart::Expr { spec: FSpec::Debug, .. }));
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn errors_have_codes() {
+        let (_, d) = lex("let s = \"abc\nlet t = 1;", FileId(0));
+        let codes: Vec<_> = d.iter().map(|d| d.code).collect();
+        assert_eq!(codes, vec!["E0102", "E0101"]);
+        let (_, d) = lex("/* never closed", FileId(0));
+        assert_eq!(d[0].code, "E0105");
+        let (_, d) = lex("\"\\q\" 99999999999999999999999999999999999999999 12ab", FileId(0));
+        let codes: Vec<_> = d.iter().map(|d| d.code).collect();
+        assert_eq!(codes, vec!["E0103", "E0104", "E0104"]);
+    }
+}
