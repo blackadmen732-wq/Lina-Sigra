@@ -1,0 +1,11 @@
+// Recursive Fibonacci: function-call overhead and integer arithmetic.
+fn fib(n: Int) -> Int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn main() uses console {
+    println(fib(35))
+}

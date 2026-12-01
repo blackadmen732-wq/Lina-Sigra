@@ -1,0 +1,38 @@
+// Binary trees (the Benchmarks Game algorithm): millions of small heap allocations and frees.
+enum Tree {
+    Leaf,
+    Node(Tree, Tree),
+}
+
+fn make(depth: Int) -> Tree {
+    if depth == 0 {
+        return Tree.Node(Tree.Leaf, Tree.Leaf)
+    }
+    Tree.Node(make(depth - 1), make(depth - 1))
+}
+
+fn check(t: Tree) -> Int {
+    match t {
+        Leaf => 0
+        Node(l, r) => 1 + check(l) + check(r)
+    }
+}
+
+fn main() uses console {
+    let max_depth = 16
+    let min_depth = 4
+    let stretch = max_depth + 1
+    println(f"stretch tree of depth {stretch}\t check: {check(make(stretch))}")
+    let long_lived = make(max_depth)
+    var d = min_depth
+    while d <= max_depth {
+        let iterations = 1 << (max_depth - d + min_depth)
+        var sum = 0
+        for i in 0..iterations {
+            sum += check(make(d))
+        }
+        println(f"{iterations}\t trees of depth {d}\t check: {sum}")
+        d += 2
+    }
+    println(f"long lived tree of depth {max_depth}\t check: {check(long_lived)}")
+}

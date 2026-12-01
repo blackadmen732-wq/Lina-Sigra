@@ -1,0 +1,27 @@
+// Dense 200x200 matrix multiplication with nested lists.
+fn main() uses console {
+    let n = 200
+    var a: List<List<Float>> = []
+    var b: List<List<Float>> = []
+    for i in 0..n {
+        var ra: List<Float> = []
+        var rb: List<Float> = []
+        for j in 0..n {
+            ra.push(((i * j) % 7).to_float() / 7.0)
+            rb.push(((i + j) % 5).to_float() / 5.0)
+        }
+        a.push(ra)
+        b.push(rb)
+    }
+    var total = 0.0
+    for i in 0..n {
+        for j in 0..n {
+            var s = 0.0
+            for k in 0..n {
+                s += a[i][k] * b[k][j]
+            }
+            total += s
+        }
+    }
+    println(f"{total:.6}")
+}

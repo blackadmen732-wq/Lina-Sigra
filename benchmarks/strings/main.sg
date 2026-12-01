@@ -1,0 +1,15 @@
+// String building, splitting and parsing.
+fn main() uses console {
+    var s = ""
+    for i in 0..300000 {
+        s += f"{i},"
+    }
+    let parts = s.split(",")
+    var total = 0
+    for p in parts {
+        if let Some(v) = p.parse_int() {
+            total += v
+        }
+    }
+    println(f"{s.len()} {parts.len()} {total}")
+}

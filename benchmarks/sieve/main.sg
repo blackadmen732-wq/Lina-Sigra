@@ -1,0 +1,17 @@
+// Sieve of Eratosthenes up to 10 million: a large List<Bool>, indexing, bounds checks.
+fn main() uses console {
+    let n = 10000000
+    var flags = List.filled(n + 1, true)
+    var count = 0
+    for i in 2..=n {
+        if flags[i] {
+            count += 1
+            var j = i * i
+            while j <= n {
+                flags[j] = false
+                j += i
+            }
+        }
+    }
+    println(count)
+}
