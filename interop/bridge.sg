@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// Sigra Bridge, step 1: one Sigra program calling C, C++, Rust and the C maths library through
+// the C ABI. The `extern "C"` declarations are the trust boundary: the compiler checks every
+// call against them, and `sigra effects` lists them, but it cannot check the foreign code.
+// A foreign function that has effects must say so (`c_log_value` prints).
+
+extern "C" {
+    fn c_clamp(x: Int, lo: Int, hi: Int) -> Int
+    fn c_is_even(x: Int) -> Bool
+    fn c_scale(x: Float, factor: Float) -> Float
+    fn c_log_value(x: Int) uses console
+    fn cpp_median3(a: Int, b: Int, c: Int) -> Int
+    fn rust_gcd(a: Int, b: Int) -> Int
+    fn rust_is_prime(n: Int) -> Bool
+    fn hypot(x: Float, y: Float) -> Float
+}
+
+fn main() uses console {
+    println(f"clamp(150, 0, 100) = {c_clamp(150, 0, 100)}")
+    println(f"is_even(42) = {c_is_even(42)}, is_even(7) = {c_is_even(7)}")
+    println(f"scale(2.5, 4.0) = {c_scale(2.5, 4.0)}")
+    c_log_value(7)
+    println(f"median(9, 1, 5) = {cpp_median3(9, 1, 5)}")
+    println(f"gcd(84, 36) = {rust_gcd(84, 36)}")
+    var primes: List<Int> = []
+    for n in 1..30 {
+        if rust_is_prime(n) {
+            primes.push(n)
+        }
+    }
+    println(f"primes below 30 = {primes}")
+    println(f"hypot(3.0, 4.0) = {hypot(3.0, 4.0)}")
+}

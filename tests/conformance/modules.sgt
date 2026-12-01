@@ -155,3 +155,52 @@ pub fn say(s: String) uses console {
     println(s)
 }
 --- error E0601
+
+=== foreign functions take only scalar types
+extern "C" {
+    fn takes_text(s: String) -> Int
+}
+
+fn main() {}
+--- error E0401
+
+=== foreign functions are type checked at the call
+extern "C" {
+    fn hypot(x: Float, y: Float) -> Float
+}
+
+fn main() {
+    let h = hypot(3, 4.0)
+}
+--- error E0401
+
+=== foreign functions declare their effects
+extern "C" {
+    fn puts_number(x: Int) uses console
+}
+
+fn main() {
+    puts_number(3)
+}
+--- error E0601
+
+=== foreign calls through the C library
+extern "C" {
+    fn hypot(x: Float, y: Float) -> Float
+    fn floor(x: Float) -> Float
+}
+
+fn main() uses console {
+    println(hypot(6.0, 8.0))
+    println(floor(-2.5))
+}
+--- stdout
+10.0
+-3.0
+
+=== only the C ABI is supported
+extern "Rust" {
+    fn f() -> Int
+}
+fn main() {}
+--- error E0201

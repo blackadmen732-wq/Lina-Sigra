@@ -81,7 +81,7 @@ pub fn emit(p: &IrProgram) -> String {
     }
     out.push_str(RUNTIME_DECLS);
     for x in &p.externs {
-        let ret = if x.ret == T_UNIT { "void".to_string() } else { e.abi_ty(x.ret) };
+        let ret = if x.ret == T_UNIT { "void".to_string() } else { e.abi_ret(x.ret) };
         let params: Vec<String> = x.params.iter().map(|t| e.abi_ty(*t)).collect();
         let _ = writeln!(out, "declare {} @{}({})", ret, x.symbol, params.join(", "));
     }
@@ -107,10 +107,18 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Type as seen by C code (booleans are zero-extended bytes).
+    /// Parameter type as seen by C code (booleans are zero-extended bytes).
     fn abi_ty(&self, t: TyId) -> String {
         match &self.ty(t).kind {
             TyKind::Bool => "i1 zeroext".into(),
+            _ => self.lty(t),
+        }
+    }
+
+    /// Return type as seen by C code.
+    fn abi_ret(&self, t: TyId) -> String {
+        match &self.ty(t).kind {
+            TyKind::Bool => "zeroext i1".into(),
             _ => self.lty(t),
         }
     }
@@ -905,7 +913,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     "0".into()
                 } else {
                     let r = self.tmp();
-                    let at = self.e.abi_ty(*ret);
+                    let at = self.e.abi_ret(*ret);
                     self.line(format!("{} = call {} @{}({})", r, at, sym, parts.join(", ")));
                     r
                 }
