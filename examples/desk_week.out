@@ -1,0 +1,7 @@
+mon: RUN
+tue: WATCH
+wed: PAUSE
+thu: RUN
+fri: WATCH
+days paused: 1 of 5
+average risk: 62.6

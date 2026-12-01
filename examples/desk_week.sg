@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// Black Fox desk: check a week of risk readings and decide each day.
+// Ported from the Sigra Code 0.2 preview (preview/examples/desk_week.sg). The decision is an
+// enum, so the compiler checks that every decision is handled. The preview's final line sent
+// a Sigra Wire packet; Wire has not been ported to the compiled language yet.
+
+enum Decision {
+    Pause,
+    Watch,
+    Run,
+}
+
+fn decide(risk: Int) -> Decision {
+    if risk >= 80 {
+        Decision.Pause
+    } else if risk >= 50 {
+        Decision.Watch
+    } else {
+        Decision.Run
+    }
+}
+
+fn label(d: Decision) -> String {
+    match d {
+        Pause => "PAUSE"
+        Watch => "WATCH"
+        Run => "RUN"
+    }
+}
+
+fn main() uses console {
+    let days = ["mon", "tue", "wed", "thu", "fri"]
+    let risks = [35, 62, 91, 48, 77]
+    var pauses = 0
+    var total = 0
+    for i in 0..risks.len() {
+        let choice = decide(risks[i])
+        println(f"{days[i]}: {label(choice)}")
+        if choice == Decision.Pause {
+            pauses += 1
+        }
+        total += risks[i]
+    }
+    println(f"days paused: {pauses} of {days.len()}")
+    println(f"average risk: {total.to_float() / risks.len().to_float()}")
+}

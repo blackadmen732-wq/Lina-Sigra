@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// Sela! The first Sigra program, ported from the 0.2 preview (preview/examples/sela.sg).
+// The Eldorian words now live in the strings and names; the keywords are familiar ones.
+
+fn suma(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn main() uses console {
+    let nema = "Orion"
+    println("Sela, " + nema + "!")
+
+    // counting
+    for i in 1..=5 {
+        println(i * i)
+    }
+
+    println(suma(20, 22))
+
+    // if / else if / else
+    let mara = 7
+    if mara > 10 {
+        println("multe mara")
+    } else if mara == 7 {
+        println("set!")
+    } else {
+        println("pika mara")
+    }
+
+    // while
+    var n = 3
+    while n > 0 {
+        println(n)
+        n -= 1
+    }
+
+    let ma_nara = ["Lirael", "Runa", "Vesper"]
+    for x in ma_nara {
+        println("Sela " + x)
+    }
+}

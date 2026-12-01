@@ -6,6 +6,7 @@
 //! contracts) → [`ir`] (Sigra IR: typed, monomorphic, explicit moves and drops) → [`optimizer`]
 //! → [`backend`] (LLVM IR, compiled to native code by clang).
 
+pub mod agent;
 pub mod codes;
 pub mod conformance;
 pub mod driver;

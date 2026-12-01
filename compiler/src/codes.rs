@@ -71,6 +71,7 @@ pub const CODES: &[Code] = &[
     Code { code: "E0603", title: "effect not granted", explanation: "`sigra run` only lets a program use the effects the host grants. `console` is granted by default; grant others explicitly: `sigra run --allow fs.read,clock app.sg`, or `--allow-all`. Run `sigra effects app.sg` to see everything a program can touch." },
     Code { code: "E0701", title: "program too large", explanation: "The program exceeds a fixed compiler limit (nesting depth, or source size)." },
     Code { code: "E0702", title: "backend failure", explanation: "The native toolchain (clang and LLVM) failed or could not be found. Install clang, or point the compiler at it with the `SIGRA_CC` environment variable. If clang reports an error in generated code, that is a compiler bug: please report it." },
+    Code { code: "W0801", title: "unused function", explanation: "A private function is never called from `main` or from any public function, so it can never run. The compiler proves this from the call graph; it is a warning, not an error.\n\nRemove the function, or mark it `pub` if other modules should be able to call it." },
 ];
 
 pub fn lookup(code: &str) -> Option<&'static Code> {

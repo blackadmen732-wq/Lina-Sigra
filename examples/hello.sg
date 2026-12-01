@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// The smallest Sigra program. `uses console` declares the only effect it has:
+// printing. Run it with:  sigra run examples/hello.sg
+
+fn main() uses console {
+    println("Hello from Lina Sigra")
+}

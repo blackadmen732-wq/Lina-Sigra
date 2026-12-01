@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// A tiny ledger: structs, enums, Result, the `?` operator, contracts and ownership.
+// `apply` cannot print or touch files: it declares no effects. Only `main` talks to the console.
+
+struct Account {
+    owner: String,
+    balance: Int,
+}
+
+enum Entry {
+    Deposit(Int),
+    Withdraw(Int),
+    Fee(String, Int),
+}
+
+fn apply(mut a: Account, e: Entry) -> Result<(), String>
+    ensures a.balance >= 0
+{
+    match e {
+        Deposit(n) => a.balance += n
+        Withdraw(n) => {
+            if n > a.balance {
+                return Err(f"{a.owner}: cannot withdraw {n} from {a.balance}")
+            }
+            a.balance -= n
+        }
+        Fee(reason, n) => {
+            if n > a.balance {
+                return Err(f"{a.owner}: fee '{reason}' exceeds the balance")
+            }
+            a.balance -= n
+        }
+    }
+    Ok(())
+}
+
+fn run(mut a: Account, entries: List<Entry>) -> Result<Int, String> {
+    for e in entries {
+        apply(mut a, e)?
+    }
+    Ok(a.balance)
+}
+
+fn main() uses console {
+    var acct = Account { owner: "fox", balance: 0 }
+    let week = [Entry.Deposit(120), Entry.Withdraw(30), Entry.Fee("desk", 5)]
+    match run(mut acct, week) {
+        Ok(b) => println(f"balance: {b}")
+        Err(e) => println(f"error: {e}")
+    }
+    let bad = [Entry.Withdraw(500)]
+    match run(mut acct, bad) {
+        Ok(b) => println(f"balance: {b}")
+        Err(e) => println(f"error: {e}")
+    }
+}
