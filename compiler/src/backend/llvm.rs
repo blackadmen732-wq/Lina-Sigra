@@ -717,21 +717,6 @@ impl<'e, 'a> FnCx<'e, 'a> {
         }
     }
 
-    fn arg_ty(&self, a: &Arg) -> TyId {
-        match a {
-            Arg::Ref(p) | Arg::Mut(p) => self.place_ty(p),
-            Arg::Val(Operand::Copy(p)) | Arg::Val(Operand::Move(p)) => self.place_ty(p),
-            Arg::Val(Operand::Const(c)) => match c {
-                Const::Int(_) => T_INT,
-                Const::Float(_) => T_FLOAT,
-                Const::Bool(_) => T_BOOL,
-                Const::Str(_) => T_STR,
-                Const::Unit => T_UNIT,
-                Const::Zero(t) => *t,
-            },
-        }
-    }
-
     // ----- aggregates ----------------------------------------------------------------------
 
     /// Build a struct (`variant: None`) or enum value in a temporary and load it.
