@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Sigra prelude: visible in every module without an import.
+// It is ordinary Sigra, compiled with the program. Built-in methods that need the
+// caller's source location (`unwrap`, `expect`) live in the compiler instead.
+
+// A value that may be absent. Sigra has no null.
+pub enum Option<T> {
+    Some(T),
+    None,
+}
+
+// The result of an operation that can fail. Sigra has no exceptions; `?` propagates `Err`.
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+impl<T> Option<T> {
+    pub fn is_some(self) -> Bool {
+        match self {
+            Some(_) => true
+            None => false
+        }
+    }
+
+    pub fn is_none(self) -> Bool {
+        match self {
+            Some(_) => false
+            None => true
+        }
+    }
+
+    // The value, or `fallback` when there is none.
+    pub fn unwrap_or(own self, own fallback: T) -> T {
+        match self {
+            Some(value) => value
+            None => fallback
+        }
+    }
+
+    // `Ok(value)`, or `Err(error)` when there is no value.
+    pub fn ok_or<E>(own self, own error: E) -> Result<T, E> {
+        match self {
+            Some(value) => Ok(value)
+            None => Err(error)
+        }
+    }
+}
+
+impl<T, E> Result<T, E> {
+    pub fn is_ok(self) -> Bool {
+        match self {
+            Ok(_) => true
+            Err(_) => false
+        }
+    }
+
+    pub fn is_err(self) -> Bool {
+        match self {
+            Ok(_) => false
+            Err(_) => true
+        }
+    }
+
+    // The success value, or `fallback` on error.
+    pub fn unwrap_or(own self, own fallback: T) -> T {
+        match self {
+            Ok(value) => value
+            Err(_) => fallback
+        }
+    }
+
+    // The success value as an Option, discarding the error.
+    pub fn ok(own self) -> Option<T> {
+        match self {
+            Ok(value) => Some(value)
+            Err(_) => None
+        }
+    }
+
+    // The error as an Option, discarding the success value.
+    pub fn err(own self) -> Option<E> {
+        match self {
+            Ok(_) => None
+            Err(error) => Some(error)
+        }
+    }
+}

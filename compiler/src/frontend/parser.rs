@@ -1122,7 +1122,16 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             self.bump();
-            let body = if matches!(self.peek(), Tok::LBrace) { self.blocklike()? } else { self.expr()? };
+            let body = match self.peek() {
+                Tok::LBrace => self.blocklike()?,
+                Tok::Return | Tok::Break | Tok::Continue => {
+                    // `None => return x`: a one-statement block
+                    let s = self.stmt()?;
+                    let span = s.span;
+                    self.mk(ExprKind::Block(Block { stmts: vec![s], span }), span)
+                }
+                _ => self.expr()?,
+            };
             arms.push(Arm { pat, guard, body, span: self.from(alo) });
             match self.peek() {
                 Tok::Comma | Tok::Newline | Tok::RBrace => {}
@@ -1192,10 +1201,11 @@ impl<'a> Parser<'a> {
             }
             Tok::True | Tok::False => PatKind::Bool(matches!(self.bump().tok, Tok::True)),
             Tok::Dot => {
-                self.bump();
-                let name = self.type_name()?;
-                let args = self.pat_args()?;
-                PatKind::Variant { path: vec![name], dot: true, args }
+                let d = Diagnostic::error("E0201", lo, "a pattern cannot start with `.`")
+                    .help("write the variant name on its own, e.g. `Circle(r)`; it is looked up in the matched enum")
+                    .fix(lo, "", "remove the dot");
+                self.err(d);
+                return Err(());
             }
             Tok::SelfType => {
                 let span = self.bump().span;
@@ -1294,7 +1304,7 @@ fn main() uses console, fs.read {
     for i in 0..=10 { total -= i }
     while total > 0 && total != 3 { total = total - 1 }
     let s = match Shape.Circle(1.0) {
-        .Circle(r) => r * 2.0
+        Circle(r) => r * 2.0
         Shape.Rect(w, h) if w > 0.0 => w * h,
         _ => 0.0
     }

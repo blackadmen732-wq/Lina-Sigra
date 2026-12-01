@@ -1,0 +1,829 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//! Loading modules and collecting their items.
+//!
+//! 1. Load the prelude, the entry file and every file it imports (`import a.b` loads `a/b.sg`
+//!    next to the importing file), rejecting import cycles.
+//! 2. Declare every item in its module's scope.
+//! 3. Resolve item signatures: struct fields, enum variants, function signatures, impl blocks,
+//!    extern declarations; evaluate constants.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::diag::{Diagnostic, Diags, Span};
+use crate::frontend::ast::{self, ExprKind, ItemKind, ParamMode, TypeExpr};
+use crate::frontend::parser::parse_module;
+use crate::semantic::builtins;
+use crate::semantic::types::*;
+
+pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
+
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List"];
+
+pub struct Source {
+    pub path: String,
+    pub text: String,
+}
+
+/// Where module sources come from: the file system, or (for tests and tools) memory.
+pub trait SourceLoader {
+    fn load(&mut self, path: &Path) -> Result<String, String>;
+}
+
+pub struct FsLoader;
+
+impl SourceLoader for FsLoader {
+    fn load(&mut self, path: &Path) -> Result<String, String> {
+        std::fs::read_to_string(path).map_err(|e| e.to_string())
+    }
+}
+
+/// An in-memory set of files, keyed by path.
+pub struct MemLoader(pub HashMap<PathBuf, String>);
+
+impl SourceLoader for MemLoader {
+    fn load(&mut self, path: &Path) -> Result<String, String> {
+        self.0.get(path).cloned().ok_or_else(|| "no such file".to_string())
+    }
+}
+
+pub struct Collector<'a> {
+    pub prog: Program,
+    pub diags: &'a mut Diags,
+    loader: &'a mut dyn SourceLoader,
+    next_id: u32,
+    by_path: HashMap<PathBuf, ModId>,
+}
+
+fn suggest<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
+    let mut best: Option<(usize, &str)> = None;
+    for c in candidates {
+        // a known name that the written one extends or abbreviates (`lenght` -> `len`)
+        if c.len() >= 3 && name.len() > c.len() && name.starts_with(c) && best.map_or(true, |(bd, _)| bd > 1) {
+            best = Some((1, c));
+            continue;
+        }
+        let d = edit_distance(name, c);
+        let limit = (name.len().max(c.len()) / 3).max(1);
+        if d <= limit && best.map_or(true, |(bd, _)| d < bd) {
+            best = Some((d, c));
+        }
+    }
+    best.map(|(_, c)| c.to_string())
+}
+
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = if a[i - 1].eq_ignore_ascii_case(&b[j - 1]) { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+pub fn suggest_name<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
+    suggest(name, candidates)
+}
+
+impl<'a> Collector<'a> {
+    pub fn new(diags: &'a mut Diags, loader: &'a mut dyn SourceLoader) -> Collector<'a> {
+        let prog = Program {
+            sources: Default::default(),
+            modules: Vec::new(),
+            adts: Vec::new(),
+            fns: Vec::new(),
+            consts: Vec::new(),
+            methods: HashMap::new(),
+            builtin_methods: HashMap::new(),
+            builtin_fns: HashMap::new(),
+            prelude: 0,
+            entry: 0,
+            option: 0,
+            result: 0,
+            main: None,
+            bodies: HashMap::new(),
+        };
+        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new() }
+    }
+
+    fn err(&mut self, d: Diagnostic) {
+        self.diags.push(d);
+    }
+
+    /// Load everything reachable from `entry`. Returns `None` if the entry file cannot be read.
+    pub fn load(&mut self, entry: &Path) -> Result<(), String> {
+        // the prelude is module 0
+        let file = self.prog.sources.add("<prelude>", PRELUDE_SOURCE);
+        let (ast, d) = parse_module(PRELUDE_SOURCE, file, &mut self.next_id);
+        for x in d {
+            self.err(x);
+        }
+        self.prog.modules.push(ModuleInfo { name: "prelude".into(), path: "<prelude>".into(), file, ast, items: HashMap::new(), is_prelude: true });
+
+        let text = self.loader.load(entry).map_err(|e| format!("cannot read {}: {}", entry.display(), e))?;
+        let name = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+        let mut stack = Vec::new();
+        let id = self.load_module(entry.to_path_buf(), name, Some(text), &mut stack, None);
+        self.prog.entry = id.unwrap_or(0);
+        Ok(())
+    }
+
+    fn load_module(&mut self, path: PathBuf, name: String, text: Option<String>, stack: &mut Vec<PathBuf>, from: Option<Span>) -> Option<ModId> {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(pos) = stack.iter().position(|p| *p == key) {
+            let cycle: Vec<String> = stack[pos..].iter().chain(std::iter::once(&key)).map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).collect();
+            if let Some(span) = from {
+                self.err(Diagnostic::error("E0309", span, format!("import cycle: {}", cycle.join(" -> "))).help("move the shared items into a module that both can import"));
+            }
+            return None;
+        }
+        if let Some(id) = self.by_path.get(&key) {
+            return Some(*id);
+        }
+        let text = match text {
+            Some(t) => t,
+            None => match self.loader.load(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    if let Some(span) = from {
+                        self.err(Diagnostic::error("E0308", span, format!("module not found: cannot read `{}` ({})", path.display(), e)).help("`import a.b` loads `a/b.sg` from the directory of the importing file"));
+                    }
+                    return None;
+                }
+            },
+        };
+        let file = self.prog.sources.add(path.display().to_string(), text.clone());
+        let (ast, d) = parse_module(&text, file, &mut self.next_id);
+        for x in d {
+            self.err(x);
+        }
+        let id = self.prog.modules.len() as ModId;
+        self.by_path.insert(key.clone(), id);
+        let imports: Vec<(usize, ast::ImportDecl, Span)> = ast
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| match &it.kind {
+                ItemKind::Import(im) => Some((i, im.clone(), it.span)),
+                _ => None,
+            })
+            .collect();
+        self.prog.modules.push(ModuleInfo { name, path: path.display().to_string(), file, ast, items: HashMap::new(), is_prelude: false });
+        stack.push(key);
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        for (_, im, span) in imports {
+            let mut p = dir.clone();
+            for seg in &im.path {
+                p.push(&seg.name);
+            }
+            p.set_extension("sg");
+            let child_name = im.path.last().unwrap().name.clone();
+            let local = im.local_name().clone();
+            if let Some(child) = self.load_module(p, child_name, None, stack, Some(span)) {
+                if child == id {
+                    continue;
+                }
+                let items = &mut self.prog.modules[id as usize].items;
+                if items.contains_key(&local.name) {
+                    self.err(Diagnostic::error("E0303", local.span, format!("`{}` is imported or defined twice", local.name)));
+                } else {
+                    items.insert(local.name.clone(), ItemRef::Module(child));
+                }
+            }
+        }
+        stack.pop();
+        Some(id)
+    }
+
+    // ----- pass 1: declare items -----------------------------------------------------------
+
+    pub fn declare(&mut self) {
+        for m in 0..self.prog.modules.len() as ModId {
+            let items = self.prog.modules[m as usize].ast.items.clone();
+            for (i, item) in items.iter().enumerate() {
+                match &item.kind {
+                    ItemKind::Fn(f) => {
+                        let id = self.push_fn_placeholder(m, &f.name, item.is_pub, f.span, FnKind::User(DeclRef { module: m, item: i, sub: None }), None);
+                        self.define(m, &f.name, ItemRef::Fn(id));
+                    }
+                    ItemKind::Struct(s) => {
+                        let id = self.push_adt(m, &s.name, item.is_pub, AdtKind::Struct(Vec::new()));
+                        self.define(m, &s.name, ItemRef::Adt(id));
+                    }
+                    ItemKind::Enum(e) => {
+                        let id = self.push_adt(m, &e.name, item.is_pub, AdtKind::Enum(Vec::new()));
+                        self.define(m, &e.name, ItemRef::Adt(id));
+                    }
+                    ItemKind::Const(c) => {
+                        self.prog.consts.push(ConstDef { name: c.name.name.clone(), module: m, ty: Ty::Error, value: None, is_pub: item.is_pub, span: c.name.span, item: i });
+                        let id = self.prog.consts.len() as ConstId - 1;
+                        self.define(m, &c.name, ItemRef::Const(id));
+                    }
+                    ItemKind::Extern(ex) => {
+                        for (j, f) in ex.fns.iter().enumerate() {
+                            let id = self.push_fn_placeholder(m, &f.name, f.is_pub, f.span, FnKind::Extern(DeclRef { module: m, item: i, sub: Some(j) }, f.name.name.clone()), None);
+                            self.define(m, &f.name, ItemRef::Fn(id));
+                        }
+                    }
+                    ItemKind::Import(_) | ItemKind::Impl(_) => {}
+                }
+            }
+        }
+        let prelude = &self.prog.modules[0].items;
+        self.prog.option = match prelude.get("Option") {
+            Some(ItemRef::Adt(a)) => *a,
+            _ => 0,
+        };
+        self.prog.result = match prelude.get("Result") {
+            Some(ItemRef::Adt(a)) => *a,
+            _ => 0,
+        };
+    }
+
+    fn push_fn_placeholder(&mut self, m: ModId, name: &ast::Ident, is_pub: bool, span: Span, kind: FnKind, owner: Option<Owner>) -> FnId {
+        let modname = &self.prog.modules[m as usize];
+        let display = if modname.is_prelude || m == self.prog.entry { name.name.clone() } else { format!("{}.{}", modname.name, name.name) };
+        self.prog.fns.push(FnDef {
+            ident: name.name.clone(),
+            name: display,
+            module: m,
+            owner,
+            generics: Vec::new(),
+            impl_generics: 0,
+            params: Vec::new(),
+            self_mode: None,
+            ret: Ty::Unit,
+            effects: Vec::new(),
+            is_pub,
+            span,
+            kind,
+        });
+        self.prog.fns.len() as FnId - 1
+    }
+
+    fn push_adt(&mut self, m: ModId, name: &ast::Ident, is_pub: bool, kind: AdtKind) -> AdtId {
+        self.prog.adts.push(AdtDef { name: name.name.clone(), module: m, generics: Vec::new(), kind, is_pub, span: name.span });
+        self.prog.adts.len() as AdtId - 1
+    }
+
+    fn define(&mut self, m: ModId, name: &ast::Ident, r: ItemRef) {
+        if BUILTIN_TYPES.contains(&name.name.as_str()) || (m != 0 && (name.name == "Option" || name.name == "Result")) {
+            self.err(Diagnostic::error("E0303", name.span, format!("`{}` is a built-in type and cannot be redefined", name.name)));
+            return;
+        }
+        let items = &mut self.prog.modules[m as usize].items;
+        if items.contains_key(&name.name) {
+            self.err(Diagnostic::error("E0303", name.span, format!("`{}` is defined more than once in this module", name.name)).label("second definition"));
+            return;
+        }
+        items.insert(name.name.clone(), r);
+    }
+
+    // ----- pass 2: signatures --------------------------------------------------------------
+
+    pub fn resolve_signatures(&mut self) {
+        builtins::register(&mut self.prog);
+        for m in 0..self.prog.modules.len() as ModId {
+            let items = self.prog.modules[m as usize].ast.items.clone();
+            for (i, item) in items.iter().enumerate() {
+                match &item.kind {
+                    ItemKind::Struct(s) => self.resolve_struct(m, s),
+                    ItemKind::Enum(e) => self.resolve_enum(m, e),
+                    _ => {}
+                }
+                let _ = i;
+            }
+        }
+        for m in 0..self.prog.modules.len() as ModId {
+            let items = self.prog.modules[m as usize].ast.items.clone();
+            for (i, item) in items.iter().enumerate() {
+                match &item.kind {
+                    ItemKind::Fn(f) => {
+                        if let Some(ItemRef::Fn(id)) = self.prog.modules[m as usize].items.get(&f.name.name).copied() {
+                            if matches!(self.prog.fns[id as usize].kind, FnKind::User(r) if r.item == i) {
+                                self.resolve_fn(id, m, f, &[], None, None);
+                            }
+                        }
+                    }
+                    ItemKind::Extern(ex) => {
+                        for f in &ex.fns {
+                            if let Some(ItemRef::Fn(id)) = self.prog.modules[m as usize].items.get(&f.name.name).copied() {
+                                if matches!(self.prog.fns[id as usize].kind, FnKind::Extern(..)) {
+                                    self.resolve_fn(id, m, f, &[], None, None);
+                                    self.check_extern_signature(id, f);
+                                }
+                            }
+                        }
+                    }
+                    ItemKind::Impl(im) => self.resolve_impl(m, i, im),
+                    _ => {}
+                }
+            }
+        }
+        for c in 0..self.prog.consts.len() {
+            let mut visiting = HashSet::new();
+            self.eval_const(c as ConstId, &mut visiting);
+        }
+        self.check_main();
+    }
+
+    fn resolve_generics(&mut self, m: ModId, gs: &[ast::GenericParam], outer: &[GenericDef]) -> Vec<GenericDef> {
+        let mut out: Vec<GenericDef> = outer.to_vec();
+        for gp in gs {
+            if out.iter().any(|g| g.name == gp.name.name) {
+                self.err(Diagnostic::error("E0303", gp.name.span, format!("generic parameter `{}` is declared twice", gp.name.name)));
+            }
+            let mut bounds = Bounds::default();
+            for b in &gp.bounds {
+                match Bounds::from_name(&b.name) {
+                    Some(x) => bounds = bounds.union(x),
+                    None => self.err(
+                        Diagnostic::error("E0302", b.span, format!("unknown bound `{}`", b.name)).help("the bounds in Sigra 0.3 are Copy, Clone, Eq, Ord and Show"),
+                    ),
+                }
+            }
+            out.push(GenericDef { name: gp.name.name.clone(), bounds });
+        }
+        let _ = m;
+        out
+    }
+
+    fn resolve_struct(&mut self, m: ModId, s: &ast::StructDecl) {
+        let Some(ItemRef::Adt(id)) = self.prog.modules[m as usize].items.get(&s.name.name).copied() else { return };
+        if self.prog.adts[id as usize].span != s.name.span {
+            return;
+        }
+        let generics = self.resolve_generics(m, &s.generics, &[]);
+        let mut fields: Vec<FieldDef> = Vec::new();
+        for f in &s.fields {
+            if fields.iter().any(|x| x.name == f.name.name) {
+                self.err(Diagnostic::error("E0303", f.name.span, format!("field `{}` is declared twice", f.name.name)));
+                continue;
+            }
+            let ty = self.resolve_type(&f.ty, m, &generics, None);
+            fields.push(FieldDef { name: f.name.name.clone(), ty, is_pub: f.is_pub, span: f.name.span });
+        }
+        let adt = &mut self.prog.adts[id as usize];
+        adt.generics = generics;
+        adt.kind = AdtKind::Struct(fields);
+    }
+
+    fn resolve_enum(&mut self, m: ModId, e: &ast::EnumDecl) {
+        let Some(ItemRef::Adt(id)) = self.prog.modules[m as usize].items.get(&e.name.name).copied() else { return };
+        if self.prog.adts[id as usize].span != e.name.span {
+            return;
+        }
+        let generics = self.resolve_generics(m, &e.generics, &[]);
+        let mut variants: Vec<VariantDef> = Vec::new();
+        for v in &e.variants {
+            if variants.iter().any(|x| x.name == v.name.name) {
+                self.err(Diagnostic::error("E0303", v.name.span, format!("variant `{}` is declared twice", v.name.name)));
+                continue;
+            }
+            let fields = v.fields.iter().map(|t| self.resolve_type(t, m, &generics, None)).collect();
+            variants.push(VariantDef { name: v.name.name.clone(), fields, span: v.name.span });
+        }
+        if variants.is_empty() {
+            self.err(Diagnostic::error("E0201", e.name.span, format!("enum `{}` has no variants", e.name.name)).help("an enum needs at least one variant"));
+        }
+        let adt = &mut self.prog.adts[id as usize];
+        adt.generics = generics;
+        adt.kind = AdtKind::Enum(variants);
+    }
+
+    fn resolve_fn(&mut self, id: FnId, m: ModId, f: &ast::FnDecl, outer: &[GenericDef], self_ty: Option<&Ty>, owner: Option<Owner>) {
+        let generics = self.resolve_generics(m, &f.generics, outer);
+        let mut params = Vec::new();
+        let mut self_mode = None;
+        for (i, p) in f.params.iter().enumerate() {
+            match &p.ty {
+                None => {
+                    if i != 0 || self_ty.is_none() {
+                        self.err(Diagnostic::error("E0313", p.name.span, "`self` is only allowed as the first parameter of a method in an `impl` block"));
+                        continue;
+                    }
+                    self_mode = Some(p.mode);
+                }
+                Some(te) => {
+                    if params.iter().any(|x: &ParamDef| x.name == p.name.name) {
+                        self.err(Diagnostic::error("E0303", p.name.span, format!("parameter `{}` is declared twice", p.name.name)));
+                    }
+                    let ty = self.resolve_type(te, m, &generics, self_ty);
+                    params.push(ParamDef { name: p.name.name.clone(), mode: p.mode, ty, span: p.span });
+                }
+            }
+        }
+        let ret = match &f.ret {
+            Some(te) => self.resolve_type(te, m, &generics, self_ty),
+            None => Ty::Unit,
+        };
+        let mut effects = Vec::new();
+        for e in &f.effects {
+            let name = e.name();
+            if !KNOWN_EFFECTS.contains(&name.as_str()) {
+                let mut d = Diagnostic::error("E0602", e.span, format!("unknown effect `{}`", name));
+                if let Some(s) = suggest(&name, KNOWN_EFFECTS.iter().copied()) {
+                    d = d.help(format!("did you mean `{}`?", s)).fix(e.span, s, "use the known effect");
+                } else {
+                    d = d.help(format!("known effects: {}", KNOWN_EFFECTS.join(", ")));
+                }
+                self.err(d);
+                continue;
+            }
+            if !effects.contains(&name) {
+                effects.push(name);
+            }
+        }
+        let fd = &mut self.prog.fns[id as usize];
+        fd.impl_generics = outer.len();
+        fd.generics = generics;
+        fd.params = params;
+        fd.self_mode = self_mode;
+        fd.ret = ret;
+        fd.effects = effects;
+        if owner.is_some() {
+            fd.owner = owner;
+        }
+    }
+
+    fn check_extern_signature(&mut self, id: FnId, f: &ast::FnDecl) {
+        let fd = self.prog.fns[id as usize].clone();
+        let ok = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Error);
+        for (p, ap) in fd.params.iter().zip(f.params.iter()) {
+            if !ok(&p.ty) || p.mode != ParamMode::Borrow {
+                self.err(
+                    Diagnostic::error("E0401", ap.span, format!("foreign function parameters must be `Int`, `Float` or `Bool` passed by value; `{}` is not supported yet", self.prog.display(&p.ty, &fd.generics)))
+                        .note("Sigra Bridge 0.3 passes 64-bit integers, doubles and booleans through the C ABI; strings, lists and structs need ownership-aware bindings, planned for 0.4"),
+                );
+            }
+        }
+        if !ok(&fd.ret) && fd.ret != Ty::Unit {
+            let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
+            self.err(Diagnostic::error("E0401", span, "foreign functions may return `Int`, `Float`, `Bool` or nothing"));
+        }
+        if !fd.generics.is_empty() {
+            self.err(Diagnostic::error("E0401", f.name.span, "foreign functions cannot be generic"));
+        }
+    }
+
+    fn resolve_impl(&mut self, m: ModId, item: usize, im: &ast::ImplDecl) {
+        let TypeExpr::Path { path, args, span } = &im.target else {
+            self.err(Diagnostic::error("E0302", im.target.span(), "an impl block must name a struct or enum"));
+            return;
+        };
+        let target = if path.len() == 1 { self.prog.modules[m as usize].items.get(&path[0].name).copied() } else { None };
+        let adt_id = match target {
+            Some(ItemRef::Adt(id)) => id,
+            _ => {
+                let msg = if BUILTIN_TYPES.contains(&path[0].name.as_str()) || path.len() > 1 {
+                    "methods can only be added to structs and enums defined in the same module".to_string()
+                } else {
+                    format!("unknown type `{}`", path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("."))
+                };
+                self.err(Diagnostic::error("E0302", *span, msg));
+                return;
+            }
+        };
+        let impl_generics = self.resolve_generics(m, &im.generics, &[]);
+        let adt_generics = self.prog.adts[adt_id as usize].generics.len();
+        let args_ok = args.len() == impl_generics.len()
+            && args.iter().enumerate().all(|(i, a)| matches!(a, TypeExpr::Path { path, args, .. } if args.is_empty() && path.len() == 1 && path[0].name == impl_generics[i].name));
+        if adt_generics != impl_generics.len() || !args_ok {
+            let name = &self.prog.adts[adt_id as usize].name;
+            let params: Vec<String> = self.prog.adts[adt_id as usize].generics.iter().map(|g| g.name.clone()).collect();
+            let expected = if params.is_empty() { format!("impl {}", name) } else { format!("impl<{0}> {1}<{0}>", params.join(", "), name) };
+            self.err(Diagnostic::error("E0310", *span, "an impl block must cover the type with all its generic parameters").help(format!("write `{}`", expected)));
+            return;
+        }
+        // Bounds declared on the type apply inside its impl blocks too.
+        let mut impl_generics = impl_generics;
+        for (i, g) in impl_generics.iter_mut().enumerate() {
+            g.bounds = g.bounds.union(self.prog.adts[adt_id as usize].generics[i].bounds);
+        }
+        let self_ty = Ty::Adt(adt_id, (0..adt_generics as u32).map(Ty::Param).collect());
+        for (j, f) in im.methods.iter().enumerate() {
+            let id = self.push_fn_placeholder(m, &f.name, f.is_pub, f.span, FnKind::User(DeclRef { module: m, item, sub: Some(j) }), Some(Owner::Adt(adt_id)));
+            let adt_name = self.prog.adts[adt_id as usize].name.clone();
+            self.prog.fns[id as usize].name = format!("{}.{}", adt_name, f.name.name);
+            self.resolve_fn(id, m, f, &impl_generics, Some(&self_ty), Some(Owner::Adt(adt_id)));
+            let key = (adt_id, f.name.name.clone());
+            if self.prog.methods.contains_key(&key) {
+                self.err(Diagnostic::error("E0303", f.name.span, format!("`{}` already has a method named `{}`", adt_name, f.name.name)));
+                continue;
+            }
+            self.prog.methods.insert(key, id);
+        }
+    }
+
+    /// Resolve a type written in the source.
+    pub fn resolve_type(&mut self, te: &TypeExpr, m: ModId, generics: &[GenericDef], self_ty: Option<&Ty>) -> Ty {
+        resolve_type(&self.prog, &mut *self.diags, te, m, generics, self_ty)
+    }
+
+    // ----- constants -----------------------------------------------------------------------
+
+    fn eval_const(&mut self, id: ConstId, visiting: &mut HashSet<ConstId>) -> Option<ConstValue> {
+        if let Some(v) = &self.prog.consts[id as usize].value {
+            return Some(v.clone());
+        }
+        if !visiting.insert(id) {
+            let span = self.prog.consts[id as usize].span;
+            self.err(Diagnostic::error("E0416", span, "constant refers to itself"));
+            return None;
+        }
+        let c = self.prog.consts[id as usize].clone();
+        let ItemKind::Const(decl) = &self.prog.modules[c.module as usize].ast.items[c.item].kind.clone() else { return None };
+        let value = self.const_expr(&decl.value, c.module, visiting);
+        visiting.remove(&id);
+        let value = value?;
+        let vty = match &value {
+            ConstValue::Int(_) => Ty::Int,
+            ConstValue::Float(_) => Ty::Float,
+            ConstValue::Bool(_) => Ty::Bool,
+            ConstValue::Str(_) => Ty::Str,
+        };
+        let ty = match &decl.ty {
+            Some(te) => {
+                let t = self.resolve_type(te, c.module, &[], None);
+                if t != vty && !t.is_error() {
+                    let d = Diagnostic::error("E0401", decl.value.span, format!("mismatched types: the constant is declared `{}` but its value is `{}`", self.prog.display(&t, &[]), self.prog.display(&vty, &[])));
+                    self.err(d);
+                    return None;
+                }
+                t
+            }
+            None => vty,
+        };
+        let cd = &mut self.prog.consts[id as usize];
+        cd.ty = ty;
+        cd.value = Some(value.clone());
+        Some(value)
+    }
+
+    fn const_expr(&mut self, e: &ast::Expr, m: ModId, visiting: &mut HashSet<ConstId>) -> Option<ConstValue> {
+        use ConstValue as V;
+        let bad = |s: &mut Self, msg: &str| {
+            s.err(Diagnostic::error("E0416", e.span, msg.to_string()).help("constants are built from literals, operators and other constants"));
+            None
+        };
+        match &e.kind {
+            ExprKind::Int(v) => {
+                if *v < i64::MIN as i128 || *v > i64::MAX as i128 {
+                    self.err(Diagnostic::error("E0415", e.span, "integer literal does not fit in `Int` (64-bit)"));
+                    return None;
+                }
+                Some(V::Int(*v as i64))
+            }
+            ExprKind::Float(f) => Some(V::Float(*f)),
+            ExprKind::Bool(b) => Some(V::Bool(*b)),
+            ExprKind::Str(s) => Some(V::Str(s.clone())),
+            ExprKind::Name(n) => {
+                let r = self.prog.modules[m as usize].items.get(&n.name).copied().or_else(|| self.prog.modules[0].items.get(&n.name).copied());
+                match r {
+                    Some(ItemRef::Const(c)) => self.eval_const(c, visiting),
+                    _ => bad(self, &format!("`{}` is not a constant", n.name)),
+                }
+            }
+            ExprKind::Field { base, name } => {
+                if let ExprKind::Name(mname) = &base.kind {
+                    if let Some(ItemRef::Module(mm)) = self.prog.modules[m as usize].items.get(&mname.name).copied() {
+                        if let Some(ItemRef::Const(c)) = self.prog.modules[mm as usize].items.get(&name.name).copied() {
+                            if !self.prog.consts[c as usize].is_pub {
+                                self.err(Diagnostic::error("E0307", name.span, format!("constant `{}` is private to module `{}`", name.name, mname.name)));
+                            }
+                            return self.eval_const(c, visiting);
+                        }
+                    }
+                }
+                bad(self, "not a constant")
+            }
+            ExprKind::Unary { op, expr } => {
+                let v = self.const_expr(expr, m, visiting)?;
+                match (op, v) {
+                    (ast::UnOp::Neg, V::Int(i)) => match i.checked_neg() {
+                        Some(r) => Some(V::Int(r)),
+                        None => {
+                            self.err(Diagnostic::error("E0415", e.span, "constant overflows `Int`"));
+                            None
+                        }
+                    },
+                    (ast::UnOp::Neg, V::Float(f)) => Some(V::Float(-f)),
+                    (ast::UnOp::Not, V::Bool(b)) => Some(V::Bool(!b)),
+                    _ => bad(self, "invalid operand for this operator in a constant"),
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let a = self.const_expr(lhs, m, visiting)?;
+                let b = self.const_expr(rhs, m, visiting)?;
+                use ast::BinOp::*;
+                let overflow = |s: &mut Self| {
+                    s.err(Diagnostic::error("E0415", e.span, "constant expression overflows `Int` or divides by zero"));
+                    None
+                };
+                match (a, b) {
+                    (V::Int(x), V::Int(y)) => {
+                        let r = match op {
+                            Add => x.checked_add(y),
+                            Sub => x.checked_sub(y),
+                            Mul => x.checked_mul(y),
+                            Div => x.checked_div(y),
+                            Rem => x.checked_rem(y),
+                            BitAnd => Some(x & y),
+                            BitOr => Some(x | y),
+                            BitXor => Some(x ^ y),
+                            Shl => (0..64).contains(&y).then(|| x << y),
+                            Shr => (0..64).contains(&y).then(|| x >> y),
+                            Eq => return Some(V::Bool(x == y)),
+                            Ne => return Some(V::Bool(x != y)),
+                            Lt => return Some(V::Bool(x < y)),
+                            Le => return Some(V::Bool(x <= y)),
+                            Gt => return Some(V::Bool(x > y)),
+                            Ge => return Some(V::Bool(x >= y)),
+                            And | Or => return bad(self, "`&&` and `||` need Bool operands"),
+                        };
+                        match r {
+                            Some(v) => Some(V::Int(v)),
+                            None => overflow(self),
+                        }
+                    }
+                    (V::Float(x), V::Float(y)) => Some(match op {
+                        Add => V::Float(x + y),
+                        Sub => V::Float(x - y),
+                        Mul => V::Float(x * y),
+                        Div => V::Float(x / y),
+                        Rem => V::Float(x % y),
+                        Eq => V::Bool(x == y),
+                        Ne => V::Bool(x != y),
+                        Lt => V::Bool(x < y),
+                        Le => V::Bool(x <= y),
+                        Gt => V::Bool(x > y),
+                        Ge => V::Bool(x >= y),
+                        _ => return bad(self, "invalid operator for Float in a constant"),
+                    }),
+                    (V::Bool(x), V::Bool(y)) => Some(V::Bool(match op {
+                        And => x && y,
+                        Or => x || y,
+                        Eq => x == y,
+                        Ne => x != y,
+                        _ => return bad(self, "invalid operator for Bool in a constant"),
+                    })),
+                    (V::Str(x), V::Str(y)) if *op == Add => Some(V::Str(x + &y)),
+                    _ => bad(self, "operands of different types in a constant"),
+                }
+            }
+            _ => bad(self, "this expression is not allowed in a constant"),
+        }
+    }
+
+    fn check_main(&mut self) {
+        let entry = self.prog.entry;
+        if self.prog.modules.len() <= 1 {
+            return;
+        }
+        match self.prog.modules[entry as usize].items.get("main").copied() {
+            Some(ItemRef::Fn(id)) => {
+                self.prog.main = Some(id);
+                let f = self.prog.fns[id as usize].clone();
+                let ok_ret = match &f.ret {
+                    Ty::Unit | Ty::Error => true,
+                    Ty::Adt(a, args) if *a == self.prog.result => args.first() == Some(&Ty::Unit),
+                    _ => false,
+                };
+                if !f.params.is_empty() || !f.generics.is_empty() || !ok_ret || !f.is_user() {
+                    self.err(
+                        Diagnostic::error("E0312", f.span, "`main` must take no parameters and return nothing or `Result<(), E>`")
+                            .help("read command-line arguments with `args()` (which needs `uses env`)"),
+                    );
+                }
+            }
+            _ => {
+                let file = self.prog.modules[entry as usize].file;
+                let span = Span::new(file, 0, 0);
+                self.err(Diagnostic::error("E0312", span, "this program has no `main` function").help("add `fn main() uses console { println(\"hello\") }`"));
+            }
+        }
+    }
+}
+
+/// Resolve a written type in module `m` with the given generic parameters in scope.
+pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, generics: &[GenericDef], self_ty: Option<&Ty>) -> Ty {
+    let (path, args, span) = match te {
+        TypeExpr::Unit(_) => return Ty::Unit,
+        TypeExpr::Path { path, args, span } => (path, args, *span),
+    };
+    let arity = |diags: &mut Diags, name: &str, want: usize| -> bool {
+        if args.len() != want {
+            diags.push(Diagnostic::error("E0310", span, format!("`{}` takes {} type argument{}, but {} were given", name, want, if want == 1 { "" } else { "s" }, args.len())));
+            false
+        } else {
+            true
+        }
+    };
+    if path.len() == 1 {
+        let name = path[0].name.as_str();
+        if name == "Self" {
+            return match self_ty {
+                Some(t) => t.clone(),
+                None => {
+                    diags.push(Diagnostic::error("E0313", span, "`Self` is only available inside an `impl` block"));
+                    Ty::Error
+                }
+            };
+        }
+        if let Some(i) = generics.iter().rposition(|g| g.name == name) {
+            if !args.is_empty() {
+                diags.push(Diagnostic::error("E0310", span, format!("generic parameter `{}` takes no type arguments", name)));
+            }
+            return Ty::Param(i as u32);
+        }
+        match name {
+            "Int" | "Float" | "Bool" | "String" => {
+                if !arity(diags, name, 0) {
+                    return Ty::Error;
+                }
+                return match name {
+                    "Int" => Ty::Int,
+                    "Float" => Ty::Float,
+                    "Bool" => Ty::Bool,
+                    _ => Ty::Str,
+                };
+            }
+            "List" => {
+                if !arity(diags, name, 1) {
+                    return Ty::Error;
+                }
+                return Ty::list(resolve_type(prog, diags, &args[0], m, generics, self_ty));
+            }
+            _ => {}
+        }
+        let found = prog.modules[m as usize].items.get(name).copied().or_else(|| prog.modules[0].items.get(name).copied());
+        return match found {
+            Some(ItemRef::Adt(id)) => adt_type(prog, diags, id, args, span, m, generics, self_ty),
+            Some(_) => {
+                diags.push(Diagnostic::error("E0302", span, format!("`{}` is not a type", name)));
+                Ty::Error
+            }
+            None => {
+                let mut d = Diagnostic::error("E0302", span, format!("unknown type `{}`", name));
+                let mut cands: Vec<String> = vec!["Int".into(), "Float".into(), "Bool".into(), "String".into(), "List".into(), "Option".into(), "Result".into()];
+                cands.extend(generics.iter().map(|g| g.name.clone()));
+                cands.extend(prog.modules[m as usize].items.iter().filter(|(_, r)| matches!(r, ItemRef::Adt(_))).map(|(n, _)| n.clone()));
+                if let Some(s) = suggest(name, cands.iter().map(|s| s.as_str())) {
+                    d = d.help(format!("did you mean `{}`?", s)).fix(path[0].span, s, "use the known type");
+                } else if name == "Str" || name == "str" {
+                    d = d.help("the string type is `String`").fix(path[0].span, "String", "use `String`");
+                } else if matches!(name, "i64" | "int" | "i32" | "u64" | "usize" | "Integer") {
+                    d = d.help("the integer type is `Int` (64-bit, signed)").fix(path[0].span, "Int", "use `Int`");
+                } else if matches!(name, "f64" | "float" | "Double" | "f32") {
+                    d = d.help("the floating-point type is `Float` (64-bit)").fix(path[0].span, "Float", "use `Float`");
+                } else if matches!(name, "bool" | "Boolean") {
+                    d = d.help("the boolean type is `Bool`").fix(path[0].span, "Bool", "use `Bool`");
+                }
+                diags.push(d);
+                Ty::Error
+            }
+        };
+    }
+    // module.Type
+    let mut cur = m;
+    for (i, seg) in path[..path.len() - 1].iter().enumerate() {
+        match prog.modules[cur as usize].items.get(&seg.name) {
+            Some(ItemRef::Module(next)) => cur = *next,
+            _ => {
+                diags.push(Diagnostic::error("E0302", seg.span, format!("`{}` is not an imported module", path[..=i].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("."))));
+                return Ty::Error;
+            }
+        }
+    }
+    let last = path.last().unwrap();
+    match prog.modules[cur as usize].items.get(&last.name).copied() {
+        Some(ItemRef::Adt(id)) => {
+            if !prog.adts[id as usize].is_pub {
+                diags.push(Diagnostic::error("E0307", last.span, format!("type `{}` is private to module `{}`", last.name, prog.modules[cur as usize].name)).help("mark it `pub` to export it"));
+            }
+            adt_type(prog, diags, id, args, span, m, generics, self_ty)
+        }
+        _ => {
+            diags.push(Diagnostic::error("E0302", last.span, format!("module `{}` has no type `{}`", prog.modules[cur as usize].name, last.name)));
+            Ty::Error
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn adt_type(prog: &Program, diags: &mut Diags, id: AdtId, args: &[TypeExpr], span: Span, m: ModId, generics: &[GenericDef], self_ty: Option<&Ty>) -> Ty {
+    let want = prog.adts[id as usize].generics.len();
+    let name = &prog.adts[id as usize].name;
+    if args.len() != want {
+        diags.push(Diagnostic::error("E0310", span, format!("`{}` takes {} type argument{}, but {} were given", name, want, if want == 1 { "" } else { "s" }, args.len())));
+        return Ty::Error;
+    }
+    Ty::Adt(id, args.iter().map(|a| resolve_type(prog, diags, a, m, generics, self_ty)).collect())
+}

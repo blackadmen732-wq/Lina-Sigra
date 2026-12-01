@@ -1,0 +1,859 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//! Ownership and borrow checking.
+//!
+//! Sigra's memory model is ownership with scoped borrows (see `docs/DESIGN.md` §3). This pass
+//! proves, one function at a time:
+//!
+//! - **no use after move**: a moved-from variable is dead until reassigned (E0501, E0508);
+//! - **no move out of a borrow**: borrowed parameters, loop variables over lists, borrowed match
+//!   bindings and list elements are never moved (E0502);
+//! - **mutation only through mutable places**: `var` variables, `mut`/`own` parameters (E0503,
+//!   E0504);
+//! - **exclusivity**: a value passed `mut` is not reachable through another argument of the same
+//!   call, and a moved value is not also borrowed by it (E0506);
+//! - **frozen owners**: while a `for` loop or a `match` arm borrows a value, its owner cannot be
+//!   moved, assigned or mutably borrowed (E0507).
+//!
+//! It also decides which `match` expressions take their scrutinee apart (when an arm moves a
+//! binding out of an owned value); the lowering reads that decision from `Body::consuming`.
+
+use std::collections::HashSet;
+
+use crate::diag::{Diagnostic, Diags, Span};
+use crate::frontend::ast::*;
+use crate::semantic::builtins::Builtin;
+use crate::semantic::types::*;
+
+pub fn check_all(prog: &mut Program, diags: &mut Diags) {
+    let ids: Vec<FnId> = prog.bodies.keys().copied().collect();
+    let mut ids = ids;
+    ids.sort();
+    for id in ids {
+        let consuming = {
+            let body = &prog.bodies[&id];
+            let decl = prog.fn_decl(id).expect("decl");
+            let mut c = Checker::new(prog, body, &prog.func(id).generics, diags, id);
+            c.run(decl);
+            c.consuming
+        };
+        prog.bodies.get_mut(&id).unwrap().consuming = consuming;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum St {
+    Init,
+    Moved(Span),
+    MaybeMoved(Span),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    locals: Vec<St>,
+    reachable: bool,
+}
+
+impl State {
+    fn join(&self, other: &State) -> State {
+        if !self.reachable {
+            return other.clone();
+        }
+        if !other.reachable {
+            return self.clone();
+        }
+        let locals = self
+            .locals
+            .iter()
+            .zip(other.locals.iter())
+            .map(|(a, b)| match (a, b) {
+                (St::Init, St::Init) => St::Init,
+                (St::Moved(s), St::Moved(_)) => St::Moved(*s),
+                (St::MaybeMoved(s), _) | (_, St::MaybeMoved(s)) => St::MaybeMoved(*s),
+                (St::Moved(s), St::Init) | (St::Init, St::Moved(s)) => St::MaybeMoved(*s),
+            })
+            .collect();
+        State { locals, reachable: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// Owned, immutable (`let`, copies bound by patterns and loops).
+    Owned,
+    /// Owned, mutable (`var`, `own` parameters).
+    OwnedMut,
+    /// A read-only borrow (parameters, borrowed bindings, `result`).
+    Shared,
+    /// A mutable borrow (`mut` parameters).
+    Exclusive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proj {
+    Field(u32),
+    Index,
+}
+
+#[derive(Clone, Debug)]
+struct PlaceInfo {
+    root: LocalId,
+    path: Vec<Proj>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// The value is needed as an owned value (moved, or copied if `Copy`).
+    Consume,
+    /// Read in place.
+    Borrow,
+    /// Modified in place.
+    Mutate,
+}
+
+struct LoopCtx {
+    breaks: Vec<State>,
+    continues: Vec<State>,
+    span: Span,
+}
+
+struct Checker<'a> {
+    prog: &'a Program,
+    body: &'a Body,
+    generics: &'a [GenericDef],
+    diags: &'a mut Diags,
+    fid: FnId,
+    state: State,
+    class: Vec<Class>,
+    frozen: Vec<(LocalId, Span, &'static str)>,
+    loops: Vec<LoopCtx>,
+    consuming: HashSet<NodeId>,
+    /// While probing a match in borrowing mode: bindings that an arm tried to move.
+    probe: Option<(HashSet<LocalId>, bool)>,
+    in_ensures: bool,
+    reported: HashSet<(&'static str, u32, u32)>,
+}
+
+fn class_of(kind: LocalKind) -> Class {
+    match kind {
+        LocalKind::Let | LocalKind::ForVar | LocalKind::Pattern => Class::Owned,
+        LocalKind::Var => Class::OwnedMut,
+        LocalKind::Param(ParamMode::Borrow) | LocalKind::SelfParam(ParamMode::Borrow) | LocalKind::Result => Class::Shared,
+        LocalKind::Param(ParamMode::Mut) | LocalKind::SelfParam(ParamMode::Mut) => Class::Exclusive,
+        LocalKind::Param(ParamMode::Own) | LocalKind::SelfParam(ParamMode::Own) => Class::OwnedMut,
+    }
+}
+
+fn overlap(a: &[Proj], b: &[Proj]) -> bool {
+    for (x, y) in a.iter().zip(b.iter()) {
+        match (x, y) {
+            (Proj::Field(i), Proj::Field(j)) if i != j => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn within(inner: Span, outer: Span) -> bool {
+    inner.file == outer.file && inner.lo >= outer.lo && inner.hi <= outer.hi
+}
+
+impl<'a> Checker<'a> {
+    fn new(prog: &'a Program, body: &'a Body, generics: &'a [GenericDef], diags: &'a mut Diags, fid: FnId) -> Self {
+        let class = body.locals.iter().map(|l| class_of(l.kind)).collect();
+        Checker {
+            prog,
+            body,
+            generics,
+            diags,
+            fid,
+            state: State { locals: vec![St::Init; body.locals.len()], reachable: true },
+            class,
+            frozen: Vec::new(),
+            loops: Vec::new(),
+            consuming: HashSet::new(),
+            probe: None,
+            in_ensures: false,
+            reported: HashSet::new(),
+        }
+    }
+
+    fn err(&mut self, d: Diagnostic) {
+        if self.probe.is_some() {
+            return;
+        }
+        let key = (d.code, d.span.lo, d.span.hi);
+        if self.reported.insert(key) {
+            self.diags.push(d);
+        }
+    }
+
+    fn ty(&self, e: &Expr) -> &Ty {
+        self.body.ty(e.id)
+    }
+
+    fn is_copy(&self, t: &Ty) -> bool {
+        self.prog.is_copy(t, self.generics)
+    }
+
+    fn name(&self, l: LocalId) -> &str {
+        &self.body.locals[l as usize].name
+    }
+
+    fn run(&mut self, decl: &FnDecl) {
+        // contracts may only read; they run on a copy of the state
+        let saved = self.state.clone();
+        for r in &decl.requires {
+            self.expr(r, Use::Borrow);
+        }
+        self.in_ensures = true;
+        for e in &decl.ensures {
+            self.expr(e, Use::Borrow);
+        }
+        self.in_ensures = false;
+        self.state = saved;
+        if let Some(b) = &decl.body {
+            let consume_tail = self.prog.func(self.fid).ret != Ty::Unit;
+            self.block(b, if consume_tail { Use::Consume } else { Use::Borrow });
+        }
+    }
+
+    // ----- places --------------------------------------------------------------------------
+
+    fn place_of(&self, e: &Expr) -> Option<PlaceInfo> {
+        match &e.kind {
+            ExprKind::Name(_) | ExprKind::SelfValue => match self.body.res.get(&e.id) {
+                Some(Res::Local(l)) => Some(PlaceInfo { root: *l, path: vec![] }),
+                _ => None,
+            },
+            ExprKind::Field { base, .. } => match self.body.res.get(&e.id) {
+                Some(Res::Field(i)) => {
+                    let mut p = self.place_of(base)?;
+                    p.path.push(Proj::Field(*i));
+                    Some(p)
+                }
+                _ => None,
+            },
+            ExprKind::Index { base, .. } => {
+                let mut p = self.place_of(base)?;
+                p.path.push(Proj::Index);
+                Some(p)
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate the index expressions inside a place (they are `Int`s, read by value).
+    fn place_subexprs(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Field { base, .. } => self.place_subexprs(base),
+            ExprKind::Index { base, index } => {
+                self.place_subexprs(base);
+                self.expr(index, Use::Consume);
+            }
+            _ => {}
+        }
+    }
+
+    fn frozen_by(&self, root: LocalId) -> Option<(Span, &'static str)> {
+        self.frozen.iter().rev().find(|(l, _, _)| *l == root).map(|(_, s, w)| (*s, *w))
+    }
+
+    fn check_init(&mut self, p: &PlaceInfo, span: Span) -> bool {
+        if !self.state.reachable {
+            return true;
+        }
+        let st = self.state.locals[p.root as usize].clone();
+        let moved_at = match st {
+            St::Init => return true,
+            St::Moved(s) | St::MaybeMoved(s) => s,
+        };
+        let name = self.name(p.root).to_string();
+        let ty = self.prog.display(&self.body.locals[p.root as usize].ty, self.generics);
+        let in_loop_again = self.loops.iter().any(|l| within(moved_at, l.span)) && moved_at.lo >= span.lo;
+        let d = if in_loop_again {
+            Diagnostic::error("E0508", span, format!("`{}` was moved in the previous iteration of the loop", name))
+                .label("value used here after it was moved")
+                .secondary(moved_at, "moved here, in an earlier iteration")
+                .help(format!("clone it (`{}.clone()`), or reassign `{}` before the next iteration", name, name))
+        } else {
+            let kind = if matches!(st, St::MaybeMoved(_)) { "may have been moved" } else { "was moved" };
+            Diagnostic::error("E0501", span, format!("use of moved value `{}`", name))
+                .label(format!("`{}` {} before this use", name, kind))
+                .secondary(moved_at, "value moved here")
+                .note(format!("`{}` has type `{}`, which is moved, not copied", name, ty))
+                .help(format!("if you need it in both places, clone it where it is moved: `{}.clone()`", name))
+        };
+        self.err(d);
+        // report once per variable
+        self.state.locals[p.root as usize] = St::Init;
+        false
+    }
+
+    fn use_place(&mut self, e: &Expr, p: &PlaceInfo, how: Use) {
+        let ty = self.ty(e).clone();
+        let copy = self.is_copy(&ty);
+        let span = e.span;
+        let class = self.class[p.root as usize];
+        if self.in_ensures {
+            if let LocalKind::Param(ParamMode::Own) | LocalKind::SelfParam(ParamMode::Own) = self.body.locals[p.root as usize].kind {
+                let name = self.name(p.root).to_string();
+                self.err(
+                    Diagnostic::error("E0501", span, format!("`ensures` cannot refer to `{}`: the function takes ownership of it and may consume it", name))
+                        .help("an `ensures` clause may refer to `result` and to borrowed (`mut` or plain) parameters"),
+                );
+                return;
+            }
+        }
+        match how {
+            Use::Borrow => {
+                self.check_init(p, span);
+            }
+            Use::Consume if copy => {
+                self.check_init(p, span);
+            }
+            Use::Consume => {
+                if !self.check_init(p, span) {
+                    return;
+                }
+                if let Some((set, _)) = &mut self.probe {
+                    if class == Class::Shared && p.path.is_empty() && matches!(self.body.locals[p.root as usize].kind, LocalKind::Pattern) {
+                        set.insert(p.root);
+                        return;
+                    }
+                }
+                let name = self.name(p.root).to_string();
+                if p.path.contains(&Proj::Index) {
+                    self.err(
+                        Diagnostic::error("E0502", span, "cannot move a value out of a list element")
+                            .label(format!("this is a `{}`, which would be moved", self.prog.display(&ty, self.generics)))
+                            .help("clone it (`xs[i].clone()`), or take it out with `xs.remove(i)` or `xs.pop()`"),
+                    );
+                    return;
+                }
+                match class {
+                    Class::Shared | Class::Exclusive => {
+                        let what = match self.body.locals[p.root as usize].kind {
+                            LocalKind::ForVar => "a loop variable that borrows a list element",
+                            LocalKind::Pattern => "a match binding that borrows part of the matched value",
+                            LocalKind::Param(ParamMode::Mut) | LocalKind::SelfParam(ParamMode::Mut) => "a `mut` parameter (it must stay valid for the caller)",
+                            _ => "a borrowed parameter",
+                        };
+                        let text = self.prog.sources.text(span).to_string();
+                        let help = match self.body.locals[p.root as usize].kind {
+                            LocalKind::Param(ParamMode::Borrow) | LocalKind::SelfParam(ParamMode::Borrow) => format!("clone it (`{}.clone()`), or declare the parameter `own` to take ownership", text),
+                            _ => format!("clone it: `{}.clone()`", text),
+                        };
+                        self.err(
+                            Diagnostic::error("E0502", span, format!("cannot move out of `{}`, which is {}", name, what))
+                                .label(format!("this `{}` would be moved", self.prog.display(&ty, self.generics)))
+                                .help(help)
+                                .fix(span, format!("{}.clone()", self.prog.sources.text(span)), "clone the value"),
+                        );
+                    }
+                    Class::Owned | Class::OwnedMut => {
+                        if let Some((fs, w)) = self.frozen_by(p.root) {
+                            self.err(
+                                Diagnostic::error("E0507", span, format!("cannot move `{}` while it is borrowed", name))
+                                    .label("moved here")
+                                    .secondary(fs, format!("borrowed by this {}", w)),
+                            );
+                            return;
+                        }
+                        if self.state.reachable {
+                            self.state.locals[p.root as usize] = St::Moved(span);
+                        }
+                    }
+                }
+            }
+            Use::Mutate => {
+                self.check_mutable(p, span, false);
+                self.check_init(p, span);
+            }
+        }
+    }
+
+    fn check_mutable(&mut self, p: &PlaceInfo, span: Span, assign: bool) {
+        let name = self.name(p.root).to_string();
+        let class = self.class[p.root as usize];
+        let code = if assign { "E0503" } else { "E0504" };
+        let verb = if assign { "assign to" } else { "modify" };
+        match class {
+            Class::OwnedMut | Class::Exclusive => {}
+            Class::Owned => {
+                let l = &self.body.locals[p.root as usize];
+                let mut d = Diagnostic::error(code, span, format!("cannot {} `{}`, which is not mutable", verb, name)).label(format!("`{}` is changed here", name));
+                match l.kind {
+                    LocalKind::Let => {
+                        d = d.secondary(l.span, "declared with `let`").help(format!("declare it with `var` to make it mutable: `var {}`", name));
+                    }
+                    LocalKind::ForVar => d = d.help("loop variables cannot be changed; copy the value into a `var`"),
+                    _ => d = d.help("match bindings cannot be changed; copy the value into a `var`"),
+                }
+                self.err(d);
+            }
+            Class::Shared => {
+                let l = &self.body.locals[p.root as usize];
+                let d = match l.kind {
+                    LocalKind::Param(_) => Diagnostic::error(code, span, format!("cannot {} `{}`, a borrowed parameter", verb, name))
+                        .secondary(l.span, "borrowed read-only")
+                        .help(format!("declare it `mut {}: ...` to let the function change the caller's value, or `own` to take it", name)),
+                    LocalKind::SelfParam(_) => Diagnostic::error(code, span, format!("cannot {} `self`, which is borrowed read-only", verb)).help("declare the method with `mut self`"),
+                    LocalKind::ForVar => Diagnostic::error(code, span, "cannot modify a loop variable that borrows a list element").help("index the list instead: `xs[i] = ...`"),
+                    _ => Diagnostic::error(code, span, format!("cannot {} `{}`, which is borrowed read-only", verb, name)),
+                };
+                self.err(d);
+            }
+        }
+        if let Some((fs, w)) = self.frozen_by(p.root) {
+            self.err(
+                Diagnostic::error("E0507", span, format!("cannot change `{}` while it is borrowed", name))
+                    .label("changed here")
+                    .secondary(fs, format!("borrowed by this {}", w))
+                    .help("collect the changes and apply them after the loop or match"),
+            );
+        }
+    }
+
+    // ----- expressions ---------------------------------------------------------------------
+
+    fn expr(&mut self, e: &Expr, how: Use) {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Unit | ExprKind::SelfType => {}
+            ExprKind::FStr(parts) => {
+                for p in parts {
+                    if let FStrPart::Expr(x, _) = p {
+                        self.expr(x, Use::Borrow);
+                    }
+                }
+            }
+            ExprKind::Name(_) | ExprKind::SelfValue | ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                if let Some(p) = self.place_of(e) {
+                    self.place_subexprs(e);
+                    self.use_place(e, &p, how);
+                } else {
+                    match &e.kind {
+                        ExprKind::Field { base, .. } => {
+                            if !matches!(self.body.res.get(&e.id), Some(Res::Const(_)) | Some(Res::Variant { .. })) {
+                                self.expr(base, Use::Borrow);
+                            }
+                        }
+                        ExprKind::Index { base, index } => {
+                            self.expr(base, Use::Borrow);
+                            self.expr(index, Use::Consume);
+                            let ty = self.ty(e).clone();
+                            if how == Use::Consume && !self.is_copy(&ty) {
+                                self.err(Diagnostic::error("E0502", e.span, "cannot move a value out of a list element").help("clone it, or use `remove(i)`/`pop()`"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => self.call(e, args),
+            ExprKind::Unary { expr, .. } => self.expr(expr, Use::Borrow),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs, Use::Borrow);
+                self.expr(rhs, Use::Borrow);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    self.expr(&f.value, Use::Consume);
+                }
+            }
+            ExprKind::List(items) => {
+                for it in items {
+                    self.expr(it, Use::Consume);
+                }
+            }
+            ExprKind::If { cond, then, els } => {
+                self.expr(cond, Use::Borrow);
+                let before = self.state.clone();
+                self.block(then, how);
+                let after_then = std::mem::replace(&mut self.state, before);
+                if let Some(x) = els {
+                    self.expr(x, how);
+                }
+                self.state = after_then.join(&self.state);
+            }
+            ExprKind::IfLet { pat, scrut, then, els } => {
+                let arms = vec![ArmRef { pat, guard: None, body: ArmBody::Block(then) }];
+                self.match_like(scrut, &arms, how, els.as_deref());
+            }
+            ExprKind::Match { scrut, arms } => {
+                let refs: Vec<ArmRef> = arms.iter().map(|a| ArmRef { pat: &a.pat, guard: a.guard.as_ref(), body: ArmBody::Expr(&a.body) }).collect();
+                self.match_like(scrut, &refs, how, None);
+            }
+            ExprKind::Block(b) => self.block(b, how),
+            ExprKind::Try(inner) => {
+                self.expr(inner, Use::Consume);
+            }
+        }
+    }
+
+    fn call(&mut self, e: &Expr, args: &[Arg]) {
+        let res = self.body.res.get(&e.id).cloned();
+        let (fid, receiver) = match (&e.kind, res) {
+            (_, Some(Res::Variant { .. })) => {
+                for a in args {
+                    self.expr(&a.expr, Use::Consume);
+                }
+                return;
+            }
+            (ExprKind::MethodCall { receiver, .. }, Some(Res::Method { id, .. })) => (id, Some(&**receiver)),
+            (_, Some(Res::Fn { id, .. })) => (id, None),
+            _ => {
+                for a in args {
+                    self.expr(&a.expr, Use::Borrow);
+                }
+                return;
+            }
+        };
+        let fd = self.prog.func(fid);
+        // (place, kind: 0 read / 1 mutate / 2 move, span)
+        let mut accesses: Vec<(PlaceInfo, u8, Span)> = Vec::new();
+        if let (Some(r), Some(mode)) = (receiver, fd.self_mode) {
+            let how = match mode {
+                ParamMode::Borrow => Use::Borrow,
+                ParamMode::Mut => Use::Mutate,
+                ParamMode::Own => Use::Consume,
+            };
+            self.arg(r, how, &mut accesses);
+        }
+        for (i, a) in args.iter().enumerate() {
+            let mode = fd.params.get(i).map(|p| p.mode).unwrap_or(ParamMode::Borrow);
+            let how = match mode {
+                ParamMode::Borrow => Use::Borrow,
+                ParamMode::Mut => Use::Mutate,
+                ParamMode::Own => Use::Consume,
+            };
+            if mode == ParamMode::Mut && self.place_of(&a.expr).is_none() {
+                self.expr(&a.expr, Use::Borrow);
+                self.err(
+                    Diagnostic::error("E0504", a.expr.span, "`mut` arguments must be a variable, a field or a list element")
+                        .help("store the value in a `var` first, then pass `mut name`"),
+                );
+                continue;
+            }
+            self.arg(&a.expr, how, &mut accesses);
+        }
+        let _ = Builtin::Assert;
+        // exclusivity
+        for i in 0..accesses.len() {
+            for j in i + 1..accesses.len() {
+                let (a, ka, sa) = &accesses[i];
+                let (b, kb, sb) = &accesses[j];
+                if a.root != b.root || (*ka == 0 && *kb == 0) || !overlap(&a.path, &b.path) {
+                    continue;
+                }
+                let name = self.name(a.root).to_string();
+                let what = |k: u8| match k {
+                    0 => "borrowed",
+                    1 => "passed `mut`",
+                    _ => "moved",
+                };
+                self.err(
+                    Diagnostic::error("E0506", *sb, format!("`{}` is {} and also {} in the same call", name, what(*ka), what(*kb)))
+                        .label(format!("{} here", what(*kb)))
+                        .secondary(*sa, format!("{} here", what(*ka)))
+                        .help(format!("pass a copy instead (`{}.clone()`), or split the call so the accesses do not overlap", name)),
+                );
+            }
+        }
+    }
+
+    fn arg(&mut self, x: &Expr, how: Use, accesses: &mut Vec<(PlaceInfo, u8, Span)>) {
+        if let Some(p) = self.place_of(x) {
+            let ty = self.ty(x).clone();
+            let copy = self.is_copy(&ty);
+            let kind = match how {
+                Use::Borrow if !copy => Some(0),
+                Use::Mutate => Some(1),
+                Use::Consume if !copy => Some(2),
+                _ => None,
+            };
+            if let Some(k) = kind {
+                accesses.push((p, k, x.span));
+            }
+        }
+        self.expr(x, how);
+    }
+
+    // ----- matches -------------------------------------------------------------------------
+
+    fn match_like(&mut self, scrut: &Expr, arms: &[ArmRef], how: Use, els: Option<&Expr>) {
+        let place = self.place_of(scrut);
+        let consumable = match &place {
+            None => true,
+            Some(p) => p.path.is_empty() && matches!(self.class[p.root as usize], Class::Owned | Class::OwnedMut),
+        };
+        // probe in borrowing mode: does any arm move a binding?
+        let mut wants_move = false;
+        if consumable {
+            let saved_state = self.state.clone();
+            let saved_frozen = self.frozen.len();
+            let saved_class = self.class.clone();
+            let saved_consuming = self.consuming.clone();
+            let outer_probe = self.probe.take();
+            self.probe = Some((HashSet::new(), false));
+            self.match_arms(scrut, arms, how, els, place.as_ref(), false);
+            let (moved, _) = self.probe.take().unwrap();
+            wants_move = !moved.is_empty();
+            self.probe = outer_probe;
+            self.state = saved_state;
+            self.frozen.truncate(saved_frozen);
+            self.class = saved_class;
+            self.consuming = saved_consuming;
+        }
+        if wants_move {
+            self.consuming.insert(scrut.id);
+        }
+        self.match_arms(scrut, arms, how, els, place.as_ref(), wants_move);
+    }
+
+    fn match_arms(&mut self, scrut: &Expr, arms: &[ArmRef], how: Use, els: Option<&Expr>, place: Option<&PlaceInfo>, consuming: bool) {
+        // the scrutinee: moved when consuming, read otherwise
+        self.expr(scrut, if consuming { Use::Consume } else { Use::Borrow });
+        let start = self.state.clone();
+        let mut out: Option<State> = None;
+        for arm in arms {
+            self.state = start.clone();
+            let mut binds = Vec::new();
+            self.collect_binds(arm.pat, &mut binds);
+            // bindings: owned when consuming or Copy, borrowed otherwise
+            let mut any_ref = false;
+            for (lid, _) in &binds {
+                let t = self.body.locals[*lid as usize].ty.clone();
+                let copy = self.is_copy(&t);
+                self.class[*lid as usize] = if consuming || copy { Class::Owned } else { Class::Shared };
+                if !consuming && !copy {
+                    any_ref = true;
+                }
+                self.state.locals[*lid as usize] = St::Init;
+            }
+            let frozen_len = self.frozen.len();
+            if any_ref {
+                if let Some(p) = place {
+                    self.frozen.push((p.root, scrut.span, "match"));
+                }
+            }
+            if let Some(g) = arm.guard {
+                // guards only read their bindings
+                let saved: Vec<(LocalId, Class)> = binds.iter().map(|(l, _)| (*l, self.class[*l as usize])).collect();
+                for (l, _) in &binds {
+                    let t = self.body.locals[*l as usize].ty.clone();
+                    if !self.is_copy(&t) {
+                        self.class[*l as usize] = Class::Shared;
+                    }
+                }
+                self.expr(g, Use::Borrow);
+                for (l, c) in saved {
+                    self.class[l as usize] = c;
+                }
+            }
+            match arm.body {
+                ArmBody::Expr(b) => self.expr(b, how),
+                ArmBody::Block(b) => self.block(b, how),
+            }
+            self.frozen.truncate(frozen_len);
+            out = Some(match out {
+                None => self.state.clone(),
+                Some(o) => o.join(&self.state),
+            });
+        }
+        if let Some(x) = els {
+            self.state = start.clone();
+            self.expr(x, how);
+            out = Some(match out {
+                None => self.state.clone(),
+                Some(o) => o.join(&self.state),
+            });
+        } else if arms.len() == 1 && matches!(arms[0].body, ArmBody::Block(_)) {
+            // `if let` without `else`: the pattern may not match
+            out = Some(match out {
+                None => start.clone(),
+                Some(o) => o.join(&start),
+            });
+        }
+        self.state = out.unwrap_or(start);
+    }
+
+    fn collect_binds(&self, p: &Pattern, out: &mut Vec<(LocalId, Span)>) {
+        match &p.kind {
+            PatKind::Bind(id) => {
+                if let Some(l) = self.body.binding.get(&p.id) {
+                    out.push((*l, id.span));
+                }
+            }
+            PatKind::Variant { args: Some(ps), .. } => {
+                for q in ps {
+                    self.collect_binds(q, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ----- statements ----------------------------------------------------------------------
+
+    fn block(&mut self, b: &Block, tail: Use) {
+        let n = b.stmts.len();
+        for (i, s) in b.stmts.iter().enumerate() {
+            let last = i + 1 == n;
+            match (&s.kind, last) {
+                (StmtKind::Expr(e), true) => self.expr(e, tail),
+                _ => self.stmt(s),
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Let { id, init, .. } => {
+                self.expr(init, Use::Consume);
+                if let Some(l) = self.body.binding.get(id) {
+                    if self.state.reachable {
+                        self.state.locals[*l as usize] = St::Init;
+                    }
+                }
+            }
+            StmtKind::Assign { target, op, value } => {
+                let Some(p) = self.place_of(target) else {
+                    self.expr(value, Use::Consume);
+                    return;
+                };
+                if op.is_some() {
+                    self.expr(value, Use::Borrow);
+                    self.place_subexprs(target);
+                    self.check_mutable(&p, target.span, true);
+                    self.check_init(&p, target.span);
+                    return;
+                }
+                self.expr(value, Use::Consume);
+                self.place_subexprs(target);
+                self.check_mutable(&p, target.span, true);
+                if p.path.is_empty() {
+                    if self.state.reachable {
+                        self.state.locals[p.root as usize] = St::Init;
+                    }
+                } else {
+                    self.check_init(&p, target.span);
+                }
+            }
+            StmtKind::Expr(e) => self.expr(e, Use::Borrow),
+            StmtKind::Return(v) => {
+                if let Some(e) = v {
+                    self.expr(e, Use::Consume);
+                }
+                self.state.reachable = false;
+            }
+            StmtKind::Break => {
+                let st = self.state.clone();
+                if let Some(l) = self.loops.last_mut() {
+                    l.breaks.push(st);
+                }
+                self.state.reachable = false;
+            }
+            StmtKind::Continue => {
+                let st = self.state.clone();
+                if let Some(l) = self.loops.last_mut() {
+                    l.continues.push(st);
+                }
+                self.state.reachable = false;
+            }
+            StmtKind::While { cond, body } => {
+                self.looped(s.span, None, |c| {
+                    c.expr(cond, Use::Borrow);
+                    true
+                }, |c| c.block(body, Use::Borrow));
+            }
+            StmtKind::WhileLet { pat, scrut, body } => {
+                // each iteration evaluates the scrutinee and, when it matches, runs the body
+                self.looped(s.span, None, |_| true, |c| {
+                    let arms = vec![ArmRef { pat, guard: None, body: ArmBody::Block(body) }];
+                    c.match_like(scrut, &arms, Use::Borrow, None);
+                });
+            }
+            StmtKind::For { id, iter, body, .. } => {
+                let var = self.body.binding.get(id).copied();
+                match iter {
+                    ForIter::Range { start, end, .. } => {
+                        self.expr(start, Use::Consume);
+                        self.expr(end, Use::Consume);
+                        if let Some(v) = var {
+                            self.class[v as usize] = Class::Owned;
+                        }
+                        self.looped(s.span, None, |_| true, |c| {
+                            if let Some(v) = var {
+                                c.state.locals[v as usize] = St::Init;
+                            }
+                            c.block(body, Use::Borrow);
+                        });
+                    }
+                    ForIter::Each(it) => {
+                        self.expr(it, Use::Borrow);
+                        let freeze = self.place_of(it).map(|p| p.root);
+                        if let Some(v) = var {
+                            let t = self.body.locals[v as usize].ty.clone();
+                            self.class[v as usize] = if self.is_copy(&t) { Class::Owned } else { Class::Shared };
+                        }
+                        self.looped(s.span, freeze.map(|r| (r, it.span)), |_| true, |c| {
+                            if let Some(v) = var {
+                                c.state.locals[v as usize] = St::Init;
+                            }
+                            c.block(body, Use::Borrow);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Analyse a loop to a fixpoint. `head` runs at the start of each iteration (the condition);
+    /// `body` runs the loop body. `freeze` is a variable borrowed for the duration of the loop.
+    fn looped(&mut self, span: Span, freeze: Option<(LocalId, Span)>, mut head: impl FnMut(&mut Self) -> bool, mut body: impl FnMut(&mut Self)) {
+        let entry = self.state.clone();
+        let mut head_state = entry.clone();
+        let mut exit = None;
+        let mut breaks = Vec::new();
+        for _ in 0..4 {
+            self.state = head_state.clone();
+            head(self);
+            exit = Some(self.state.clone());
+            self.loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new(), span });
+            let flen = self.frozen.len();
+            if let Some((r, fs)) = freeze {
+                self.frozen.push((r, fs, "`for` loop"));
+            }
+            body(self);
+            self.frozen.truncate(flen);
+            let ctx = self.loops.pop().unwrap();
+            let mut next = entry.join(&self.state);
+            for c in &ctx.continues {
+                next = next.join(c);
+            }
+            breaks = ctx.breaks;
+            if next == head_state {
+                break;
+            }
+            head_state = next;
+        }
+        let mut after = exit.unwrap_or(entry);
+        after.reachable = true;
+        for b in &breaks {
+            after = after.join(b);
+        }
+        self.state = after;
+    }
+}
+
+enum ArmBody<'x> {
+    Expr(&'x Expr),
+    Block(&'x Block),
+}
+
+struct ArmRef<'x> {
+    pat: &'x Pattern,
+    guard: Option<&'x Expr>,
+    body: ArmBody<'x>,
+}
