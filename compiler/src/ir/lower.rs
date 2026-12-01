@@ -180,7 +180,11 @@ struct FnLower<'l, 'a> {
     map: HashMap<LocalId, LocalIx>,
     flags: HashMap<LocalIx, LocalIx>,
     all_flags: Vec<LocalIx>,
-    scopes: Vec<Vec<LocalIx>>,
+    /// Drop entries per scope: (drop flag, place to drop).
+    scopes: Vec<Vec<(LocalIx, Place)>>,
+    local_scope: HashMap<LocalIx, usize>,
+    /// Per-field drop flags of locals that have fields moved out of them.
+    field_flags: HashMap<LocalIx, Vec<Option<LocalIx>>>,
     stack: Vec<Vec<Stmt>>,
     pending: Vec<Stmt>,
     loops: Vec<(Label, usize)>,
@@ -207,6 +211,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             flags: HashMap::new(),
             all_flags: Vec::new(),
             scopes: Vec::new(),
+            local_scope: HashMap::new(),
+            field_flags: HashMap::new(),
             stack: vec![Vec::new()],
             pending: Vec::new(),
             loops: Vec::new(),
@@ -268,9 +274,41 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.flags.insert(l, f);
             self.all_flags.push(f);
             let i = scope.unwrap_or(self.scopes.len() - 1);
-            self.scopes[i].push(l);
+            self.scopes[i].push((f, Place::local(l)));
+            self.local_scope.insert(l, i);
         }
         l
+    }
+
+    /// Give a local whose fields are moved out separately one drop flag per field.
+    fn setup_partial(&mut self, lid: LocalId, ix: LocalIx) {
+        if !self.body.partial.contains(&lid) || !self.flags.contains_key(&ix) {
+            return;
+        }
+        let ty = self.locals[ix as usize].ty;
+        let TyKind::Struct(fs) = self.kind(ty) else { return };
+        let scope = self.local_scope[&ix];
+        let mut flags = Vec::new();
+        for (i, (fname, ft)) in fs.iter().enumerate() {
+            if self.needs_drop(*ft) {
+                let f = self.local(&format!("{}.{}.flag", self.locals[ix as usize].name, fname), T_BOOL, false);
+                self.all_flags.push(f);
+                self.scopes[scope].push((f, Place::local(ix).field(i as u32)));
+                flags.push(Some(f));
+            } else {
+                flags.push(None);
+            }
+        }
+        self.field_flags.insert(ix, flags);
+    }
+
+    /// Switch a local from its whole-value flag to its field flags (at run time, if the whole
+    /// value is still owned).
+    fn to_field_flags(&mut self, ix: LocalIx) {
+        let w = self.flags[&ix];
+        let mut then: Vec<Stmt> = self.field_flags[&ix].iter().flatten().map(|f| Stmt::SetFlag(*f, true)).collect();
+        then.push(Stmt::SetFlag(w, false));
+        self.emit(Stmt::If(Operand::Copy(Place::local(w)), then, vec![]));
     }
     fn owned(&mut self, name: &str, ty: TyId) -> LocalIx {
         self.owned_in(name, ty, None)
@@ -296,16 +334,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
     fn scope_exit(&mut self) {
         let s = self.scopes.pop().unwrap_or_default();
-        for l in s.into_iter().rev() {
-            let f = self.flags[&l];
-            self.emit(Stmt::DropIf(f, Place::local(l)));
+        for (f, p) in s.into_iter().rev() {
+            self.emit(Stmt::DropIf(f, p));
         }
     }
     fn drop_scopes_from(&mut self, depth: usize) {
         let mut out = Vec::new();
         for s in self.scopes[depth..].iter().rev() {
-            for l in s.iter().rev() {
-                out.push(Stmt::DropIf(self.flags[l], Place::local(*l)));
+            for (f, p) in s.iter().rev() {
+                out.push(Stmt::DropIf(*f, p.clone()));
             }
         }
         for s in out {
@@ -340,6 +377,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 ParamMode::Borrow | ParamMode::Mut => (self.local(&p.name.name, t, true), PassMode::Ref),
                 ParamMode::Own => (self.owned(&p.name.name, t), PassMode::Value),
             };
+            self.setup_partial(lid, ix);
             self.map.insert(lid, ix);
             params.push((ix, mode));
         }
@@ -460,6 +498,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let op = self.operand(init);
                 let scope = self.scopes.len() - 2;
                 let x = self.owned_in(&name.name, t, Some(scope));
+                self.setup_partial(lid, x);
                 self.emit(Stmt::Assign(Place::local(x), Rvalue::Use(op)));
                 self.flush();
                 self.set_init(x);
@@ -625,8 +664,30 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.emit(Stmt::Assign(Place::local(tmp), Rvalue::Use(v)));
                 self.flush();
                 let p = self.try_place(target).expect("assignment target is a place");
+                if let (Some(ff), true) = (self.field_flags.get(&p.local).cloned(), p.projs.len() == 1) {
+                    if let Proj::Field(i) = p.projs[0] {
+                        // a field of a variable tracked field by field
+                        self.to_field_flags(p.local);
+                        match ff.get(i as usize).copied().flatten() {
+                            Some(f) => {
+                                self.emit(Stmt::DropIf(f, p.clone()));
+                                self.emit(Stmt::Assign(p, Rvalue::Use(Operand::Move(Place::local(tmp)))));
+                                self.emit(Stmt::SetFlag(f, true));
+                            }
+                            None => self.emit(Stmt::Assign(p, Rvalue::Use(Operand::Move(Place::local(tmp))))),
+                        }
+                        return;
+                    }
+                }
                 if p.projs.is_empty() && self.flags.contains_key(&p.local) {
                     let f = self.flags[&p.local];
+                    if let Some(ff) = self.field_flags.get(&p.local).cloned() {
+                        for (i, fl) in ff.iter().enumerate() {
+                            if let Some(fl) = fl {
+                                self.emit(Stmt::DropIf(*fl, p.field(i as u32)));
+                            }
+                        }
+                    }
                     self.emit(Stmt::DropIf(f, p.clone()));
                     self.emit(Stmt::Assign(p.clone(), Rvalue::Use(Operand::Move(Place::local(tmp)))));
                     self.emit(Stmt::SetFlag(f, true));
@@ -784,6 +845,34 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn move_out(&mut self, p: Place) -> Operand {
         let root = p.local;
+        if let Some(ff) = self.field_flags.get(&root).cloned() {
+            match p.projs.first() {
+                None => {
+                    self.pending.push(Stmt::SetFlag(self.flags[&root], false));
+                    for f in ff.iter().flatten() {
+                        self.pending.push(Stmt::SetFlag(*f, false));
+                    }
+                }
+                Some(Proj::Field(i)) => {
+                    let i = *i;
+                    self.to_field_flags(root);
+                    if p.projs.len() > 1 {
+                        let fty = match self.kind(self.locals[root as usize].ty) {
+                            TyKind::Struct(fs) => fs[i as usize].1,
+                            _ => T_UNIT,
+                        };
+                        let mut drops = Vec::new();
+                        self.drop_except(&Place::local(root).field(i), fty, &[p.projs[1..].to_vec()], &mut drops);
+                        self.pending.extend(drops);
+                    }
+                    if let Some(Some(f)) = ff.get(i as usize) {
+                        self.pending.push(Stmt::SetFlag(*f, false));
+                    }
+                }
+                _ => {}
+            }
+            return Operand::Move(p);
+        }
         if !p.projs.is_empty() {
             let rt = self.locals[root as usize].ty;
             let mut drops = Vec::new();
@@ -1265,6 +1354,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         if s2.needs_drop(*t) {
                             let name = s2.body.locals[*lid as usize].name.clone();
                             let o = s2.owned(&name, *t);
+                            s2.setup_partial(*lid, o);
                             s2.emit(Stmt::Assign(Place::local(o), Rvalue::Use(Operand::Move(place.clone()))));
                             s2.set_init(o);
                             s2.map.insert(*lid, o);

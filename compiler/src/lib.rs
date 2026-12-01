@@ -7,6 +7,7 @@
 //! → [`backend`] (LLVM IR, compiled to native code by clang).
 
 pub mod codes;
+pub mod conformance;
 pub mod driver;
 pub mod diag;
 pub mod frontend;

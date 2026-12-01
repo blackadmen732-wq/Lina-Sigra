@@ -1,0 +1,197 @@
+=== printing requires the console effect
+fn main() {
+    println("hi")
+}
+--- error E0601
+
+=== effects must be declared all the way up the call chain
+fn log(msg: String) uses console {
+    println(msg)
+}
+
+fn work() {
+    log("working")
+}
+
+fn main() uses console {
+    work()
+}
+--- error E0601
+
+=== declared effects allow the calls
+fn log(msg: String) uses console {
+    println(msg)
+}
+
+fn work() uses console {
+    log("working")
+}
+
+fn main() uses console {
+    work()
+}
+--- stdout
+working
+
+=== a parent effect covers its children
+fn now() -> Int uses clock {
+    clock_ns()
+}
+
+fn main() uses console, clock {
+    let a = now()
+    let b = now()
+    println(b >= a)
+}
+--- stdout
+true
+
+=== hierarchical effect names
+fn main() uses fs {
+}
+
+fn helper() uses fs.read {
+}
+--- stdout
+
+=== unknown effects are rejected
+fn main() uses consle {
+}
+--- error E0602
+
+=== pure functions need no clause
+fn square(x: Int) -> Int { x * x }
+
+fn main() uses console {
+    println(square(12))
+}
+--- stdout
+144
+
+=== environment access is an effect
+fn main() uses console {
+    println(args().len())
+}
+--- error E0601
+
+=== exit is an effect
+fn main() uses process {
+    exit(3)
+}
+--- exit 3
+
+=== preconditions that hold
+fn ratio(a: Int, b: Int) -> Float
+    requires b != 0
+{
+    a.to_float() / b.to_float()
+}
+
+fn main() uses console {
+    println(ratio(3, 4))
+}
+--- stdout
+0.75
+
+=== a failed precondition stops the program
+fn ratio(a: Int, b: Int) -> Float
+    requires b != 0
+{
+    a.to_float() / b.to_float()
+}
+
+fn main() uses console {
+    println(ratio(3, 0))
+}
+--- panic precondition failed in `ratio`: requires b != 0
+
+=== postconditions see the result
+fn abs(x: Int) -> Int
+    ensures result >= 0
+{
+    if x < 0 { -x } else { x }
+}
+
+fn main() uses console {
+    println(abs(-5))
+}
+--- stdout
+5
+
+=== a failed postcondition stops the program
+fn broken_abs(x: Int) -> Int
+    ensures result >= 0
+{
+    x
+}
+
+fn main() uses console {
+    println(broken_abs(-5))
+}
+--- panic postcondition failed in `broken_abs`: ensures result >= 0
+
+=== postconditions are checked on every return path
+fn clamp(x: Int) -> Int
+    ensures result <= 10
+{
+    if x > 100 {
+        return 100
+    }
+    x.min(10)
+}
+
+fn main() uses console {
+    println(clamp(5))
+    println(clamp(500))
+}
+--- panic postcondition failed in `clamp`
+
+=== postconditions can read mut parameters after the change
+fn push_one(mut xs: List<Int>)
+    ensures xs.len() > 0
+{
+    xs.push(1)
+}
+
+fn main() uses console {
+    var xs: List<Int> = []
+    push_one(mut xs)
+    println(xs)
+}
+--- stdout
+[1]
+
+=== contracts must be pure
+fn noisy() -> Bool uses console {
+    println("checking")
+    true
+}
+
+fn f(x: Int) -> Int
+    requires noisy()
+{
+    x
+}
+
+fn main() {}
+--- error E0601
+
+=== contracts must be Bool
+fn f(x: Int) -> Int
+    requires x
+{
+    x
+}
+
+fn main() {}
+--- error E0407
+
+=== ensures cannot refer to an own parameter
+fn f(own s: String) -> Int
+    ensures s.len() == result
+{
+    s.len()
+}
+
+fn main() {}
+--- error E0501

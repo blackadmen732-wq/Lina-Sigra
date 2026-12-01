@@ -1,0 +1,157 @@
+=== importing a module
+import geometry
+
+fn main() uses console {
+    let r = geometry.Rect { w: 2.0, h: 3.0 }
+    println(geometry.area(r))
+    println(geometry.UNIT)
+}
+--- file geometry.sg
+pub struct Rect {
+    pub w: Float,
+    pub h: Float,
+}
+
+pub const UNIT: String = "square metres"
+
+pub fn area(r: Rect) -> Float {
+    r.w * r.h
+}
+--- stdout
+6.0
+square metres
+
+=== modules in subdirectories and aliases
+import util.text as t
+
+fn main() uses console {
+    println(t.shout("hello"))
+}
+--- file util/text.sg
+pub fn shout(s: String) -> String {
+    s.to_upper() + "!"
+}
+--- stdout
+HELLO!
+
+=== methods and enums from another module
+import shapes
+
+fn main() uses console {
+    let s = shapes.Shape.Square(3.0)
+    println(s.area())
+    match s {
+        shapes.Shape.Square(side) => println(side)
+        _ => println("other")
+    }
+}
+--- file shapes.sg
+pub enum Shape {
+    Square(Float),
+    Dot,
+}
+
+impl Shape {
+    pub fn area(self) -> Float {
+        match self {
+            Square(a) => a * a
+            Dot => 0.0
+        }
+    }
+}
+--- stdout
+9.0
+3.0
+
+=== private functions are not visible
+import secret
+
+fn main() {
+    secret.hidden()
+}
+--- file secret.sg
+fn hidden() {}
+--- error E0307
+
+=== private fields are not visible
+import bank
+
+fn main() uses console {
+    let a = bank.open()
+    println(a.balance)
+}
+--- file bank.sg
+pub struct Account {
+    balance: Int,
+}
+
+pub fn open() -> Account {
+    Account { balance: 0 }
+}
+--- error E0307
+
+=== private methods are not visible
+import bank
+
+fn main() {
+    let a = bank.Account.new()
+    a.audit()
+}
+--- file bank.sg
+pub struct Account {
+    pub balance: Int,
+}
+
+impl Account {
+    pub fn new() -> Account { Account { balance: 0 } }
+    fn audit(self) {}
+}
+--- error E0307
+
+=== missing module
+import nowhere
+
+fn main() {}
+--- error E0308
+
+=== import cycles are rejected
+import a
+
+fn main() {}
+--- file a.sg
+import b
+pub fn fa() {}
+--- file b.sg
+import a
+pub fn fb() {}
+--- error E0309
+
+=== a module used twice is loaded once
+import left
+import right
+
+fn main() uses console {
+    println(left.value() + right.value())
+}
+--- file left.sg
+import shared
+pub fn value() -> Int { shared.base() + 1 }
+--- file right.sg
+import shared
+pub fn value() -> Int { shared.base() + 2 }
+--- file shared.sg
+pub fn base() -> Int { 10 }
+--- stdout
+23
+
+=== effects cross module boundaries
+import log
+
+fn main() {
+    log.say("hi")
+}
+--- file log.sg
+pub fn say(s: String) uses console {
+    println(s)
+}
+--- error E0601

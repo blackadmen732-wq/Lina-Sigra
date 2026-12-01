@@ -1,0 +1,443 @@
+=== unexpected character
+fn main() {
+    let x = 1 $ 2
+}
+--- error E0101
+
+=== semicolons are not used
+fn main() {
+    let x = 1;
+}
+--- error E0101
+
+=== unterminated string
+fn main() {
+    let s = "never closed
+}
+--- error E0102
+
+=== invalid escape
+fn main() {
+    let s = "bad \q escape"
+}
+--- error E0103
+
+=== integer literal too large
+fn main() {
+    let x = 99999999999999999999999999999999999999999
+}
+--- error E0104
+
+=== integer literal does not fit in Int
+fn main() {
+    let x = 9223372036854775808
+}
+--- error E0415
+
+=== invalid number suffix
+fn main() {
+    let x = 12abc
+}
+--- error E0104
+
+=== unterminated block comment
+fn main() {}
+/* never closed
+--- error E0105
+
+=== unbalanced f-string
+fn main() {
+    let s = f"value {x"
+}
+--- error E0106
+
+=== unsupported format specification
+fn main() {
+    let x = 1.0
+    let s = f"{x:>10}"
+}
+--- error E0106
+
+=== fixed format needs a Float
+fn main() {
+    let x = 3
+    let s = f"{x:.2}"
+}
+--- error E0414
+
+=== missing expression
+fn main() {
+    let x =
+}
+--- error E0202
+
+=== two statements on one line
+fn main() {
+    let x = 1 let y = 2
+}
+--- error E0201
+
+=== chained comparisons are rejected
+fn main() {
+    let ok = 1 < 2 < 3
+}
+--- error E0201
+
+=== missing parameter type
+fn f(x) {}
+fn main() {}
+--- error E0203
+
+=== statements are not allowed at the top level
+let x = 1
+fn main() {}
+--- error E0204
+
+=== invalid assignment target
+fn f() -> Int { 1 }
+fn main() {
+    f() = 3
+}
+--- error E0205
+
+=== type names start with a capital letter
+struct point { x: Int }
+fn main() {}
+--- error E0206
+
+=== reserved words cannot be names
+fn main() {
+    let spawn = 1
+}
+--- error E0207
+
+=== keywords cannot be names
+fn main() {
+    let match = 1
+}
+--- error E0206
+
+=== tuples are not supported
+fn main() {
+    let t = (1, 2)
+}
+--- error E0201
+
+=== unknown name
+fn main() uses console {
+    println(totl)
+}
+--- error E0301
+
+=== unknown function
+fn main() {
+    frobnicate(1)
+}
+--- error E0301
+
+=== unknown type
+fn f(x: Integer) {}
+fn main() {}
+--- error E0302
+
+=== duplicate function
+fn f() {}
+fn f() {}
+fn main() {}
+--- error E0303
+
+=== duplicate field
+struct P { x: Int, x: Int }
+fn main() {}
+--- error E0303
+
+=== built-in types cannot be redefined
+struct List { x: Int }
+fn main() {}
+--- error E0303
+
+=== unknown field
+struct P { x: Int }
+fn main() {
+    let p = P { x: 1 }
+    let y = p.y
+}
+--- error E0304
+
+=== unknown field in a struct literal
+struct P { x: Int }
+fn main() {
+    let p = P { x: 1, z: 2 }
+}
+--- error E0304
+
+=== unknown method
+fn main() {
+    let n = "abc".lenght()
+}
+--- error E0305
+
+=== unknown variant
+enum Light { Red, Green }
+fn main() {
+    let l = Light.Blue
+}
+--- error E0306
+
+=== wrong number of type arguments
+fn f(x: List<Int, Int>) {}
+fn main() {}
+--- error E0310
+
+=== missing field in a struct literal
+struct P { x: Int, y: Int }
+fn main() {
+    let p = P { x: 1 }
+}
+--- error E0311
+
+=== program without main
+fn helper() {}
+--- error E0312
+
+=== main cannot take parameters
+fn main(x: Int) {}
+--- error E0312
+
+=== self outside a method
+fn f() -> Int {
+    self.x
+}
+fn main() {}
+--- error E0313
+
+=== functions are not values
+fn f() {}
+fn main() {
+    let g = f
+}
+--- error E0314
+
+=== mismatched types
+fn main() {
+    let x: Int = "text"
+}
+--- error E0401
+
+=== Int is not converted to Float implicitly
+fn main() {
+    let x: Float = 1
+}
+--- error E0401
+
+=== return value of the wrong type
+fn f() -> String {
+    42
+}
+fn main() {}
+--- error E0401
+
+=== wrong number of arguments
+fn add(a: Int, b: Int) -> Int { a + b }
+fn main() {
+    let x = add(1)
+}
+--- error E0402
+
+=== mixing Int and Float in arithmetic
+fn main() {
+    let x = 1 + 2.5
+}
+--- error E0403
+
+=== adding a number to a string
+fn main() {
+    let s = "risk " + 91
+}
+--- error E0403
+
+=== ordering lists is not defined
+fn main() {
+    let b = [1] < [2]
+}
+--- error E0403
+
+=== empty list without a type
+fn main() {
+    let xs = []
+}
+--- error E0404
+
+=== calling a variable
+fn main() {
+    let f = 1
+    f(2)
+}
+--- error E0405
+
+=== question mark in a function that returns nothing
+fn main() {
+    let x = "5".parse_int()?
+}
+--- error E0406
+
+=== question mark with a different error type
+fn a() -> Result<Int, Int> { Ok(1) }
+fn b() -> Result<Int, String> {
+    let x = a()?
+    Ok(x)
+}
+fn main() {}
+--- error E0406
+
+=== conditions must be Bool
+fn main() {
+    let n = 3
+    if n {
+    }
+}
+--- error E0407
+
+=== while conditions must be Bool
+fn main() {
+    let s = "x"
+    while s {
+    }
+}
+--- error E0407
+
+=== non-exhaustive match on an enum
+enum Light { Red, Amber, Green }
+fn f(l: Light) -> Int {
+    match l {
+        Red => 1
+        Green => 3
+    }
+}
+fn main() {}
+--- error E0408
+
+=== non-exhaustive match on integers
+fn f(n: Int) -> String {
+    match n {
+        0 => "zero"
+        1 => "one"
+    }
+}
+fn main() {}
+--- error E0408
+
+=== guards do not count toward exhaustiveness
+fn f(b: Bool) -> Int {
+    match b {
+        true => 1
+        x if !x => 0
+    }
+}
+fn main() {}
+--- error E0408
+
+=== nested patterns must be exhaustive
+fn f(x: Option<Option<Int>>) -> Int {
+    match x {
+        Some(Some(n)) => n
+        None => 0
+    }
+}
+fn main() {}
+--- error E0408
+
+=== generic bound not satisfied
+fn biggest<T: Ord>(a: T, b: T) -> Bool { a < b }
+struct P { x: Int }
+fn main() {
+    let r = biggest(P { x: 1 }, P { x: 2 })
+}
+--- error E0409
+
+=== generic code must declare the bounds it uses
+fn less<T>(a: T, b: T) -> Bool {
+    a < b
+}
+fn main() {}
+--- error E0409
+
+=== copy bound required to copy out of a list
+fn first<T>(xs: List<T>) -> T {
+    xs[0]
+}
+fn main() {}
+--- error E0502
+
+=== missing return value
+fn f(x: Int) -> Int {
+    if x > 0 {
+        return 1
+    }
+}
+fn main() {}
+--- error E0410
+
+=== if without else has no value
+fn main() {
+    let x = if true { 1 }
+}
+--- error E0410
+
+=== break outside a loop
+fn main() {
+    break
+}
+--- error E0411
+
+=== strings cannot be indexed
+fn main() {
+    let c = "abc"[0]
+}
+--- error E0412
+
+=== cannot iterate over an Int
+fn main() {
+    for x in 10 {
+    }
+}
+--- error E0412
+
+=== pattern of the wrong type
+fn main() {
+    let n = 3
+    match n {
+        "three" => {}
+        _ => {}
+    }
+}
+--- error E0413
+
+=== variant pattern with the wrong number of fields
+fn main() {
+    let o = Some(1)
+    match o {
+        Some(a, b) => {}
+        None => {}
+    }
+}
+--- error E0413
+
+=== constants must be constant expressions
+fn f() -> Int { 1 }
+const X: Int = f()
+fn main() {}
+--- error E0416
+
+=== constant overflow
+const X: Int = 9223372036854775807 + 1
+fn main() {}
+--- error E0415
+
+=== several independent errors are all reported
+fn main() {
+    let a: Int = "x"
+    let b = undefined_name
+    let c = 1 + 2.0
+}
+--- error E0401 E0301 E0403

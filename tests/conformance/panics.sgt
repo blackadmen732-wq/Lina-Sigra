@@ -1,0 +1,150 @@
+=== integer overflow in addition
+fn main() uses console {
+    let big = 9223372036854775807
+    println(big + 1)
+}
+--- panic integer overflow in `+`
+
+=== integer overflow in multiplication
+fn main() uses console {
+    var x = 3
+    for i in 0..60 {
+        x = x * 3
+    }
+    println(x)
+}
+--- panic integer overflow in `*`
+
+=== integer overflow in subtraction
+fn main() uses console {
+    let small = -9223372036854775807 - 1
+    println(small - 1)
+}
+--- panic integer overflow in `-`
+
+=== negating the smallest Int overflows
+fn neg(x: Int) -> Int { -x }
+
+fn main() uses console {
+    println(neg(-9223372036854775807 - 1))
+}
+--- panic integer overflow: negation
+
+=== division by zero
+fn div(a: Int, b: Int) -> Int { a / b }
+
+fn main() uses console {
+    println(div(1, 0))
+}
+--- panic division by zero
+
+=== remainder by zero
+fn rem(a: Int, b: Int) -> Int { a % b }
+
+fn main() uses console {
+    println(rem(1, 0))
+}
+--- panic remainder by zero
+
+=== shifts out of range
+fn sh(a: Int, b: Int) -> Int { a << b }
+
+fn main() uses console {
+    println(sh(1, 64))
+}
+--- panic shift amount
+
+=== list index out of range
+fn main() uses console {
+    let xs = [1, 2, 3]
+    let i = 3
+    println(xs[i])
+}
+--- panic index 3 is out of range for a list of length 3
+
+=== negative list index
+fn main() uses console {
+    let xs = [1, 2, 3]
+    let i = -1
+    println(xs[i])
+}
+--- panic index -1 is out of range
+
+=== unwrap on None
+fn main() uses console {
+    let x: Option<Int> = None
+    println(x.unwrap())
+}
+--- panic called `unwrap()` on `None`
+
+=== unwrap on Err shows the error
+fn main() uses console {
+    let r: Result<Int, String> = Err("bad input")
+    println(r.unwrap())
+}
+--- panic called `unwrap()` on `Err`: "bad input"
+
+=== expect shows the message
+fn main() uses console {
+    let x: Option<Int> = None
+    println(x.expect("needed a reading"))
+}
+--- panic needed a reading
+
+=== explicit panic
+fn main() uses console {
+    println("before")
+    panic("stopped on purpose")
+}
+--- panic stopped on purpose
+
+=== output before a panic is flushed
+fn main() uses console {
+    println("first line")
+    let xs: List<Int> = []
+    println(xs[0])
+}
+--- panic index 0
+--- stdout
+first line
+
+=== assert
+fn main() uses console {
+    assert(1 + 1 == 2)
+    println("ok")
+    assert(2 > 3)
+}
+--- panic assertion failed: 2 > 3
+
+=== assert with a message
+fn main() {
+    assert(false, "custom message")
+}
+--- panic custom message
+
+=== string slice out of range
+fn main() uses console {
+    println("abc".slice(1, 5))
+}
+--- panic slice 1..5 is out of range
+
+=== removing from an empty list
+fn main() uses console {
+    var xs: List<Int> = []
+    xs.remove(0)
+}
+--- panic removal index 0 is out of range
+
+=== converting a huge Float to Int
+fn main() uses console {
+    println(1e300.to_int())
+}
+--- panic does not fit in an Int
+
+=== panic location points at the source
+fn main() uses console {
+    let xs = [1]
+
+    println(xs[5])
+}
+--- panic main.sg:4:13

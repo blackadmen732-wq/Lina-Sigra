@@ -336,6 +336,9 @@ pub struct Body {
     /// Set by the ownership checker: match/if-let/while-let nodes (keyed by the scrutinee
     /// expression id) that take their scrutinee apart.
     pub consuming: std::collections::HashSet<NodeId>,
+    /// Set by the ownership checker: locals that have fields moved out of them (they need one
+    /// drop flag per field).
+    pub partial: std::collections::HashSet<LocalId>,
 }
 
 impl Body {

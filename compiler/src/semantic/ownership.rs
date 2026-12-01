@@ -30,14 +30,16 @@ pub fn check_all(prog: &mut Program, diags: &mut Diags) {
     let mut ids = ids;
     ids.sort();
     for id in ids {
-        let consuming = {
+        let (consuming, partial) = {
             let body = &prog.bodies[&id];
             let decl = prog.fn_decl(id).expect("decl");
             let mut c = Checker::new(prog, body, &prog.func(id).generics, diags, id);
             c.run(decl);
-            c.consuming
+            (c.consuming, c.partial)
         };
-        prog.bodies.get_mut(&id).unwrap().consuming = consuming;
+        let b = prog.bodies.get_mut(&id).unwrap();
+        b.consuming = consuming;
+        b.partial = partial;
     }
 }
 
@@ -46,6 +48,19 @@ enum St {
     Init,
     Moved(Span),
     MaybeMoved(Span),
+    /// Some top-level fields were moved out (field index, where); the others are still owned.
+    Partial(Vec<(u32, Span)>),
+}
+
+fn merge_fields(a: &[(u32, Span)], b: &[(u32, Span)]) -> Vec<(u32, Span)> {
+    let mut out = a.to_vec();
+    for x in b {
+        if !out.iter().any(|y| y.0 == x.0) {
+            out.push(*x);
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +86,9 @@ impl State {
                 (St::Moved(s), St::Moved(_)) => St::Moved(*s),
                 (St::MaybeMoved(s), _) | (_, St::MaybeMoved(s)) => St::MaybeMoved(*s),
                 (St::Moved(s), St::Init) | (St::Init, St::Moved(s)) => St::MaybeMoved(*s),
+                (St::Partial(f), St::Init) | (St::Init, St::Partial(f)) => St::Partial(f.clone()),
+                (St::Partial(f), St::Partial(g)) => St::Partial(merge_fields(f, g)),
+                (St::Partial(f), St::Moved(_)) | (St::Moved(_), St::Partial(f)) => St::MaybeMoved(f[0].1),
             })
             .collect();
         State { locals, reachable: true }
@@ -128,6 +146,8 @@ struct Checker<'a> {
     frozen: Vec<(LocalId, Span, &'static str)>,
     loops: Vec<LoopCtx>,
     consuming: HashSet<NodeId>,
+    /// Locals from which a field is moved somewhere in the function.
+    partial: HashSet<LocalId>,
     /// While probing a match in borrowing mode: bindings that an arm tried to move.
     probe: Option<(HashSet<LocalId>, bool)>,
     in_ensures: bool,
@@ -172,6 +192,7 @@ impl<'a> Checker<'a> {
             frozen: Vec::new(),
             loops: Vec::new(),
             consuming: HashSet::new(),
+            partial: HashSet::new(),
             probe: None,
             in_ensures: false,
             reported: HashSet::new(),
@@ -198,6 +219,15 @@ impl<'a> Checker<'a> {
 
     fn name(&self, l: LocalId) -> &str {
         &self.body.locals[l as usize].name
+    }
+
+    fn field_name(&self, l: LocalId, i: u32) -> String {
+        if let Ty::Adt(id, _) = &self.body.locals[l as usize].ty {
+            if let Some(f) = self.prog.adt(*id).fields().get(i as usize) {
+                return f.name.clone();
+            }
+        }
+        i.to_string()
     }
 
     fn run(&mut self, decl: &FnDecl) {
@@ -264,9 +294,29 @@ impl<'a> Checker<'a> {
             return true;
         }
         let st = self.state.locals[p.root as usize].clone();
-        let moved_at = match st {
+        let moved_at = match &st {
             St::Init => return true,
-            St::Moved(s) | St::MaybeMoved(s) => s,
+            St::Partial(fields) => {
+                let hit = match p.path.first() {
+                    None => fields.first().copied(),
+                    Some(Proj::Field(i)) => fields.iter().find(|f| f.0 == *i).copied(),
+                    Some(Proj::Index) => fields.first().copied(),
+                };
+                let Some((fi, at)) = hit else { return true };
+                let name = self.name(p.root).to_string();
+                let fname = self.field_name(p.root, fi);
+                let d = if p.path.is_empty() {
+                    Diagnostic::error("E0501", span, format!("use of partially moved value `{}`", name))
+                        .label(format!("`{}` is used here as a whole", name))
+                        .secondary(at, format!("field `{}` was moved out here", fname))
+                        .help(format!("use the remaining fields one by one, or assign `{}.{}` again first", name, fname))
+                } else {
+                    Diagnostic::error("E0501", span, format!("use of moved value `{}.{}`", name, fname)).label("used here after the move").secondary(at, "moved here")
+                };
+                self.err(d);
+                return false;
+            }
+            St::Moved(s) | St::MaybeMoved(s) => *s,
         };
         let name = self.name(p.root).to_string();
         let ty = self.prog.display(&self.body.locals[p.root as usize].ty, self.generics);
@@ -361,7 +411,19 @@ impl<'a> Checker<'a> {
                             return;
                         }
                         if self.state.reachable {
-                            self.state.locals[p.root as usize] = St::Moved(span);
+                            match p.path.first() {
+                                Some(Proj::Field(i)) => {
+                                    self.partial.insert(p.root);
+                                    let mut fields = match &self.state.locals[p.root as usize] {
+                                        St::Partial(f) => f.clone(),
+                                        _ => Vec::new(),
+                                    };
+                                    fields.push((*i, span));
+                                    fields.sort_by_key(|x| x.0);
+                                    self.state.locals[p.root as usize] = St::Partial(fields);
+                                }
+                                _ => self.state.locals[p.root as usize] = St::Moved(span),
+                            }
                         }
                     }
                 }
@@ -594,6 +656,7 @@ impl<'a> Checker<'a> {
             let saved_frozen = self.frozen.len();
             let saved_class = self.class.clone();
             let saved_consuming = self.consuming.clone();
+            let saved_partial = self.partial.clone();
             let outer_probe = self.probe.take();
             self.probe = Some((HashSet::new(), false));
             self.match_arms(scrut, arms, how, els, place.as_ref(), false);
@@ -604,6 +667,7 @@ impl<'a> Checker<'a> {
             self.frozen.truncate(saved_frozen);
             self.class = saved_class;
             self.consuming = saved_consuming;
+            self.partial = saved_partial;
         }
         if wants_move {
             self.consuming.insert(scrut.id);
@@ -735,6 +799,12 @@ impl<'a> Checker<'a> {
                 if p.path.is_empty() {
                     if self.state.reachable {
                         self.state.locals[p.root as usize] = St::Init;
+                    }
+                } else if let (1, Some(Proj::Field(i)), St::Partial(fields)) = (p.path.len(), p.path.first(), self.state.locals[p.root as usize].clone()) {
+                    // assigning a moved field makes it owned again
+                    let rest: Vec<(u32, Span)> = fields.into_iter().filter(|f| f.0 != *i).collect();
+                    if self.state.reachable {
+                        self.state.locals[p.root as usize] = if rest.is_empty() { St::Init } else { St::Partial(rest) };
                     }
                 } else {
                     self.check_init(&p, target.span);

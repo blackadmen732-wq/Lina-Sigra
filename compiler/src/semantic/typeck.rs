@@ -1040,6 +1040,10 @@ impl<'a> FnChecker<'a> {
                     return PathRes::Variant(a, v as u32);
                 }
                 if let Some(f) = self.prog.methods.get(&(a, name.name.clone())) {
+                    let fd = self.prog.func(*f);
+                    if !fd.is_pub && fd.module != self.module && !self.prog.module(fd.module).is_prelude {
+                        self.err(Diagnostic::error("E0307", name.span, format!("`{}` is private to its module", fd.name)).help("mark it `pub` in the module that defines it"));
+                    }
                     return PathRes::Fn(*f);
                 }
                 let mut cands: Vec<&str> = adt.variants().iter().map(|v| v.name.as_str()).collect();
@@ -1317,6 +1321,10 @@ impl<'a> FnChecker<'a> {
             }
         };
         let fd = self.prog.func(fid);
+        if !fd.is_pub && fd.module != self.module && !self.prog.module(fd.module).is_prelude {
+            let name = fd.name.clone();
+            self.err(Diagnostic::error("E0307", method.span, format!("method `{}` is private to its module", name)).help("mark it `pub` in the module that defines it"));
+        }
         if fd.self_mode.is_none() {
             let owner = fd.name.clone();
             self.err(Diagnostic::error("E0305", method.span, format!("`{}` is an associated function, not a method; call it as `{}(...)`", method.name, owner)));

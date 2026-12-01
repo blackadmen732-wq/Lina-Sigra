@@ -1,0 +1,438 @@
+=== moving a string transfers ownership
+fn main() uses console {
+    let a = "risk"
+    let b = a
+    println(b)
+}
+--- stdout
+risk
+
+=== use after move is rejected
+fn main() uses console {
+    let a = "risk"
+    let b = a
+    println(a)
+}
+--- error E0501
+
+=== use after a conditional move is rejected
+fn take(own s: String) {}
+
+fn main() uses console {
+    let s = "x"
+    let flag = true
+    if flag {
+        take(s)
+    }
+    println(s)
+}
+--- error E0501
+
+=== a moved variable can be assigned again
+fn take(own s: String) -> Int { s.len() }
+
+fn main() uses console {
+    var s = "first"
+    println(take(s))
+    s = "second!"
+    println(s)
+}
+--- stdout
+5
+second!
+
+=== moving inside a loop is rejected
+fn take(own s: String) {}
+
+fn main() {
+    let s = "x"
+    for i in 0..3 {
+        take(s)
+    }
+}
+--- error E0508
+
+=== moving inside a loop is fine when the variable is reassigned
+fn take(own s: String) -> Int { s.len() }
+
+fn main() uses console {
+    var s = "ab"
+    var total = 0
+    for i in 0..3 {
+        total += take(s)
+        s = "abc"
+    }
+    println(total)
+}
+--- stdout
+8
+
+=== clone gives an independent copy
+fn take(own s: String) -> Int { s.len() }
+
+fn main() uses console {
+    let s = "four"
+    let n = take(s.clone())
+    println(n)
+    println(s)
+}
+--- stdout
+4
+four
+
+=== cannot move out of a borrowed parameter
+fn keep(s: String) -> String {
+    s
+}
+
+fn main() {}
+--- error E0502
+
+=== cannot move out of a list element
+fn first(xs: List<String>) -> String {
+    return xs[0]
+}
+
+fn main() {}
+--- error E0502
+
+=== copy elements can be read out of a list
+fn first(xs: List<Int>) -> Int {
+    xs[0]
+}
+
+fn main() uses console {
+    println(first([7, 8]))
+}
+--- stdout
+7
+
+=== cannot move out of a loop variable that borrows an element
+fn take(own s: String) {}
+
+fn main() {
+    let names = ["a", "b"]
+    for n in names {
+        take(n)
+    }
+}
+--- error E0502
+
+=== cannot assign to a let binding
+fn main() {
+    let n = 1
+    n = 2
+}
+--- error E0503
+
+=== cannot assign to a borrowed parameter
+fn reset(n: Int) {
+    n = 0
+}
+
+fn main() {}
+--- error E0503
+
+=== cannot change a field through a borrowed parameter
+struct P { x: Int }
+
+fn reset(p: P) {
+    p.x = 0
+}
+
+fn main() {}
+--- error E0503
+
+=== passing a let variable as mut is rejected
+fn grow(mut xs: List<Int>) { xs.push(1) }
+
+fn main() {
+    let xs = [0]
+    grow(mut xs)
+}
+--- error E0504
+
+=== calling a mut method on a let variable is rejected
+fn main() {
+    let xs = [1]
+    xs.push(2)
+}
+--- error E0504
+
+=== the mut marker is required at the call site
+fn grow(mut xs: List<Int>) { xs.push(1) }
+
+fn main() {
+    var xs = [0]
+    grow(xs)
+}
+--- error E0505
+
+=== the mut marker is rejected for ordinary parameters
+fn count(xs: List<Int>) -> Int { xs.len() }
+
+fn main() {
+    var xs = [0]
+    let n = count(mut xs)
+}
+--- error E0505
+
+=== a value cannot be passed mut and borrowed in one call
+fn merge(mut a: List<Int>, b: List<Int>) {
+    for x in b { a.push(x) }
+}
+
+fn main() {
+    var xs = [1]
+    merge(mut xs, xs)
+}
+--- error E0506
+
+=== a value cannot be passed mut twice in one call
+fn both(mut a: List<Int>, mut b: List<Int>) {}
+
+fn main() {
+    var xs = [1]
+    both(mut xs, mut xs)
+}
+--- error E0506
+
+=== disjoint fields can be passed separately
+struct Two {
+    a: List<Int>,
+    b: List<Int>,
+}
+
+fn merge(mut into: List<Int>, from: List<Int>) {
+    for x in from { into.push(x) }
+}
+
+fn main() uses console {
+    var t = Two { a: [1], b: [2, 3] }
+    merge(mut t.a, t.b)
+    println(t.a)
+}
+--- stdout
+[1, 2, 3]
+
+=== a copy of an element can be passed while the list is mutated
+fn main() uses console {
+    var xs = [1, 2]
+    xs.push(xs[0] + xs[1])
+    println(xs)
+}
+--- stdout
+[1, 2, 3]
+
+=== a list cannot be changed while a for loop reads it
+fn main() {
+    var xs = [1, 2]
+    for x in xs {
+        xs.push(x)
+    }
+}
+--- error E0507
+
+=== a variable cannot be moved while a for loop reads it
+fn take(own xs: List<Int>) {}
+
+fn main() {
+    let xs = [1, 2]
+    for x in xs {
+        take(xs)
+    }
+}
+--- error E0507
+
+=== a value cannot be changed while a match arm borrows from it
+fn main() {
+    var names = [Some("a")]
+    match names[0] {
+        Some(n) => names.clear()
+        None => {}
+    }
+}
+--- error E0507
+
+=== a borrowing match leaves the value usable
+fn main() uses console {
+    let opt = Some("value")
+    match opt {
+        Some(v) => println(v)
+        None => println("none")
+    }
+    println(opt)
+}
+--- stdout
+value
+Some("value")
+
+=== a match that moves a binding consumes the value
+fn main() uses console {
+    let opt = Some("value")
+    let got = match opt {
+        Some(v) => v
+        None => "none"
+    }
+    println(got)
+    println(opt)
+}
+--- error E0501
+
+=== consuming matches take the value apart
+fn main() uses console {
+    let opt = Some("value")
+    let got = match opt {
+        Some(v) => v
+        None => "none"
+    }
+    println(got)
+}
+--- stdout
+value
+
+=== matching on a temporary can move its parts
+fn make() -> Option<String> { Some("made") }
+
+fn main() uses console {
+    let s = match make() {
+        Some(v) => v
+        None => "none"
+    }
+    println(s)
+}
+--- stdout
+made
+
+=== moving a field out of a borrowed struct is rejected
+struct Msg { body: String }
+
+fn body(m: Msg) -> String {
+    m.body
+}
+
+fn main() {}
+--- error E0502
+
+=== returning an owned parameter is fine
+fn pass(own s: String) -> String {
+    s
+}
+
+fn main() uses console {
+    println(pass("through"))
+}
+--- stdout
+through
+
+=== values are dropped when replaced and at the end of scope
+struct Bag { items: List<String> }
+
+fn main() uses console {
+    var b = Bag { items: ["a"] }
+    b = Bag { items: ["b", "c"] }
+    b.items = ["d"]
+    var xs = [b.clone(), b.clone()]
+    xs[0] = Bag { items: [] }
+    println(xs[1].items)
+}
+--- stdout
+["d"]
+
+=== several fields can be moved out of an owned struct
+struct Message {
+    to: String,
+    body: String,
+    tags: List<String>,
+}
+
+fn main() uses console {
+    let m = Message { to: "kairo", body: "risk is high", tags: ["desk"] }
+    let to = m.to
+    let body = m.body
+    println(f"{to}: {body}")
+    println(m.tags)
+}
+--- stdout
+kairo: risk is high
+["desk"]
+
+=== a partially moved struct cannot be used as a whole
+struct Message {
+    to: String,
+    body: String,
+}
+
+fn main() uses console {
+    let m = Message { to: "kairo", body: "hi" }
+    let to = m.to
+    println(m)
+}
+--- error E0501
+
+=== a moved field cannot be used again
+struct Message {
+    to: String,
+    body: String,
+}
+
+fn main() uses console {
+    let m = Message { to: "kairo", body: "hi" }
+    let a = m.body
+    let b = m.body
+}
+--- error E0501
+
+=== assigning a moved field makes the struct whole again
+struct Message {
+    to: String,
+    body: String,
+}
+
+fn main() uses console {
+    var m = Message { to: "kairo", body: "first" }
+    let old = m.body
+    m.body = "second"
+    println(old)
+    println(m)
+}
+--- stdout
+first
+Message { to: "kairo", body: "second" }
+
+=== a field moved on one path is unusable after the branch
+struct Pair {
+    a: String,
+    b: String,
+}
+
+fn take(own s: String) {}
+
+fn main() uses console {
+    let p = Pair { a: "x", b: "y" }
+    if true {
+        take(p.a)
+    }
+    println(p.b)
+    println(p.a)
+}
+--- error E0501
+
+=== consuming methods rebuild values from their fields
+struct Entry {
+    key: String,
+    value: String,
+}
+
+impl Entry {
+    fn flip(own self) -> Entry {
+        Entry { key: self.value, value: self.key }
+    }
+}
+
+fn main() uses console {
+    let e = Entry { key: "k", value: "v" }.flip()
+    println(f"{e.key}={e.value}")
+}
+--- stdout
+v=k

@@ -33,7 +33,21 @@ pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec
     let (toks, mut diags) = lexer::lex(text, file);
     let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0 };
     let module = p.module();
-    diags.extend(p.diags);
+    // A lexical error usually makes the rest of its line unparsable; report only the lexical
+    // error for that line.
+    let line_of = |at: u32| -> (usize, usize) {
+        let at = (at as usize).min(text.len());
+        let start = text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let end = text[at..].find('\n').map(|i| at + i).unwrap_or(text.len());
+        (start, end)
+    };
+    let bad_lines: Vec<(usize, usize)> = diags.iter().map(|d| line_of(d.span.lo)).collect();
+    for d in p.diags {
+        let (a, _) = line_of(d.span.lo);
+        if !bad_lines.iter().any(|(s, _)| *s == a) {
+            diags.push(d);
+        }
+    }
     (module, diags)
 }
 
@@ -1124,13 +1138,18 @@ impl<'a> Parser<'a> {
             self.bump();
             let body = match self.peek() {
                 Tok::LBrace => self.blocklike()?,
-                Tok::Return | Tok::Break | Tok::Continue => {
-                    // `None => return x`: a one-statement block
+                _ => {
+                    // an expression, or a statement such as `return x`, `break` or `total += n`
+                    // (wrapped in a one-statement block)
                     let s = self.stmt()?;
-                    let span = s.span;
-                    self.mk(ExprKind::Block(Block { stmts: vec![s], span }), span)
+                    match s.kind {
+                        StmtKind::Expr(e) => e,
+                        _ => {
+                            let span = s.span;
+                            self.mk(ExprKind::Block(Block { stmts: vec![s], span }), span)
+                        }
+                    }
                 }
-                _ => self.expr()?,
             };
             arms.push(Arm { pat, guard, body, span: self.from(alo) });
             match self.peek() {

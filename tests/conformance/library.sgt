@@ -1,0 +1,385 @@
+=== string basics
+fn main() uses console {
+    let s = "Lina Sigra"
+    println(s.len())
+    println(s.is_empty())
+    println("".is_empty())
+    println(s.byte(0))
+    println(s.slice(5, 10))
+    println(s.to_upper())
+    println(s.to_lower())
+}
+--- stdout
+10
+false
+true
+76
+Sigra
+LINA SIGRA
+lina sigra
+
+=== string search
+fn main() uses console {
+    let s = "risk is high, risk is low"
+    println(s.contains("high"))
+    println(s.contains("medium"))
+    println(s.starts_with("risk"))
+    println(s.ends_with("low"))
+    println(s.find("is"))
+    println(s.find("zzz"))
+}
+--- stdout
+true
+false
+true
+true
+Some(1)
+None
+
+=== split, lines, join and trim
+fn main() uses console {
+    let parts = "a,b,,c".split(",")
+    println(parts)
+    println(parts.len())
+    let lines = "one\ntwo\r\nthree\n".lines()
+    println(lines)
+    println(["x", "y", "z"].join(" - "))
+    println(f"[{"  padded \t".trim()}]")
+}
+--- stdout
+["a", "b", "", "c"]
+4
+["one", "two", "three"]
+x - y - z
+[padded]
+
+=== string concatenation and append
+fn main() uses console {
+    let a = "Lina"
+    let b = " Sigra"
+    let c = a + b
+    println(c)
+    var d = "x"
+    d += "y"
+    d.push("z")
+    d += d
+    println(d)
+    println("ab".repeat(3))
+    println(String.from_byte(65) + String.new() + "!")
+}
+--- stdout
+Lina Sigra
+xyzxyz
+ababab
+A!
+
+=== parsing numbers
+fn main() uses console {
+    println("42".parse_int())
+    println("-7".parse_int())
+    println("4x".parse_int())
+    println("".parse_int())
+    println("99999999999999999999".parse_int())
+    println("2.5".parse_float())
+    println("1e3".parse_float())
+    println("nope".parse_float())
+}
+--- stdout
+Some(42)
+Some(-7)
+None
+None
+None
+Some(2.5)
+Some(1000.0)
+None
+
+=== strings are values: changing a copy leaves the original alone
+fn main() uses console {
+    let original = "base"
+    var copy = original.clone()
+    copy += "-changed"
+    println(original)
+    println(copy)
+}
+--- stdout
+base
+base-changed
+
+=== list basics
+fn main() uses console {
+    var xs = [3, 1, 2]
+    println(xs.len())
+    xs.push(5)
+    println(xs)
+    println(xs[0] + xs[3])
+    xs[1] = 10
+    println(xs)
+    println(xs.is_empty())
+    let empty: List<Int> = []
+    println(empty.is_empty())
+}
+--- stdout
+3
+[3, 1, 2, 5]
+8
+[3, 10, 2, 5]
+false
+true
+
+=== list insert, remove, pop, clear
+fn main() uses console {
+    var xs = ["a", "c"]
+    xs.insert(1, "b")
+    xs.insert(3, "d")
+    println(xs)
+    let removed = xs.remove(0)
+    println(removed)
+    println(xs.pop())
+    println(xs)
+    xs.clear()
+    println(xs.pop())
+    println(xs.len())
+}
+--- stdout
+["a", "b", "c", "d"]
+a
+Some("d")
+["b", "c"]
+None
+0
+
+=== list search, reverse, swap and sort
+fn main() uses console {
+    var xs = [5, 3, 9, 1, 3]
+    println(xs.contains(9))
+    println(xs.contains(4))
+    println(xs.index_of(3))
+    xs.reverse()
+    println(xs)
+    xs.swap(0, 4)
+    println(xs)
+    xs.sort()
+    println(xs)
+    var words = ["pear", "apple", "fig"]
+    words.sort()
+    println(words)
+}
+--- stdout
+true
+false
+Some(1)
+[3, 1, 9, 3, 5]
+[5, 1, 9, 3, 3]
+[1, 3, 3, 5, 9]
+["apple", "fig", "pear"]
+
+=== list constructors
+fn main() uses console {
+    let zeros = List.filled(4, 0)
+    println(zeros)
+    let names = List.filled(2, "n")
+    println(names)
+    var grown: List<Float> = List.with_capacity(10)
+    grown.push(1.5)
+    println(grown)
+    var built = List.new()
+    built.push(true)
+    println(built)
+}
+--- stdout
+[0, 0, 0, 0]
+["n", "n"]
+[1.5]
+[true]
+
+=== lists of lists and structs
+struct Item {
+    name: String,
+    qty: Int,
+}
+
+fn main() uses console {
+    var grid: List<List<Int>> = []
+    for r in 0..3 {
+        var row: List<Int> = []
+        for c in 0..3 {
+            row.push(r * 3 + c)
+        }
+        grid.push(row)
+    }
+    println(grid[2][1])
+    grid[0][0] = 100
+    println(grid[0])
+    var items = [Item { name: "a", qty: 1 }]
+    items.push(Item { name: "b", qty: 2 })
+    items[1].qty += 5
+    println(items[1].qty)
+    println(items.len())
+}
+--- stdout
+7
+[100, 1, 2]
+7
+2
+
+=== list equality and cloning
+fn main() uses console {
+    let a = [[1], [2, 3]]
+    var b = a.clone()
+    println(a == b)
+    b[1].push(4)
+    println(a == b)
+    println(a)
+    println(b)
+}
+--- stdout
+true
+false
+[[1], [2, 3]]
+[[1], [2, 3, 4]]
+
+=== option basics
+fn main() uses console {
+    let a = Some(3)
+    let b: Option<Int> = None
+    println(a.is_some())
+    println(b.is_none())
+    println(a.unwrap_or(0))
+    println(b.unwrap_or(0))
+    println(a.unwrap())
+    println(Some("x").ok_or("missing"))
+    println(b.ok_or("missing"))
+}
+--- stdout
+true
+true
+3
+0
+3
+Ok("x")
+Err("missing")
+
+=== result basics
+fn check(n: Int) -> Result<Int, String> {
+    if n < 0 {
+        return Err(f"negative: {n}")
+    }
+    Ok(n * 2)
+}
+
+fn main() uses console {
+    println(check(4))
+    println(check(-1))
+    println(check(4).is_ok())
+    println(check(-1).is_err())
+    println(check(-1).unwrap_or(0))
+    println(check(5).ok())
+    println(check(-2).err())
+    println(check(1).unwrap())
+}
+--- stdout
+Ok(8)
+Err("negative: -1")
+true
+true
+0
+Some(10)
+Some("negative: -2")
+2
+
+=== question mark propagates errors
+fn parse(s: String) -> Result<Int, String> {
+    match s.parse_int() {
+        Some(n) => Ok(n)
+        None => Err(f"not a number: {s}")
+    }
+}
+
+fn sum3(a: String, b: String, c: String) -> Result<Int, String> {
+    let x = parse(a)?
+    let y = parse(b)?
+    let z = parse(c)?
+    Ok(x + y + z)
+}
+
+fn main() uses console {
+    println(sum3("1", "2", "3"))
+    println(sum3("1", "two", "3"))
+}
+--- stdout
+Ok(6)
+Err("not a number: two")
+
+=== question mark on options
+fn first_even_doubled(xs: List<Int>) -> Option<Int> {
+    var found: Option<Int> = None
+    for x in xs {
+        if x % 2 == 0 && found.is_none() {
+            found = Some(x)
+        }
+    }
+    let v = found?
+    Some(v * 2)
+}
+
+fn main() uses console {
+    println(first_even_doubled([1, 3, 4]))
+    println(first_even_doubled([1, 3]))
+}
+--- stdout
+Some(8)
+None
+
+=== nested options in patterns
+fn describe(x: Option<Option<Int>>) -> String {
+    match x {
+        Some(Some(n)) if n > 10 => "big"
+        Some(Some(_)) => "small"
+        Some(None) => "inner none"
+        None => "none"
+    }
+}
+
+fn main() uses console {
+    println(describe(Some(Some(50))))
+    println(describe(Some(Some(1))))
+    println(describe(Some(None)))
+    println(describe(None))
+}
+--- stdout
+big
+small
+inner none
+none
+
+=== reading standard input
+fn main() uses console {
+    var total = 0
+    while let Some(line) = read_line() {
+        match line.trim().parse_int() {
+            Some(n) => total += n
+            None => println(f"skipped {line:?}")
+        }
+    }
+    println(total)
+}
+--- stdin
+10
+20
+x
+12
+--- stdout
+skipped "x"
+42
+
+=== command-line arguments
+fn main() uses console, env {
+    let a = args()
+    println(a.len())
+    println(a.join("+"))
+}
+--- args alpha beta
+--- stdout
+2
+alpha+beta

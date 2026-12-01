@@ -666,6 +666,10 @@ impl<'a> Lexer<'a> {
                                     }
                                     i += 1;
                                 }
+                                if i >= self.end || self.src[i] == b'\n' {
+                                    // the nested string is unterminated: so is the interpolation
+                                    break;
+                                }
                             }
                             b'(' | b'[' | b'{' => depth += 1,
                             b')' | b']' => depth -= 1,
@@ -685,7 +689,9 @@ impl<'a> Lexer<'a> {
                         let d = self.error("E0106", open, open + 1, "unclosed `{` in f-string").help("close the expression with `}`, or write `{{` for a literal brace");
                         self.diags.push(d);
                         self.pos = i;
-                        continue;
+                        // give up on this string; the rest of the line is part of the error
+                        self.push(Tok::FStr(parts), lo);
+                        return;
                     }
                     let expr_hi = colon.unwrap_or(i);
                     let spec = match colon {

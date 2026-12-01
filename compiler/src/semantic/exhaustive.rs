@@ -106,8 +106,17 @@ pub fn witness(prog: &Program, rows: &[Vec<Pat>], tys: &[Ty], depth: u32) -> Opt
         return None;
     }
     let ty0 = &tys[0];
+    let mut heads: Vec<Ctor> = Vec::new();
+    for r in rows {
+        if let Pat::Ctor(c, _) = &r[0] {
+            if !heads.contains(c) {
+                heads.push(c.clone());
+            }
+        }
+    }
     match ctors(prog, ty0) {
-        Some(all) => {
+        Some(all) if !heads.is_empty() && all.iter().all(|(c, _)| heads.contains(c)) => {
+            // every constructor appears: split on each of them
             for (c, ftys) in all {
                 let spec = specialize(rows, &c, ftys.len());
                 let mut sub_tys = ftys.clone();
@@ -120,6 +129,19 @@ pub fn witness(prog: &Program, rows: &[Vec<Pat>], tys: &[Ty], depth: u32) -> Opt
                 }
             }
             None
+        }
+        Some(all) => {
+            // some constructor never appears: only the wildcard rows can cover it
+            let def = default_rows(rows);
+            witness(prog, &def, &tys[1..], depth + 1).map(|w| {
+                let first = match all.iter().find(|(c, _)| !heads.contains(c)) {
+                    Some((c, ftys)) if !heads.is_empty() => render(prog, ty0, c, &vec!["_".to_string(); ftys.len()]),
+                    _ => "_".to_string(),
+                };
+                let mut out = vec![first];
+                out.extend(w);
+                out
+            })
         }
         None => {
             let def = default_rows(rows);

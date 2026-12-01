@@ -1,0 +1,440 @@
+=== structs and field access
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main() uses console {
+    let p = Point { x: 3, y: 4 }
+    println(p.x + p.y)
+    let q = Point { y: 1, x: 2 }
+    println(f"{q.x},{q.y}")
+}
+--- stdout
+7
+2,1
+
+=== struct literal shorthand and newline-separated fields
+struct Desk {
+    name: String
+    risk: Int
+}
+
+fn main() uses console {
+    let name = "fox"
+    let risk = 91
+    let d = Desk {
+        name,
+        risk
+    }
+    println(f"{d.name} {d.risk}")
+}
+--- stdout
+fox 91
+
+=== methods borrow, mutate and consume self
+struct Counter {
+    label: String,
+    count: Int,
+}
+
+impl Counter {
+    fn new(label: String) -> Counter {
+        Counter { label: label.clone(), count: 0 }
+    }
+    fn bump(mut self) {
+        self.count += 1
+    }
+    fn describe(self) -> String {
+        f"{self.label}={self.count}"
+    }
+    fn into_label(own self) -> String {
+        self.label
+    }
+}
+
+fn main() uses console {
+    var c = Counter.new("clicks")
+    c.bump()
+    c.bump()
+    println(c.describe())
+    let label = c.into_label()
+    println(label)
+}
+--- stdout
+clicks=2
+clicks
+
+=== Self in impl blocks
+struct Vec2 {
+    x: Float,
+    y: Float,
+}
+
+impl Vec2 {
+    fn zero() -> Self {
+        Self { x: 0.0, y: 0.0 }
+    }
+    fn add(self, other: Vec2) -> Vec2 {
+        Vec2 { x: self.x + other.x, y: self.y + other.y }
+    }
+    fn len(self) -> Float {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+
+fn main() uses console {
+    let v = Vec2.zero().add(Vec2 { x: 3.0, y: 4.0 })
+    println(v.len())
+}
+--- stdout
+5.0
+
+=== mut parameters change the caller's value
+fn add_all(mut xs: List<Int>, extra: List<Int>) {
+    for e in extra {
+        xs.push(e)
+    }
+}
+
+fn reset(mut n: Int) {
+    n = 0
+}
+
+fn main() uses console {
+    var xs = [1]
+    add_all(mut xs, [2, 3])
+    println(xs)
+    var n = 41
+    reset(mut n)
+    println(n)
+}
+--- stdout
+[1, 2, 3]
+0
+
+=== mut fields of a struct
+struct Account {
+    owner: String,
+    balance: Int,
+}
+
+fn deposit(mut a: Account, amount: Int) {
+    a.balance += amount
+}
+
+fn main() uses console {
+    var acct = Account { owner: "mark", balance: 10 }
+    deposit(mut acct, 5)
+    deposit(mut acct, 7)
+    println(f"{acct.owner}: {acct.balance}")
+}
+--- stdout
+mark: 22
+
+=== own parameters take ownership
+fn shout(own s: String) -> String {
+    s += "!"
+    s
+}
+
+fn main() uses console {
+    let a = "hey"
+    let b = shout(a)
+    println(b)
+}
+--- stdout
+hey!
+
+=== enums with payloads
+enum Shape {
+    Circle(Float),
+    Rect(Float, Float),
+    Empty,
+}
+
+fn area(s: Shape) -> Float {
+    match s {
+        Circle(r) => 3.0 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+
+fn main() uses console {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 5.0), Shape.Empty]
+    var total = 0.0
+    for s in shapes {
+        total += area(s)
+    }
+    println(total)
+}
+--- stdout
+13.0
+
+=== qualified variant patterns
+enum Light { Red, Amber, Green }
+
+fn next(l: Light) -> Light {
+    match l {
+        Light.Red => Light.Green
+        Light.Green => Light.Amber
+        Light.Amber => Light.Red
+    }
+}
+
+fn main() uses console {
+    println(next(Light.Red))
+    println(next(next(Light.Red)))
+}
+--- stdout
+Light.Green
+Light.Amber
+
+=== printing structs, enums and lists
+struct P {
+    name: String,
+    tags: List<String>,
+}
+
+enum E {
+    A(Int),
+    B(String, Bool),
+    C,
+}
+
+fn main() uses console {
+    let p = P { name: "x", tags: ["a", "b"] }
+    println(p)
+    println([E.A(1), E.B("s", true), E.C])
+    println([[1, 2], [3]])
+    println(f"{p.name:?}")
+}
+--- stdout
+P { name: "x", tags: ["a", "b"] }
+[E.A(1), E.B("s", true), E.C]
+[[1, 2], [3]]
+"x"
+
+=== structural equality
+struct P {
+    x: Int,
+    name: String,
+}
+
+enum T { Leaf, Node(Int) }
+
+fn main() uses console {
+    println(P { x: 1, name: "a" } == P { x: 1, name: "a" })
+    println(P { x: 1, name: "a" } == P { x: 1, name: "b" })
+    println(T.Node(3) == T.Node(3))
+    println(T.Node(3) != T.Leaf)
+    println([1, 2] == [1, 2])
+    println([1, 2] == [1, 2, 3])
+    println(Some("x") == Some("x"))
+}
+--- stdout
+true
+false
+true
+true
+true
+false
+true
+
+=== recursive enums are stored on the heap
+enum Tree {
+    Leaf,
+    Node(Tree, Int, Tree),
+}
+
+fn insert(own t: Tree, v: Int) -> Tree {
+    match t {
+        Leaf => Tree.Node(Tree.Leaf, v, Tree.Leaf)
+        Node(l, x, r) => {
+            if v < x {
+                Tree.Node(insert(l, v), x, r)
+            } else {
+                Tree.Node(l, x, insert(r, v))
+            }
+        }
+    }
+}
+
+fn walk(t: Tree, mut out: List<Int>) {
+    match t {
+        Leaf => {}
+        Node(l, x, r) => {
+            walk(l, mut out)
+            out.push(x)
+            walk(r, mut out)
+        }
+    }
+}
+
+fn depth(t: Tree) -> Int {
+    match t {
+        Leaf => 0
+        Node(l, _, r) => 1 + depth(l).max(depth(r))
+    }
+}
+
+fn main() uses console {
+    var t = Tree.Leaf
+    for v in [5, 2, 8, 1, 9, 3] {
+        t = insert(t, v)
+    }
+    var out: List<Int> = []
+    walk(t, mut out)
+    println(out)
+    println(depth(t))
+}
+--- stdout
+[1, 2, 3, 5, 8, 9]
+3
+
+=== recursive structs through Option
+struct Node {
+    value: Int,
+    next: Option<Node>,
+}
+
+fn sum(n: Node) -> Int {
+    match n.next {
+        Some(rest) => n.value + sum(rest)
+        None => n.value
+    }
+}
+
+fn main() uses console {
+    let list = Node { value: 1, next: Some(Node { value: 2, next: Some(Node { value: 3, next: None }) }) }
+    println(sum(list))
+}
+--- stdout
+6
+
+=== cloning deep values is independent
+struct Bag {
+    items: List<String>,
+}
+
+fn main() uses console {
+    let a = Bag { items: ["x"] }
+    var b = a.clone()
+    b.items.push("y")
+    println(a.items.len())
+    println(b.items.len())
+}
+--- stdout
+1
+2
+
+=== generic functions
+fn pick<T>(flag: Bool, own a: T, own b: T) -> T {
+    if flag { a } else { b }
+}
+
+fn largest<T: Ord + Copy>(xs: List<T>) -> T {
+    var best = xs[0]
+    for x in xs {
+        if x > best {
+            best = x
+        }
+    }
+    best
+}
+
+fn main() uses console {
+    println(pick(true, 1, 2))
+    println(pick(false, "a", "b"))
+    println(largest([3, 9, 2]))
+    println(largest([1.5, -2.0]))
+}
+--- stdout
+1
+b
+9
+1.5
+
+=== generic structs and enums
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn swap(own self) -> Pair<B, A> {
+        Pair { first: self.second, second: self.first }
+    }
+}
+
+enum Maybe<T> { Yes(T), No }
+
+fn main() uses console {
+    let p = Pair { first: 1, second: "one" }
+    let q = p.swap()
+    println(f"{q.first} {q.second}")
+    let m: Maybe<Int> = Maybe.Yes(3)
+    match m {
+        Yes(v) => println(v)
+        No => println("no")
+    }
+}
+--- stdout
+one 1
+3
+
+=== generic Eq and Show bounds
+fn count_of<T: Eq>(xs: List<T>, x: T) -> Int {
+    var n = 0
+    for y in xs {
+        if y == x {
+            n += 1
+        }
+    }
+    n
+}
+
+fn show_all<T: Show>(xs: List<T>) -> String {
+    var out = ""
+    for x in xs {
+        out += f"<{x}>"
+    }
+    out
+}
+
+fn main() uses console {
+    println(count_of(["a", "b", "a"], "a"))
+    println(show_all([1, 2, 3]))
+}
+--- stdout
+2
+<1><2><3>
+
+=== copy types are copied, not moved
+struct P {
+    x: Int,
+    y: Int,
+}
+
+fn main() uses console {
+    let a = P { x: 1, y: 2 }
+    let b = a
+    println(a.x + b.y)
+}
+--- stdout
+3
+
+=== moving a field consumes the struct
+struct Message {
+    to: String,
+    body: String,
+}
+
+fn main() uses console {
+    let m = Message { to: "kairo", body: "risk is high" }
+    let body = m.body
+    println(body)
+}
+--- stdout
+risk is high
