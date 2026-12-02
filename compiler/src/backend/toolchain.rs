@@ -27,6 +27,30 @@ pub fn cc() -> String {
     std::env::var("SIGRA_CC").unwrap_or_else(|_| "clang".to_string())
 }
 
+/// A name for a temporary file that no other process or thread uses at the same time: the
+/// caches are shared by every build, including builds on parallel threads of one process.
+fn unique_suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("{}.{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Start a program that was just written. A process that writes executables on one thread while
+/// another thread starts a process can hit "text file busy" (ETXTBSY): the other thread's child
+/// holds the written file open until it executes its own program. That lasts moments, so the
+/// start is retried briefly.
+pub fn spawn_fresh(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut wait = 1;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(26) && wait < 1000 => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                wait *= 2;
+            }
+            r => return r,
+        }
+    }
+}
+
 /// FNV-1a, 64 bits: a fast, stable content hash (not for security).
 pub fn fnv1a(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -63,7 +87,7 @@ pub fn runtime_object() -> Result<PathBuf, String> {
     let src = dir.join(format!("sigra_rt_{:016x}.c", key));
     std::fs::write(&src, RUNTIME_SOURCE).map_err(|e| e.to_string())?;
     // write to a unique temporary name first so concurrent builds never see a partial file
-    let tmp = dir.join(format!("sigra_rt_{:016x}.{}.o", key, std::process::id()));
+    let tmp = dir.join(format!("sigra_rt_{:016x}.{}.o", key, unique_suffix()));
     let out = Command::new(&cc)
         // one section per function, so that the linker leaves out what a program does not use
         .args(["-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffp-contract=off", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-c"])
@@ -127,7 +151,7 @@ fn store_build(exe: &Path, cached: &Path) {
         return;
     }
     // copy under a temporary name, then rename, so that no reader sees a partial file
-    let tmp = dir.join(format!(".{}.{}", cached.file_name().and_then(|n| n.to_str()).unwrap_or("build"), std::process::id()));
+    let tmp = dir.join(format!(".{}.{}", cached.file_name().and_then(|n| n.to_str()).unwrap_or("build"), unique_suffix()));
     if std::fs::copy(exe, &tmp).is_ok() && std::fs::rename(&tmp, cached).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -160,7 +184,7 @@ pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(),
         }
     }
     let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let ll_path = dir.join(format!(".{}.{}.ll", exe.file_name().and_then(|s| s.to_str()).unwrap_or("out"), std::process::id()));
+    let ll_path = dir.join(format!(".{}.{}.ll", exe.file_name().and_then(|s| s.to_str()).unwrap_or("out"), unique_suffix()));
     std::fs::write(&ll_path, ll).map_err(|e| format!("cannot write {}: {}", ll_path.display(), e))?;
     let level = match opt {
         OptLevel::Debug => "-O0",

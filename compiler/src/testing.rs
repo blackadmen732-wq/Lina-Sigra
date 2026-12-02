@@ -136,7 +136,7 @@ fn parse_panic(stderr: &str) -> Option<(String, String)> {
 
 /// Run one test of the executable: (exit status, stdout, stderr, timed out).
 fn run_one(exe: &Path, index: usize, timeout: Duration) -> Result<(Option<i32>, String, String, bool), String> {
-    let mut child = Command::new(exe).arg(index.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the test executable: {}", e))?;
+    let mut child = crate::backend::toolchain::spawn_fresh(Command::new(exe).arg(index.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| format!("cannot start the test executable: {}", e))?;
     let mut out = child.stdout.take().expect("piped");
     let mut err = child.stderr.take().expect("piped");
     // read both pipes while waiting, so that a test that prints a lot cannot block
