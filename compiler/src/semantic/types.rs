@@ -128,6 +128,10 @@ pub enum Ty {
     /// The type of expressions that never produce a value (`return`, `panic(..)`).
     Never,
     List(Box<Ty>),
+    /// `Map<K, V>`: a hash map that keeps insertion order.
+    Map(Box<Ty>, Box<Ty>),
+    /// `Set<T>`: a hash set that keeps insertion order.
+    Set(Box<Ty>),
     Adt(AdtId, Vec<Ty>),
     /// A generic parameter of the item being checked, by index.
     Param(u32),
@@ -141,13 +145,20 @@ impl Ty {
     pub fn list(t: Ty) -> Ty {
         Ty::List(Box::new(t))
     }
+    pub fn map(k: Ty, v: Ty) -> Ty {
+        Ty::Map(Box::new(k), Box::new(v))
+    }
+    pub fn set(t: Ty) -> Ty {
+        Ty::Set(Box::new(t))
+    }
     pub fn is_error(&self) -> bool {
         matches!(self, Ty::Error)
     }
     pub fn has_vars(&self) -> bool {
         match self {
             Ty::Var(_) => true,
-            Ty::List(t) => t.has_vars(),
+            Ty::List(t) | Ty::Set(t) => t.has_vars(),
+            Ty::Map(k, v) => k.has_vars() || v.has_vars(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_vars()),
             _ => false,
         }
@@ -155,7 +166,8 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::List(t) => t.has_params(),
+            Ty::List(t) | Ty::Set(t) => t.has_params(),
+            Ty::Map(k, v) => k.has_params() || v.has_params(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_params()),
             _ => false,
         }
@@ -165,6 +177,8 @@ impl Ty {
         match self {
             Ty::Param(i) => args.get(*i as usize).cloned().unwrap_or(Ty::Error),
             Ty::List(t) => Ty::List(Box::new(t.subst(args))),
+            Ty::Map(k, v) => Ty::map(k.subst(args), v.subst(args)),
+            Ty::Set(t) => Ty::set(t.subst(args)),
             Ty::Adt(id, a) => Ty::Adt(*id, a.iter().map(|t| t.subst(args)).collect()),
             other => other.clone(),
         }
@@ -288,6 +302,8 @@ pub enum BuiltinTy {
     Bool,
     Str,
     List,
+    Map,
+    Set,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,6 +357,8 @@ impl FnDef {
                 BuiltinTy::Bool => Ty::Bool,
                 BuiltinTy::Str => Ty::Str,
                 BuiltinTy::List => Ty::list(Ty::Param(0)),
+                BuiltinTy::Map => Ty::map(Ty::Param(0), Ty::Param(1)),
+                BuiltinTy::Set => Ty::set(Ty::Param(0)),
             }),
             _ => None,
         }
@@ -509,7 +527,7 @@ impl Program {
     fn is_copy_rec(&self, ty: &Ty, generics: &[GenericDef], seen: &mut Vec<(AdtId, Vec<Ty>)>) -> bool {
         match ty {
             Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error => true,
-            Ty::Str | Ty::List(_) | Ty::Var(_) => false,
+            Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Var(_) => false,
             Ty::Param(i) => generics.get(*i as usize).map_or(false, |g| g.bounds.contains(Bounds::COPY)),
             Ty::Adt(id, args) => {
                 let key = (*id, args.clone());
@@ -547,7 +565,8 @@ impl Program {
         let needs_args = Bounds(bound.0 & (Bounds::CLONE.0 | Bounds::EQ.0 | Bounds::SHOW.0));
         if needs_args.0 != 0 {
             match ty {
-                Ty::List(t) => return self.satisfies(t, needs_args, generics),
+                Ty::List(t) | Ty::Set(t) => return self.satisfies(t, needs_args, generics),
+                Ty::Map(k, v) => return self.satisfies(k, needs_args, generics) && self.satisfies(v, needs_args, generics),
                 Ty::Adt(_, args) => return args.iter().all(|a| self.satisfies(a, needs_args, generics)),
                 _ => {}
             }
@@ -565,6 +584,8 @@ impl Program {
             Ty::Unit => "()".into(),
             Ty::Never => "Never".into(),
             Ty::List(t) => format!("List<{}>", self.display(t, generics)),
+            Ty::Map(k, v) => format!("Map<{}, {}>", self.display(k, generics), self.display(v, generics)),
+            Ty::Set(t) => format!("Set<{}>", self.display(t, generics)),
             Ty::Adt(id, args) => {
                 let adt = self.adt(*id);
                 if args.is_empty() {

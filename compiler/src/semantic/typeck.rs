@@ -116,6 +116,8 @@ impl<'a> FnChecker<'a> {
     fn resolve(&self, t: &Ty) -> Ty {
         match self.shallow(t) {
             Ty::List(e) => Ty::list(self.resolve(&e)),
+            Ty::Map(k, v) => Ty::map(self.resolve(&k), self.resolve(&v)),
+            Ty::Set(e) => Ty::set(self.resolve(&e)),
             Ty::Adt(id, args) => Ty::Adt(id, args.iter().map(|a| self.resolve(a)).collect()),
             other => other,
         }
@@ -124,7 +126,8 @@ impl<'a> FnChecker<'a> {
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.shallow(t) {
             Ty::Var(w) => w == v,
-            Ty::List(e) => self.occurs(v, &e),
+            Ty::List(e) | Ty::Set(e) => self.occurs(v, &e),
+            Ty::Map(k, x) => self.occurs(v, &k) || self.occurs(v, &x),
             Ty::Adt(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }
@@ -151,7 +154,11 @@ impl<'a> FnChecker<'a> {
                 self.vars[*v as usize] = Some(t.clone());
                 true
             }
-            (Ty::List(x), Ty::List(y)) => self.unify(x, y),
+            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) => self.unify(x, y),
+            (Ty::Map(k1, v1), Ty::Map(k2, v2)) => {
+                let k = self.unify(k1, k2);
+                k && self.unify(v1, v2)
+            }
             (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| self.unify(x, y)),
             (x, y) => x == y,
         }
@@ -433,7 +440,7 @@ impl<'a> FnChecker<'a> {
                 let mut d = Diagnostic::error("E0407", e.span, format!("condition must be `Bool`, found `{}`", shown)).label(format!("this is `{}`", shown));
                 d = match other {
                     Ty::Int | Ty::Float => d.help("Sigra has no truthiness: compare explicitly, e.g. `x != 0`"),
-                    Ty::Str | Ty::List(_) => d.help("Sigra has no truthiness: write `!x.is_empty()`"),
+                    Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Set(_) => d.help("Sigra has no truthiness: write `!x.is_empty()`"),
                     Ty::Adt(o, _) if o == self.prog.option => d.help("test for a value with `x.is_some()`, or bind it with `if let Some(v) = x`"),
                     _ => d,
                 };
@@ -565,6 +572,14 @@ impl<'a> FnChecker<'a> {
                                 self.err(Diagnostic::error("E0412", e.span, "cannot iterate over a `String`").help("iterate over `s.split(\" \")`, `s.lines()`, or byte positions `for i in 0..s.len()` with `s.byte(i)`"));
                                 Ty::Error
                             }
+                            Ty::Map(..) => {
+                                self.err(Diagnostic::error("E0412", e.span, "cannot iterate over a `Map` directly").help("iterate over its keys, in insertion order: `for k in m.keys() { ... m[k] ... }`"));
+                                Ty::Error
+                            }
+                            Ty::Set(_) => {
+                                self.err(Diagnostic::error("E0412", e.span, "cannot iterate over a `Set` directly").help("iterate over its values, in insertion order: `for x in s.to_list()`"));
+                                Ty::Error
+                            }
                             other => {
                                 let shown = self.prog.display(&other, &self.generics);
                                 self.err(Diagnostic::error("E0412", e.span, format!("cannot iterate over `{}`", shown)).help("`for` iterates over a `List` or a range such as `0..n`"));
@@ -643,12 +658,10 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::Block(b) => self.check_block(b, None),
             _ => {
+                // the expression keeps its own type (lowering drops an ignored owned result);
+                // as a statement it produces nothing
                 let t = self.check_expr(e, None);
-                if self.shallow(&t) == Ty::Never {
-                    Ty::Never
-                } else {
-                    Ty::Unit
-                }
+                return if self.shallow(&t) == Ty::Never { Ty::Never } else { Ty::Unit };
             }
         };
         self.record(e.id, &t);
@@ -772,9 +785,18 @@ impl<'a> FnChecker<'a> {
             ExprKind::MethodCall { receiver, method, args } => self.check_method_call(e, receiver, method, args, expected),
             ExprKind::Index { base, index } => {
                 let bt = self.check_expr(base, None);
+                // a map is indexed by its key type, everything else by Int
+                if let Ty::Map(k, v) = self.shallow(&bt) {
+                    self.check_expr(index, Some(&k));
+                    return *v;
+                }
                 self.check_expr(index, Some(&Ty::Int));
                 match self.shallow(&bt) {
                     Ty::List(el) => *el,
+                    Ty::Set(_) => {
+                        self.err(Diagnostic::error("E0412", e.span, "a `Set` cannot be indexed").help("test membership with `s.contains(x)`"));
+                        Ty::Error
+                    }
                     Ty::Error | Ty::Never => Ty::Error,
                     Ty::Str => {
                         self.err(Diagnostic::error("E0412", e.span, "strings cannot be indexed").help("use `s.byte(i)` for a byte, or `s.slice(i, i + 1)` for a one-byte string"));
@@ -786,7 +808,7 @@ impl<'a> FnChecker<'a> {
                     }
                     other => {
                         let shown = self.prog.display(&other, &self.generics);
-                        self.err(Diagnostic::error("E0412", e.span, format!("`{}` cannot be indexed", shown)).help("only lists can be indexed: `xs[i]`"));
+                        self.err(Diagnostic::error("E0412", e.span, format!("`{}` cannot be indexed", shown)).help("only lists and maps can be indexed: `xs[i]`, `m[key]`"));
                         Ty::Error
                     }
                 }
@@ -1066,6 +1088,8 @@ impl<'a> FnChecker<'a> {
             "Ok" => return Some(PathRes::Variant(self.prog.result, 0)),
             "Err" => return Some(PathRes::Variant(self.prog.result, 1)),
             "List" => return Some(PathRes::Builtin(BuiltinTy::List)),
+            "Map" => return Some(PathRes::Builtin(BuiltinTy::Map)),
+            "Set" => return Some(PathRes::Builtin(BuiltinTy::Set)),
             "String" => return Some(PathRes::Builtin(BuiltinTy::Str)),
             "Int" => return Some(PathRes::Builtin(BuiltinTy::Int)),
             "Float" => return Some(PathRes::Builtin(BuiltinTy::Float)),
@@ -1180,7 +1204,7 @@ impl<'a> FnChecker<'a> {
             other => {
                 let shown = self.prog.display(&other, &self.generics);
                 let mut d = Diagnostic::error("E0304", name.span, format!("`{}` has no field `{}`", shown, name.name));
-                if matches!(name.name.as_str(), "len" | "length" | "size" | "count") && matches!(other, Ty::List(_) | Ty::Str) {
+                if matches!(name.name.as_str(), "len" | "length" | "size" | "count") && matches!(other, Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Str) {
                     d = d.help("use the method: `.len()`");
                 }
                 self.err(d);
@@ -1420,6 +1444,8 @@ impl<'a> FnChecker<'a> {
                     Ty::Bool => Some(BuiltinTy::Bool),
                     Ty::Str => Some(BuiltinTy::Str),
                     Ty::List(_) => Some(BuiltinTy::List),
+                    Ty::Map(..) => Some(BuiltinTy::Map),
+                    Ty::Set(_) => Some(BuiltinTy::Set),
                     _ => None,
                 };
                 if let Some(b) = bt {
@@ -1436,6 +1462,8 @@ impl<'a> FnChecker<'a> {
         let found = match rs {
             Ty::Adt(id, args) => self.prog.methods.get(&(*id, name.to_string())).map(|f| (*f, args.clone())),
             Ty::List(el) => self.prog.builtin_methods.get(&(BuiltinTy::List, name.to_string())).map(|f| (*f, vec![(**el).clone()])),
+            Ty::Map(k, v) => self.prog.builtin_methods.get(&(BuiltinTy::Map, name.to_string())).map(|f| (*f, vec![(**k).clone(), (**v).clone()])),
+            Ty::Set(el) => self.prog.builtin_methods.get(&(BuiltinTy::Set, name.to_string())).map(|f| (*f, vec![(**el).clone()])),
             Ty::Str => self.prog.builtin_methods.get(&(BuiltinTy::Str, name.to_string())).map(|f| (*f, vec![])),
             Ty::Int => self.prog.builtin_methods.get(&(BuiltinTy::Int, name.to_string())).map(|f| (*f, vec![])),
             Ty::Float => self.prog.builtin_methods.get(&(BuiltinTy::Float, name.to_string())).map(|f| (*f, vec![])),
@@ -1795,6 +1823,8 @@ fn erase_vars(t: Ty) -> Ty {
     match t {
         Ty::Var(_) => Ty::Error,
         Ty::List(e) => Ty::list(erase_vars(*e)),
+        Ty::Map(k, v) => Ty::map(erase_vars(*k), erase_vars(*v)),
+        Ty::Set(e) => Ty::set(erase_vars(*e)),
         Ty::Adt(id, args) => Ty::Adt(id, args.into_iter().map(erase_vars).collect()),
         other => other,
     }

@@ -107,22 +107,20 @@ fn subst_op(o: &mut Operand, consts: &HashMap<LocalIx, Const>) -> bool {
             }
         }
     }
-    let mut changed = false;
-    if let Operand::Copy(p) | Operand::Move(p) = o {
-        for pr in &mut p.projs {
-            if let Proj::Index(i, _) = pr {
-                changed |= subst_op(i, consts);
-            }
-        }
+    match o {
+        Operand::Copy(p) | Operand::Move(p) => subst_place(p, consts),
+        Operand::Const(_) => false,
     }
-    changed
 }
 
+/// Substitute constants into the index operands inside a place (a map key stays a place).
 fn subst_place(p: &mut Place, consts: &HashMap<LocalIx, Const>) -> bool {
     let mut changed = false;
     for pr in &mut p.projs {
-        if let Proj::Index(i, _) = pr {
-            changed |= subst_op(i, consts);
+        match pr {
+            Proj::Index(i, _) => changed |= subst_op(i, consts),
+            Proj::Key(k, _) => changed |= subst_place(k, consts),
+            _ => {}
         }
     }
     changed

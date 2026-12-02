@@ -93,6 +93,23 @@ pub enum Builtin {
     ListNew,
     ListFilled,
     ListWithCapacity,
+    // Map<K, V>, and Set<T> where it behaves the same (a set is a map without values)
+    MapNew,
+    MapLen,
+    MapIsEmpty,
+    MapClear,
+    MapContains,
+    MapInsert,
+    MapGet,
+    MapGetOr,
+    MapRemove,
+    MapKeys,
+    MapValues,
+    SetInsert,
+    SetRemove,
+    SetToList,
+    /// `m[key] = value` (not a method): insert or replace, dropping a replaced value.
+    MapSet,
     // Option and Result
     OptUnwrap,
     OptExpect,
@@ -157,6 +174,8 @@ fn def(
                 BuiltinTy::Bool => "Bool",
                 BuiltinTy::Str => "String",
                 BuiltinTy::List => "List",
+                BuiltinTy::Map => "Map",
+                BuiltinTy::Set => "Set",
             },
             ident
         ),
@@ -351,6 +370,34 @@ pub fn register(prog: &mut Program) {
     def(prog, "new", l, lt(), 1, None, vec![], Ty::list(t()), &[], B::ListNew);
     def(prog, "filled", l, vec![g("T", Bounds::CLONE)], 1, None, vec![("count", Borrow, Ty::Int), ("value", Borrow, t())], Ty::list(t()), &[], B::ListFilled);
     def(prog, "with_capacity", l, lt(), 1, None, vec![("capacity", Borrow, Ty::Int)], Ty::list(t()), &[], B::ListWithCapacity);
+
+    // Map<K, V>: keys are found by hashing and equality; iteration follows insertion order
+    let m = Some(Owner::Builtin(BuiltinTy::Map));
+    let mg = || vec![g("K", none), g("V", none)];
+    let (k, v) = (|| Ty::Param(0), || Ty::Param(1));
+    def(prog, "new", m, mg(), 2, None, vec![], Ty::map(k(), v()), &[], B::MapNew);
+    def(prog, "len", m, mg(), 2, Some(Borrow), vec![], Ty::Int, &[], B::MapLen);
+    def(prog, "is_empty", m, mg(), 2, Some(Borrow), vec![], Ty::Bool, &[], B::MapIsEmpty);
+    def(prog, "clear", m, mg(), 2, Some(Mut), vec![], Ty::Unit, &[], B::MapClear);
+    def(prog, "contains", m, mg(), 2, Some(Borrow), vec![("key", Borrow, k())], Ty::Bool, &[], B::MapContains);
+    let ov = opt(prog, v());
+    def(prog, "insert", m, mg(), 2, Some(Mut), vec![("key", Own, k()), ("value", Own, v())], ov.clone(), &[], B::MapInsert);
+    def(prog, "get", m, mg(), 2, Some(Borrow), vec![("key", Borrow, k())], ov.clone(), &[], B::MapGet);
+    def(prog, "get_or", m, mg(), 2, Some(Borrow), vec![("key", Borrow, k()), ("default", Own, v())], v(), &[], B::MapGetOr);
+    def(prog, "remove", m, mg(), 2, Some(Mut), vec![("key", Borrow, k())], ov, &[], B::MapRemove);
+    def(prog, "keys", m, mg(), 2, Some(Borrow), vec![], Ty::list(k()), &[], B::MapKeys);
+    def(prog, "values", m, mg(), 2, Some(Borrow), vec![], Ty::list(v()), &[], B::MapValues);
+
+    // Set<T>
+    let st = Some(Owner::Builtin(BuiltinTy::Set));
+    def(prog, "new", st, lt(), 1, None, vec![], Ty::set(t()), &[], B::MapNew);
+    def(prog, "len", st, lt(), 1, Some(Borrow), vec![], Ty::Int, &[], B::MapLen);
+    def(prog, "is_empty", st, lt(), 1, Some(Borrow), vec![], Ty::Bool, &[], B::MapIsEmpty);
+    def(prog, "clear", st, lt(), 1, Some(Mut), vec![], Ty::Unit, &[], B::MapClear);
+    def(prog, "contains", st, lt(), 1, Some(Borrow), vec![("value", Borrow, t())], Ty::Bool, &[], B::MapContains);
+    def(prog, "insert", st, lt(), 1, Some(Mut), vec![("value", Own, t())], Ty::Bool, &[], B::SetInsert);
+    def(prog, "remove", st, lt(), 1, Some(Mut), vec![("value", Borrow, t())], Ty::Bool, &[], B::SetRemove);
+    def(prog, "to_list", st, lt(), 1, Some(Borrow), vec![], Ty::list(t()), &[], B::SetToList);
 
     // Option<T> and Result<T, E>
     let (option, result) = (prog.option, prog.result);

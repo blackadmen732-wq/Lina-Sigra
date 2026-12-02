@@ -110,7 +110,10 @@ enum Class {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Proj {
     Field(u32),
+    /// A list element.
     Index,
+    /// A map entry's value.
+    Key,
 }
 
 #[derive(Clone, Debug)]
@@ -265,21 +268,22 @@ impl<'a> Checker<'a> {
                 _ => None,
             },
             ExprKind::Index { base, .. } => {
+                let key = matches!(self.ty(base), Ty::Map(..));
                 let mut p = self.place_of(base)?;
-                p.path.push(Proj::Index);
+                p.path.push(if key { Proj::Key } else { Proj::Index });
                 Some(p)
             }
             _ => None,
         }
     }
 
-    /// Evaluate the index expressions inside a place (they are `Int`s, read by value).
+    /// Evaluate the index expressions inside a place: `Int`s, or map keys, which are borrowed.
     fn place_subexprs(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Field { base, .. } => self.place_subexprs(base),
             ExprKind::Index { base, index } => {
                 self.place_subexprs(base);
-                self.expr(index, Use::Consume);
+                self.expr(index, Use::Borrow);
             }
             _ => {}
         }
@@ -300,7 +304,7 @@ impl<'a> Checker<'a> {
                 let hit = match p.path.first() {
                     None => fields.first().copied(),
                     Some(Proj::Field(i)) => fields.iter().find(|f| f.0 == *i).copied(),
-                    Some(Proj::Index) => fields.first().copied(),
+                    Some(Proj::Index) | Some(Proj::Key) => fields.first().copied(),
                 };
                 let Some((fi, at)) = hit else { return true };
                 let name = self.name(p.root).to_string();
@@ -373,6 +377,14 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let name = self.name(p.root).to_string();
+                if p.path.contains(&Proj::Key) {
+                    self.err(
+                        Diagnostic::error("E0502", span, "cannot move a value out of a map entry")
+                            .label(format!("this is a `{}`, which would be moved", self.prog.display(&ty, self.generics)))
+                            .help("clone it (`m[key].clone()`), or take it out with `m.remove(key)`"),
+                    );
+                    return;
+                }
                 if p.path.contains(&Proj::Index) {
                     self.err(
                         Diagnostic::error("E0502", span, "cannot move a value out of a list element")
@@ -502,10 +514,14 @@ impl<'a> Checker<'a> {
                         }
                         ExprKind::Index { base, index } => {
                             self.expr(base, Use::Borrow);
-                            self.expr(index, Use::Consume);
+                            self.expr(index, Use::Borrow);
                             let ty = self.ty(e).clone();
                             if how == Use::Consume && !self.is_copy(&ty) {
-                                self.err(Diagnostic::error("E0502", e.span, "cannot move a value out of a list element").help("clone it, or use `remove(i)`/`pop()`"));
+                                if matches!(self.ty(base), Ty::Map(..)) {
+                                    self.err(Diagnostic::error("E0502", e.span, "cannot move a value out of a map entry").help("clone it, or use `remove(key)`"));
+                                } else {
+                                    self.err(Diagnostic::error("E0502", e.span, "cannot move a value out of a list element").help("clone it, or use `remove(i)`/`pop()`"));
+                                }
                             }
                         }
                         _ => {}
@@ -593,7 +609,7 @@ impl<'a> Checker<'a> {
             if mode == ParamMode::Mut && self.place_of(&a.expr).is_none() {
                 self.expr(&a.expr, Use::Borrow);
                 self.err(
-                    Diagnostic::error("E0504", a.expr.span, "`mut` arguments must be a variable, a field or a list element")
+                    Diagnostic::error("E0504", a.expr.span, "`mut` arguments must be a variable, a field, a list element or a map entry")
                         .help("store the value in a `var` first, then pass `mut name`"),
                 );
                 continue;

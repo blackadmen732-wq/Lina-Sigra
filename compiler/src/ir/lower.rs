@@ -107,6 +107,8 @@ fn normalize(t: &Ty) -> Ty {
     match t {
         Ty::Never | Ty::Error | Ty::Param(_) | Ty::Var(_) => Ty::Unit,
         Ty::List(e) => Ty::list(normalize(e)),
+        Ty::Map(k, v) => Ty::map(normalize(k), normalize(v)),
+        Ty::Set(e) => Ty::set(normalize(e)),
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(normalize).collect()),
         other => other.clone(),
     }
@@ -146,6 +148,11 @@ impl<'a> Lowerer<'a> {
             Ty::Unit => TyKind::Unit,
             Ty::Str => TyKind::Str,
             Ty::List(e) => TyKind::List(self.intern(e)),
+            Ty::Map(k, v) => {
+                let k = self.intern(k);
+                TyKind::Map(k, self.intern(v))
+            }
+            Ty::Set(e) => TyKind::Set(self.intern(e)),
             Ty::Adt(aid, args) => {
                 let adt = self.prog.adt(*aid).clone();
                 match &adt.kind {
@@ -675,6 +682,31 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     fn assign(&mut self, target: &Expr, op: Option<ABin>, value: &Expr) {
         let tt = self.ety(target);
+        // `m[key] = value` inserts the key or replaces its value
+        if let (None, ExprKind::Index { base, index }) = (op, &target.kind) {
+            let bt = self.ety(base);
+            if let TyKind::Map(kt, vt) = self.kind(bt) {
+                let loc = self.loc(target.span);
+                let v = self.operand(value);
+                let vtmp = self.local("val", vt, false);
+                self.emit(Stmt::Assign(Place::local(vtmp), Rvalue::Use(v)));
+                self.flush();
+                let mp = self.try_place(base).expect("an assigned map is a place");
+                // the map gets its own copy of a key that is a place; a temporary key moves in
+                let key = match self.try_place(index) {
+                    Some(kp) if self.needs_drop(kt) => {
+                        let ktmp = self.local("key", kt, false);
+                        self.emit(Stmt::Assign(Place::local(ktmp), Rvalue::Op(Op::Clone(kt), vec![Arg::Ref(kp)], loc)));
+                        Operand::Move(Place::local(ktmp))
+                    }
+                    Some(kp) => Operand::Copy(kp),
+                    None => self.operand(index),
+                };
+                self.emit(Stmt::Eval(Rvalue::Op(Op::Builtin(Builtin::MapSet, vec![kt, vt]), vec![Arg::Mut(mp), Arg::Val(key), Arg::Val(Operand::Move(Place::local(vtmp)))], loc)));
+                self.flush();
+                return;
+            }
+        }
         match op {
             None => {
                 let v = self.operand(value);
@@ -761,6 +793,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.emit(Stmt::Assign(Place::local(d), rv));
                     self.flush();
                     self.set_init(d);
+                } else if t != T_UNIT && matches!(rv, Rvalue::Op(..)) {
+                    // a built-in operation builds its result for its destination's type, so an
+                    // ignored result still gets a place of the right type
+                    let d = self.local("discard", t, false);
+                    self.emit(Stmt::Assign(Place::local(d), rv));
+                    self.flush();
                 } else {
                     self.emit(Stmt::Eval(rv));
                     self.flush();
@@ -832,10 +870,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
             },
             ExprKind::Index { base, index } => {
                 let bp = self.place_or_temp(base);
-                let i = self.operand(index);
                 let loc = self.loc(e.span);
                 let mut p = bp;
-                p.projs.push(Proj::Index(i, Some(loc)));
+                let bt = self.ety(base);
+                if let TyKind::Map(..) = self.kind(bt) {
+                    // the key is borrowed where it is, or held in a temporary
+                    let kp = self.place_or_temp(index);
+                    p.projs.push(Proj::Key(kp, loc));
+                } else {
+                    let i = self.operand(index);
+                    p.projs.push(Proj::Index(i, Some(loc)));
+                }
                 Some(p)
             }
             _ => None,

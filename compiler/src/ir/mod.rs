@@ -44,6 +44,10 @@ pub enum TyKind {
     Unit,
     Str,
     List(TyId),
+    /// `Map<K, V>`: the runtime's insertion-ordered hash table.
+    Map(TyId, TyId),
+    /// `Set<T>`: the same table without values.
+    Set(TyId),
     Struct(Vec<(String, TyId)>),
     Enum(Vec<(String, Vec<TyId>)>),
 }
@@ -74,6 +78,9 @@ pub enum Proj {
     /// List element; the location is where a bounds failure is reported (`None`: unchecked,
     /// used where the compiler has proved the index is in bounds).
     Index(Operand, Option<Loc>),
+    /// The value of a map entry, found by the key stored at the place; a missing key panics at
+    /// the location.
+    Key(Place, Loc),
 }
 
 #[derive(Clone, Debug)]
@@ -281,6 +288,7 @@ fn place_str(p: &Place, f: &IrFunc) -> String {
             Proj::Field(i) => s.push_str(&format!(".{}", i)),
             Proj::VariantField(v, i) => s.push_str(&format!(".<v{}>{}", v, i)),
             Proj::Index(o, l) => s.push_str(&format!("[{}{}]", op_str(o, f), if l.is_some() { "" } else { " unchecked" })),
+            Proj::Key(k, _) => s.push_str(&format!("[key {}]", place_str(k, f))),
         }
     }
     s
@@ -398,6 +406,8 @@ pub fn print(prog: &IrProgram) -> String {
     for (i, t) in prog.types.iter().enumerate() {
         let body = match &t.kind {
             TyKind::List(e) => format!("list of {}", prog.ty(*e).name),
+            TyKind::Map(k, v) => format!("map of {} to {}", prog.ty(*k).name, prog.ty(*v).name),
+            TyKind::Set(e) => format!("set of {}", prog.ty(*e).name),
             TyKind::Struct(fs) => format!("struct {{ {} }}", fs.iter().map(|(n, t)| format!("{}: {}", n, prog.ty(*t).name)).collect::<Vec<_>>().join(", ")),
             TyKind::Enum(vs) => format!(
                 "enum {{ {} }}",

@@ -19,7 +19,7 @@ use crate::semantic::types::*;
 
 pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
 
-const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Map", "Set", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
 
 pub struct Source {
     pub path: String,
@@ -869,6 +869,19 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
                     return Ty::Error;
                 }
                 return Ty::list(resolve_type(prog, diags, &args[0], m, generics, self_ty));
+            }
+            "Map" => {
+                if !arity(diags, name, 2) {
+                    return Ty::Error;
+                }
+                let k = resolve_type(prog, diags, &args[0], m, generics, self_ty);
+                return Ty::map(k, resolve_type(prog, diags, &args[1], m, generics, self_ty));
+            }
+            "Set" => {
+                if !arity(diags, name, 1) {
+                    return Ty::Error;
+                }
+                return Ty::set(resolve_type(prog, diags, &args[0], m, generics, self_ty));
             }
             _ => {}
         }

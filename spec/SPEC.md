@@ -181,6 +181,8 @@ every module. It defines `Option<T>` and `Result<T, E>` and their methods (§11.
 | `String` | a sequence of bytes, conventionally UTF-8 (§11.3) |
 | `()` | the unit value `()` |
 | `List<T>` | a growable sequence of `T` |
+| `Map<K, V>` | keys of type `K` with one value of type `V` each, in insertion order *(0.4, §11.7)* |
+| `Set<T>` | distinct values of type `T`, in insertion order *(0.4, §11.7)* |
 | `Option<T>` | `Some(T)` or `None` (prelude enum) |
 | `Result<T, E>` | `Ok(T)` or `Err(E)` (prelude enum) |
 
@@ -202,7 +204,8 @@ semantics are unchanged. An enum needs at least one variant.
 ### 3.3 Copy and move types
 
 A type is **Copy** if it is a number type, `Bool`, `()`, or a struct or enum whose fields are all
-Copy, and it is not recursive. `String`, `List<T>` and every type containing one are **move** types.
+Copy, and it is not recursive. `String`, `List<T>`, `Map<K, V>`, `Set<T>` and every type containing
+one are **move** types.
 Copy values are duplicated when used by value; move values are moved (§8).
 
 ### 3.4 Generics and bounds
@@ -448,8 +451,12 @@ a fix). The wrong number of arguments is E0402.
 ### 6.7 Field access, indexing and methods
 
 `v.f` reads a struct field (E0304 if it does not exist; enums have no fields). `xs[i]` is the
-element at `i` of a `List` and panics if `i < 0` or `i >= xs.len()`. Strings cannot be indexed
-(E0412). Method calls `v.m(args)` look up `m` among the methods of `v`'s type, then the
+element at `i` of a `List` and panics if `i < 0` or `i >= xs.len()`. *(0.4)* `m[key]` is the value
+stored for `key` in a `Map` (the key has the map's key type, E0401) and panics if the key is
+absent; it is a place, so it can be read, changed in place (`m[key] += 1`, `m[key].push(x)`) and
+borrowed, but not moved out of (E0502). Assigning to it, `m[key] = value`, inserts the key or
+replaces its value; the map gets its own copy of a key that is a place. Strings and sets cannot be
+indexed (E0412). Method calls `v.m(args)` look up `m` among the methods of `v`'s type, then the
 methods every type has (`clone`, `to_string`); unknown methods are E0305. `Type.f(args)` calls an
 associated function; `module.f(args)` calls a function from an imported module.
 
@@ -724,7 +731,7 @@ stable), `join(sep) -> String` (`List<String>` only). Methods that change the li
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).
 
-### 11.5 Every type
+### 11.5 Every type *(continued in 11.7 for maps and sets)*
 
 `clone()` (`Clone`) makes a deep, independent copy. `to_string()` (`Show`) gives the display form.
 
@@ -735,6 +742,29 @@ stable), `join(sep) -> String` (`List<String>` only). Methods that change the li
 
 `Result<T, E>`: `is_ok()`, `is_err()`, `unwrap()` (panics on `Err`, showing the error),
 `expect(message)`, `unwrap_or(own fallback)`, `ok() -> Option<T>`, `err() -> Option<E>`.
+
+### 11.7 Map<K, V> and Set<T> *(0.4)*
+
+Maps and sets find keys by hashing and equality (`==`, §6.2), so any type can be a key; floats
+follow `==`: `0.0` and `-0.0` are the same key, and a `NaN` key is never found again. Keys are
+kept in **insertion order**: iteration order, display and `keys()` never depend on hashing.
+Re-inserting an existing key keeps its place; removing a key and inserting it again moves it to
+the end. Operations take amortised constant time.
+
+`Map<K, V>`: `len()`, `is_empty()`, `contains(key) -> Bool`, `get(key) -> Option<V>` (a copy of
+the value), `get_or(key, own default) -> V` (a copy of the value, or `default`),
+`insert(own key, own value) -> Option<V>` (the replaced value; the map keeps its existing key),
+`remove(key) -> Option<V>`, `clear()`, `keys() -> List<K>` and `values() -> List<V>` (copies, in
+insertion order). Indexing and assignment through `m[key]` are described in §6.7. `Map.new()`
+creates an empty map.
+
+`Set<T>`: `len()`, `is_empty()`, `contains(x) -> Bool`, `insert(own x) -> Bool` (`true` if `x`
+was not there), `remove(x) -> Bool` (`true` if it was), `clear()`, `to_list() -> List<T>` (copies,
+in insertion order). `Set.new()` creates an empty set.
+
+Methods that change a map or set take `mut self`. A `for` loop does not iterate over a map or set
+directly (E0412); iterate over `m.keys()` or `s.to_list()`. Two maps are equal when they have
+the same keys with equal values, in any order; two sets when they have the same elements.
 
 ---
 
@@ -775,6 +805,8 @@ The **display** form (`println(x)`, `f"{x}"`, `x.to_string()`):
   `.0` (`100.0`); `NaN`, `inf`, `-inf`; `-0.0`. `Float32` likewise, with the shortest decimal that
   reads back as the same `Float32` (`0.1`, not `0.10000000149011612`).
 - `List`: `[a, b, c]`, with elements in debug form.
+- `Map`: `{k: v, ...}` and `Set`: `{x, ...}`, in insertion order, keys and values in debug form
+  (`{"fox": 1}`); an empty map or set is `{}`. *(0.4)*
 - Struct: `Name { field: value, ... }`; enum: `Type.Variant(values)` or `Type.Variant`; `Option`
   and `Result` variants print without the type (`Some(3)`, `None`, `Err("x")`). Fields and payloads
   use the debug form.

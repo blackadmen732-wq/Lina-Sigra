@@ -37,6 +37,21 @@ typedef void (*sg_clone_fn)(void *dst, const void *src);
 typedef int8_t (*sg_eq_fn)(const void *, const void *);
 typedef int32_t (*sg_cmp_fn)(const void *, const void *);
 typedef void (*sg_show_fn)(sg_str *buf, const void *value, int32_t mode);
+typedef uint64_t (*sg_hash_fn)(const void *);
+
+// A map (or set: a map without values). Entries live in an array in insertion order; each is
+// the key's hash, the key and the value, every part padded to 8 bytes. `slots` is an
+// open-addressed index into the array (0: empty, otherwise entry number + 1), with at least twice
+// as many slots as entries, so probing always ends. A removed entry keeps its slot, with the hash
+// DELETED, until the array is compacted. All zeros is the empty map.
+typedef struct {
+    uint8_t *entries;
+    int64_t len;  // live entries
+    int64_t used; // entries used in the array, live or removed
+    int64_t cap;  // entries the array can hold
+    int64_t *slots;
+    int64_t nslots;
+} sg_map;
 
 static int g_argc;
 static char **g_argv;
@@ -641,6 +656,278 @@ int64_t sg_clock_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// ----- maps and sets -------------------------------------------------------------------------
+//
+// Keys are found by hash and equality. A NULL hash or equality function means the key is an
+// integer (or Bool) compared byte by byte. Hashes go through a finalizer, so glue functions may
+// return raw values. Hashing is deterministic: the same program builds the same table.
+
+#define DELETED UINT64_MAX
+
+static uint64_t mix64(uint64_t x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
+uint64_t sg_bytes_hash(const uint8_t *p, int64_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int64_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ULL;
+    return h;
+}
+
+uint64_t sg_str_hash(const sg_str *s) { return sg_bytes_hash(s->ptr, s->len); }
+
+static int64_t pad8(int64_t n) { return (n + 7) & ~(int64_t)7; }
+static int64_t entry_size(int64_t ks, int64_t vs) { return 8 + pad8(ks) + pad8(vs); }
+static uint8_t *entry_at(const sg_map *m, int64_t i, int64_t es) { return m->entries + i * es; }
+static uint64_t *entry_hash(uint8_t *e) { return (uint64_t *)e; }
+static uint8_t *entry_key(uint8_t *e) { return e + 8; }
+static uint8_t *entry_val(uint8_t *e, int64_t ks) { return e + 8 + pad8(ks); }
+
+static uint64_t key_hash(const void *key, sg_hash_fn hash, int64_t ks) {
+    uint64_t h = mix64(hash ? hash(key) : sg_bytes_hash(key, ks));
+    return h == DELETED ? DELETED - 1 : h;
+}
+
+static int keys_equal(const void *a, const void *b, sg_eq_fn eq, int64_t ks) { return eq ? eq(a, b) != 0 : memcmp(a, b, (size_t)ks) == 0; }
+
+// The entry holding `key`, or -1; `slot` gets the slot it is in, or the empty slot that ends the
+// probe (where a new entry would go).
+static int64_t map_find(const sg_map *m, const void *key, uint64_t h, sg_eq_fn eq, int64_t ks, int64_t es, int64_t *slot) {
+    *slot = -1;
+    if (m->nslots == 0) return -1;
+    uint64_t mask = (uint64_t)m->nslots - 1;
+    for (uint64_t i = h & mask;; i = (i + 1) & mask) {
+        int64_t s = m->slots[i];
+        if (s == 0) {
+            *slot = (int64_t)i;
+            return -1;
+        }
+        uint8_t *e = entry_at(m, s - 1, es);
+        if (*entry_hash(e) == h && keys_equal(entry_key(e), key, eq, ks)) {
+            *slot = (int64_t)i;
+            return s - 1;
+        }
+    }
+}
+
+static void map_reindex(sg_map *m, int64_t es) {
+    memset(m->slots, 0, (size_t)m->nslots * sizeof(int64_t));
+    uint64_t mask = (uint64_t)m->nslots - 1;
+    for (int64_t j = 0; j < m->used; j++) {
+        uint64_t i = *entry_hash(entry_at(m, j, es)) & mask;
+        while (m->slots[i]) i = (i + 1) & mask;
+        m->slots[i] = j + 1;
+    }
+}
+
+// Make room for one more entry: drop removed entries, growing the array if it is more than half
+// live, and rebuild the index.
+static void map_make_room(sg_map *m, int64_t es) {
+    int64_t cap = m->cap;
+    if (cap == 0) cap = 8;
+    else if (m->len * 2 >= m->cap) cap = m->cap * 2;
+    uint8_t *entries = cap == m->cap ? m->entries : sg_alloc(cap * es);
+    int64_t j = 0;
+    for (int64_t i = 0; i < m->used; i++) {
+        uint8_t *e = entry_at(m, i, es);
+        if (*entry_hash(e) == DELETED) continue;
+        if (entries + j * es != e) memmove(entries + j * es, e, (size_t)es);
+        j++;
+    }
+    if (entries != m->entries) sg_free(m->entries);
+    m->entries = entries;
+    m->used = j;
+    if (cap != m->cap) {
+        sg_free(m->slots);
+        m->nslots = cap * 2;
+        m->slots = sg_alloc(m->nslots * (int64_t)sizeof(int64_t));
+        m->cap = cap;
+    }
+    map_reindex(m, es);
+}
+
+// Insert `key` (and `val`, unless this is a set), taking ownership of both. If the key is
+// already there, its value is moved to `old` and replaced, the new key is dropped, and 1 is
+// returned; otherwise the entry is added at the end and 0 is returned.
+int8_t sg_map_insert(sg_map *m, void *key, void *val, sg_hash_fn hash, sg_eq_fn eq, sg_drop_fn kdrop, int64_t ks, int64_t vs, void *old) {
+    int64_t es = entry_size(ks, vs), slot;
+    uint64_t h = key_hash(key, hash, ks);
+    int64_t i = map_find(m, key, h, eq, ks, es, &slot);
+    if (i >= 0) {
+        uint8_t *e = entry_at(m, i, es);
+        if (vs) {
+            if (old) memcpy(old, entry_val(e, ks), (size_t)vs);
+            memcpy(entry_val(e, ks), val, (size_t)vs);
+        }
+        if (kdrop) kdrop(key);
+        return 1;
+    }
+    if (m->used == m->cap) {
+        map_make_room(m, es);
+        map_find(m, key, h, eq, ks, es, &slot);
+    }
+    uint8_t *e = entry_at(m, m->used, es);
+    *entry_hash(e) = h;
+    memcpy(entry_key(e), key, (size_t)ks);
+    if (vs) memcpy(entry_val(e, ks), val, (size_t)vs);
+    m->slots[slot] = m->used + 1;
+    m->used++;
+    m->len++;
+    return 0;
+}
+
+// The value stored for `key` (for a set, the stored key), or NULL.
+void *sg_map_find(const sg_map *m, const void *key, sg_hash_fn hash, sg_eq_fn eq, int64_t ks, int64_t vs) {
+    int64_t es = entry_size(ks, vs), slot;
+    int64_t i = map_find(m, key, key_hash(key, hash, ks), eq, ks, es, &slot);
+    if (i < 0) return NULL;
+    uint8_t *e = entry_at(m, i, es);
+    return vs ? entry_val(e, ks) : entry_key(e);
+}
+
+// `m[key]`: the value, or a panic naming the missing key.
+void *sg_map_at(const sg_map *m, const void *key, sg_hash_fn hash, sg_eq_fn eq, int64_t ks, int64_t vs, sg_show_fn kshow, const char *file, int32_t line, int32_t col) {
+    void *v = sg_map_find(m, key, hash, eq, ks, vs);
+    if (v) return v;
+    sg_str msg = {NULL, 0, 0};
+    sg_str_append_raw(&msg, "key not found: ", 15);
+    kshow(&msg, key, 1);
+    sg_panic((const char *)msg.ptr, msg.len, file, line, col);
+}
+
+// Remove `key`: its value goes to `out` (if not NULL) and the stored key is dropped. Returns
+// whether it was there.
+int8_t sg_map_remove(sg_map *m, const void *key, sg_hash_fn hash, sg_eq_fn eq, sg_drop_fn kdrop, int64_t ks, int64_t vs, void *out) {
+    int64_t es = entry_size(ks, vs), slot;
+    int64_t i = map_find(m, key, key_hash(key, hash, ks), eq, ks, es, &slot);
+    if (i < 0) return 0;
+    uint8_t *e = entry_at(m, i, es);
+    if (vs && out) memcpy(out, entry_val(e, ks), (size_t)vs);
+    if (kdrop) kdrop(entry_key(e));
+    *entry_hash(e) = DELETED;
+    m->len--;
+    return 1;
+}
+
+static void map_drop_entries(sg_map *m, sg_drop_fn kdrop, sg_drop_fn vdrop, int64_t ks, int64_t vs) {
+    if (!kdrop && !vdrop) return;
+    int64_t es = entry_size(ks, vs);
+    for (int64_t i = 0; i < m->used; i++) {
+        uint8_t *e = entry_at(m, i, es);
+        if (*entry_hash(e) == DELETED) continue;
+        if (kdrop) kdrop(entry_key(e));
+        if (vdrop) vdrop(entry_val(e, ks));
+    }
+}
+
+void sg_map_clear(sg_map *m, sg_drop_fn kdrop, sg_drop_fn vdrop, int64_t ks, int64_t vs) {
+    map_drop_entries(m, kdrop, vdrop, ks, vs);
+    m->len = 0;
+    m->used = 0;
+    if (m->nslots) memset(m->slots, 0, (size_t)m->nslots * sizeof(int64_t));
+}
+
+void sg_map_free(sg_map *m, sg_drop_fn kdrop, sg_drop_fn vdrop, int64_t ks, int64_t vs) {
+    map_drop_entries(m, kdrop, vdrop, ks, vs);
+    sg_free(m->entries);
+    sg_free(m->slots);
+    *m = (sg_map){NULL, 0, 0, 0, NULL, 0};
+}
+
+// A deep copy, in the same order; removed entries are left behind.
+void sg_map_clone(sg_map *dst, const sg_map *src, sg_clone_fn kclone, sg_clone_fn vclone, int64_t ks, int64_t vs) {
+    *dst = (sg_map){NULL, 0, 0, 0, NULL, 0};
+    if (src->len == 0) return;
+    int64_t es = entry_size(ks, vs);
+    dst->cap = src->cap;
+    dst->entries = sg_alloc(dst->cap * es);
+    dst->nslots = src->nslots;
+    dst->slots = sg_alloc(dst->nslots * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < src->used; i++) {
+        uint8_t *e = entry_at(src, i, es), *d = entry_at(dst, dst->used, es);
+        if (*entry_hash(e) == DELETED) continue;
+        *entry_hash(d) = *entry_hash(e);
+        if (kclone) kclone(entry_key(d), entry_key(e));
+        else memcpy(entry_key(d), entry_key(e), (size_t)ks);
+        if (vs) {
+            if (vclone) vclone(entry_val(d, ks), entry_val(e, ks));
+            else memcpy(entry_val(d, ks), entry_val(e, ks), (size_t)vs);
+        }
+        dst->used++;
+    }
+    dst->len = dst->used;
+    map_reindex(dst, es);
+}
+
+// Equal maps have the same keys, each with equal values, in any order.
+int8_t sg_map_eq(const sg_map *a, const sg_map *b, sg_eq_fn keq, sg_eq_fn veq, int64_t ks, int64_t vs) {
+    if (a->len != b->len) return 0;
+    int64_t es = entry_size(ks, vs), slot;
+    for (int64_t i = 0; i < a->used; i++) {
+        uint8_t *e = entry_at(a, i, es);
+        if (*entry_hash(e) == DELETED) continue;
+        int64_t j = map_find(b, entry_key(e), *entry_hash(e), keq, ks, es, &slot);
+        if (j < 0) return 0;
+        if (vs) {
+            uint8_t *f = entry_at(b, j, es);
+            if (veq ? !veq(entry_val(e, ks), entry_val(f, ks)) : memcmp(entry_val(e, ks), entry_val(f, ks), (size_t)vs) != 0) return 0;
+        }
+    }
+    return 1;
+}
+
+// Equal maps must hash alike whatever their order; the size is enough for that.
+uint64_t sg_map_hash(const sg_map *m) { return (uint64_t)m->len; }
+
+// The keys (`values` 0) or the values (1) in insertion order, copied into a new list.
+void sg_map_list(sg_list *out, const sg_map *m, sg_clone_fn clone, int64_t ks, int64_t vs, int32_t values) {
+    int64_t es = entry_size(ks, vs), size = values ? vs : ks;
+    sg_list r = {NULL, 0, 0};
+    if (m->len) {
+        r.ptr = sg_alloc(m->len * size);
+        r.cap = m->len;
+    }
+    for (int64_t i = 0; i < m->used; i++) {
+        uint8_t *e = entry_at(m, i, es);
+        if (*entry_hash(e) == DELETED) continue;
+        uint8_t *src = values ? entry_val(e, ks) : entry_key(e), *dst = r.ptr + r.len * size;
+        if (clone) clone(dst, src);
+        else memcpy(dst, src, (size_t)size);
+        r.len++;
+    }
+    *out = r;
+}
+
+// `{k: v, ...}` for a map, `{x, ...}` for a set (vshow NULL), in insertion order.
+void sg_map_show(sg_str *buf, const sg_map *m, sg_show_fn kshow, sg_show_fn vshow, int64_t ks, int64_t vs) {
+    int64_t es = entry_size(ks, vs);
+    int first = 1;
+    sg_str_append_raw(buf, "{", 1);
+    for (int64_t i = 0; i < m->used; i++) {
+        uint8_t *e = entry_at(m, i, es);
+        if (*entry_hash(e) == DELETED) continue;
+        if (!first) sg_str_append_raw(buf, ", ", 2);
+        first = 0;
+        kshow(buf, entry_key(e), 1);
+        if (vshow) {
+            sg_str_append_raw(buf, ": ", 2);
+            vshow(buf, entry_val(e, ks), 1);
+        }
+    }
+    sg_str_append_raw(buf, "}", 1);
+}
+
+uint64_t sg_list_hash(const sg_list *l, int64_t esize, sg_hash_fn hash) {
+    uint64_t h = (uint64_t)l->len;
+    for (int64_t i = 0; i < l->len; i++) h = (h ^ mix64(hash ? hash(l->ptr + i * esize) : sg_bytes_hash(l->ptr + i * esize, esize))) * 0x100000001b3ULL;
+    return h;
 }
 
 // ----- files -------------------------------------------------------------------------------
