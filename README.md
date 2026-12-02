@@ -137,14 +137,15 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 536 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 542 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop with callbacks
   both ways, C ABI tests against clang, and unit tests.
 - **Performance:** on seven workloads (2026-12-01), Sigra took 0.84× to 1.94× the run time of C++
   compiled with clang `-O2`, while checking overflow and bounds everywhere. Sorting a million
-  integers has since gone from 130 ms to 34 ms (C++: 80 ms). It is slower on tight integer
-  recursion and string formatting; [`benchmarks/README.md`](benchmarks/README.md) explains why and
-  what will fix it. We make no claim to be faster than C++ or Rust.
+  integers has since gone from 130 ms to 34 ms (C++: 80 ms) and the string benchmark from 48 ms to
+  34 ms (C++: 31 ms). It is slower on tight integer recursion;
+  [`benchmarks/README.md`](benchmarks/README.md) explains why and what will fix it. We make no
+  claim to be faster than C++ or Rust.
 - **Size:** executables of about 17 KiB (unused runtime code is left out); builds of a benchmark take
   about 0.1 s.
 

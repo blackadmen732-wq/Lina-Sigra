@@ -487,16 +487,30 @@ void sg_str_push_byte(sg_str *s, int64_t b, const char *file, int32_t line, int3
 
 // ----- text formatting ---------------------------------------------------------------------
 
+// The decimal digits of `v`, written backwards ending at `end`; returns where they start. (Faster
+// than snprintf, which parses its format and consults the locale on every call.)
+static char *u64_digits(char *end, uint64_t v) {
+    char *p = end;
+    do {
+        *--p = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    return p;
+}
+
 void sg_show_int(sg_str *buf, int64_t v) {
-    char tmp[32];
-    int n = snprintf(tmp, sizeof tmp, "%lld", (long long)v);
-    sg_str_append_raw(buf, tmp, n);
+    char tmp[24];
+    char *end = tmp + sizeof tmp;
+    char *p = u64_digits(end, v < 0 ? 0 - (uint64_t)v : (uint64_t)v);
+    if (v < 0) *--p = '-';
+    sg_str_append_raw(buf, p, end - p);
 }
 
 void sg_show_uint(sg_str *buf, int64_t v) {
-    char tmp[32];
-    int n = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)(uint64_t)v);
-    sg_str_append_raw(buf, tmp, n);
+    char tmp[24];
+    char *end = tmp + sizeof tmp;
+    char *p = u64_digits(end, (uint64_t)v);
+    sg_str_append_raw(buf, p, end - p);
 }
 
 static int float_repr(char *out, size_t cap, double v) { return float_repr_n(out, cap, v, 0); }

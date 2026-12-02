@@ -1,0 +1,87 @@
+=== appending f-strings builds the string
+fn main() uses console {
+    var s = ""
+    for i in 0..5 {
+        s += f"{i},"
+    }
+    s.push(f"[{s.len()}]")
+    println(s)
+}
+--- stdout
+0,1,2,3,4,[10]
+
+=== an f-string that reads the string sees it before the append
+fn main() uses console {
+    var s = "ab"
+    s += f"{s}-{s.len()}"
+    println(s)
+    s.push(f"<{s}>")
+    println(s)
+}
+--- stdout
+abab-2
+abab-2<abab-2>
+
+=== a ? in an appended f-string leaves the string unchanged
+fn tag(mut s: String, x: Option<Int>) -> Option<Int> {
+    s += f"[{x?}]"
+    Some(s.len())
+}
+
+fn main() uses console {
+    var s = "a"
+    println(tag(mut s, None))
+    println(s)
+    println(tag(mut s, Some(42)))
+    println(s)
+}
+--- stdout
+None
+a
+Some(5)
+a[42]
+
+=== an early return inside an appended f-string leaves the string unchanged
+fn label(mut s: String, n: Int) {
+    s += f"<{match n { 0 => { return }, _ => n }}>"
+}
+
+fn main() uses console {
+    var s = "x"
+    label(mut s, 0)
+    println(s)
+    label(mut s, 7)
+    println(s)
+}
+--- stdout
+x
+x<7>
+
+=== appended f-strings with every kind of part
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main() uses console {
+    var s = "start"
+    let p = Point { x: 1, y: -2 }
+    let name = "fox"
+    let xs = [1.5, 2.25]
+    var log = ""
+    log += f" {p} {name:?} {xs} {3.14159:.2} {true} {-7} {{literal}}"
+    log.push(f"|{p.x + p.y}|{name.len()}|")
+    s += log
+    println(s)
+}
+--- stdout
+start Point { x: 1, y: -2 } "fox" [1.5, 2.25] 3.14 true -7 {literal}|-1|3|
+
+=== a panic while formatting stops the program
+fn main() uses console {
+    var s = ""
+    let xs = [1, 2, 3]
+    s += f"a{xs[5]}b"
+    println(s)
+}
+--- panic index 5 is out of range

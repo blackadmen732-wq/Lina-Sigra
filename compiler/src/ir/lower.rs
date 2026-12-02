@@ -756,6 +756,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             }
             Some(ABin::Add) if tt == T_STR => {
+                // `s += f"..."`: formatted straight into `s`, without a temporary string
+                if let (ExprKind::FStr(parts), Some(dest)) = (&value.kind, self.plain_local(target)) {
+                    if self.formats_into(parts, dest) {
+                        let p = self.try_place(target).expect("place");
+                        let loc = self.loc(value.span);
+                        self.format_into(&p, parts, loc);
+                        return;
+                    }
+                }
                 let rhs = self.place_or_temp(value);
                 let p = self.try_place(target).expect("place");
                 let loc = self.loc(target.span);
@@ -1040,16 +1049,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let buf = self.owned("fmt", T_STR);
                 self.emit(Stmt::Assign(Place::local(buf), Rvalue::Op(Op::Builtin(Builtin::StrNew, vec![]), vec![], loc)));
                 self.set_init(buf);
-                for p in parts {
-                    match p {
-                        FStrPart::Lit(s) => self.emit(Stmt::Eval(Rvalue::Op(Op::AppendLit(s.clone()), vec![Arg::Mut(Place::local(buf))], loc))),
-                        FStrPart::Expr(x, spec) => {
-                            let t = self.ety(x);
-                            let vp = self.place_or_temp(x);
-                            self.emit(Stmt::Eval(Rvalue::Op(Op::Show(t, *spec), vec![Arg::Mut(Place::local(buf)), Arg::Ref(vp)], loc)));
-                        }
-                    }
-                }
+                self.format_into(&Place::local(buf), parts, loc);
                 Rvalue::Use(self.take(buf, T_STR))
             }
             ExprKind::Try(inner) => self.try_op(e, inner),
@@ -1305,6 +1305,19 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.emit(Stmt::If(bad, fail, vec![]));
                 Rvalue::Use(Operand::Move(Place::local(m).variant_field(0, 0)))
             }
+            // `s.push(f"...")`: formatted straight into `s`, as for `s += f"..."`
+            Builtin::StrPush
+                if matches!((receiver, args), (Some(r), [a]) if matches!(&a.expr.kind, ExprKind::FStr(_)) && self.plain_local(r).is_some_and(|d| match &a.expr.kind {
+                    ExprKind::FStr(parts) => self.formats_into(parts, d),
+                    _ => false,
+                })) =>
+            {
+                let (Some(r), [a]) = (receiver, args) else { unreachable!("checked above") };
+                let ExprKind::FStr(parts) = &a.expr.kind else { unreachable!("checked above") };
+                let p = self.try_place(r).expect("a string variable is a place");
+                self.format_into(&p, parts, loc);
+                Rvalue::Use(Operand::Const(Const::Unit))
+            }
             _ => {
                 let a = self.lower_args(fd, targs, receiver, args);
                 let _ = e;
@@ -1318,6 +1331,66 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Rvalue::Op(Op::Builtin(b, tys), a, loc)
             }
         }
+    }
+
+    /// Append the parts of an f-string to the string at `dest`.
+    fn format_into(&mut self, dest: &Place, parts: &[FStrPart], loc: Loc) {
+        for p in parts {
+            match p {
+                FStrPart::Lit(s) => self.emit(Stmt::Eval(Rvalue::Op(Op::AppendLit(s.clone()), vec![Arg::Mut(dest.clone())], loc))),
+                FStrPart::Expr(x, spec) => {
+                    let t = self.ety(x);
+                    let vp = self.place_or_temp(x);
+                    self.emit(Stmt::Eval(Rvalue::Op(Op::Show(t, *spec), vec![Arg::Mut(dest.clone()), Arg::Ref(vp)], loc)));
+                }
+            }
+        }
+    }
+
+    /// The body local that `e` names, when it is a plain variable (or `self`).
+    fn plain_local(&self, e: &Expr) -> Option<LocalId> {
+        match (&e.kind, self.body.res.get(&e.id)) {
+            (ExprKind::Name(_) | ExprKind::SelfValue, Some(Res::Local(l))) => Some(*l),
+            _ => None,
+        }
+    }
+
+    /// Can an f-string be formatted straight into the string variable `dest`, instead of into a
+    /// temporary that is appended afterwards? Only if no part can see the variable half-written:
+    /// no part mentions it, and nothing can leave the statement early (`?`, or a block that may
+    /// `return`, `break` or `continue`). A panic part-way leaves nothing observable behind.
+    fn formats_into(&self, parts: &[FStrPart], dest: LocalId) -> bool {
+        fn plain(me: &FnLower, e: &Expr, dest: LocalId) -> bool {
+            let all = |xs: &mut dyn Iterator<Item = &Expr>| {
+                for x in xs {
+                    if !plain(me, x, dest) {
+                        return false;
+                    }
+                }
+                true
+            };
+            match &e.kind {
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Unit | ExprKind::SelfType => true,
+                ExprKind::Name(_) | ExprKind::SelfValue => !matches!(me.body.res.get(&e.id), Some(Res::Local(l)) if *l == dest),
+                ExprKind::FStr(ps) => all(&mut ps.iter().filter_map(|p| match p {
+                    FStrPart::Expr(x, _) => Some(&**x),
+                    FStrPart::Lit(_) => None,
+                })),
+                ExprKind::Field { base, .. } => plain(me, base, dest),
+                ExprKind::Call { callee, args } => plain(me, callee, dest) && all(&mut args.iter().map(|a| &a.expr)),
+                ExprKind::MethodCall { receiver, args, .. } => plain(me, receiver, dest) && all(&mut args.iter().map(|a| &a.expr)),
+                ExprKind::Index { base, index } => plain(me, base, dest) && plain(me, index, dest),
+                ExprKind::Unary { expr, .. } => plain(me, expr, dest),
+                ExprKind::Binary { lhs, rhs, .. } => plain(me, lhs, dest) && plain(me, rhs, dest),
+                ExprKind::StructLit { path, fields } => plain(me, path, dest) && all(&mut fields.iter().map(|f| &f.value)),
+                ExprKind::List(xs) => all(&mut xs.iter()),
+                ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe { .. } | ExprKind::Try(_) => false,
+            }
+        }
+        parts.iter().all(|p| match p {
+            FStrPart::Lit(_) => true,
+            FStrPart::Expr(x, _) => plain(self, x, dest),
+        })
     }
 
     fn try_op(&mut self, e: &Expr, inner: &Expr) -> Rvalue {

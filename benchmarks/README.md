@@ -50,7 +50,7 @@ From [RESULTS.md](RESULTS.md), on one 4-core cloud machine:
 | --- | --- | --- |
 | `fib`: 1.9× C++ | Checked addition. Without the check clang turns one of the two recursive calls into a loop; with it (in Sigra, and in Rust with overflow checks) it cannot. This is the price of R1 (no silent overflow). | Opt-in wrapping arithmetic (`wrapping_add`) for code that has proved it cannot overflow. |
 | `sort`: 1.5× C++, 3.2× Rust | The runtime's merge sort calls the element comparison through a function pointer once per comparison; Rust and C++ inline it. | **Fixed** (see below): 130 ms → 34 ms. |
-| `strings`: 1.8× overflow-checked Rust, 2.3× its memory | Each `f"..."` builds a temporary string through runtime calls, and `split` copies every piece into its own string, where Rust borrows slices of the original. | Formatting straight into the destination string; borrowed string slices with first-class references (spec §15.2). |
+| `strings`: 1.8× overflow-checked Rust, 2.3× its memory | Each `f"..."` builds a temporary string through runtime calls, and `split` copies every piece into its own string, where Rust borrows slices of the original. | Formatting straight into the destination string (**done**, see below: 48 ms → 34 ms); borrowed string slices with first-class references (spec §15.2). |
 
 ### Fixes since the first results
 
@@ -61,6 +61,8 @@ Each fix is measured with `run.py --runs 7` on the same machine on the same day,
 | --- | ---: | ---: | --- |
 | A sort for each element type (2026-12-02) | `sort` 130 ms | `sort` 34 ms (C++ 80 ms, Rust 41 ms) | Only numbers, `Bool` and `String` can be sorted (`Ord`), so the runtime has one stable sort per element type with the comparison inlined. Numbers from 256 elements up use a least-significant-digit radix sort (linear time, stable), skipping bytes that are equal in every key; shorter lists and strings use insertion-sorted runs and bottom-up merges. Typed merge sort alone measured 71 ms. Rust and C++ use comparison sorts, so this is a different algorithm, not a faster comparison. |
 | Unused runtime code left out of executables (2026-12-02) | 57–78 KiB | 17 KiB | The runtime is compiled with one section per function and programs are linked with `--gc-sections`. |
+| Formatting straight into the destination string (2026-12-02) | `strings` 48 ms | `strings` 40 ms | `s += f"..."` and `s.push(f"...")` append each part to `s` instead of building a temporary string, copying it and freeing it. The compiler does this only when no part of the f-string mentions `s` and nothing in it can leave early (`?`, or a block that returns), so the result is the same. |
+| Integers formatted without `snprintf` (2026-12-02) | `strings` 40 ms | `strings` 34 ms (C++ 31 ms, overflow-checked Rust 20 ms) | `snprintf` parses its format string and consults the locale on every call; the runtime now writes the digits itself. What remains is `split` copying every piece. |
 | Long constant list literals as one constant array (2026-12-02) | 10.3 s to build 12 lists of 1,500 numbers | 0.11 s | A literal of 16 or more number or `Bool` constants is copied from a constant array instead of being stored element by element; LLVM's handling of long store chains was the cost. |
 
 We do not claim Sigra is faster than C++ or Rust. Run time and memory are competitive on these
