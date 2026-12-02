@@ -25,7 +25,7 @@ has started: sized numbers are done.
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
 | Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, code intelligence (`sigra symbols`, `sigra graph`, `sigra impact`, `sigra deadcode`, `sigra index`), the test runner `sigra test`, the quality gate `sigra gate` and the stop protocol `sigra task` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
 | Sigra Bridge | Step 1: `extern "C"` calls with numbers of every size and `Bool` into C, C++ and Rust, tested |
-| Tests | 21 unit tests, 445 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
+| Tests | 21 unit tests, 447 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
 | Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
 | License | Apache-2.0, with a DCO sign-off for contributions |
 

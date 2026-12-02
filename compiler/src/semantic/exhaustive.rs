@@ -59,7 +59,10 @@ fn specialize(rows: &[Vec<Pat>], c: &Ctor, arity: usize) -> Vec<Vec<Pat>> {
     for row in rows {
         match &row[0] {
             Pat::Ctor(c2, args) if c2 == c => {
-                let mut r = args.clone();
+                // a pattern with the wrong number of fields was already reported as a type
+                // error; read it as if its missing fields were `_`
+                let mut r: Vec<Pat> = args.iter().take(arity).cloned().collect();
+                r.resize(arity, Pat::Wild);
                 r.extend_from_slice(&row[1..]);
                 out.push(r);
             }

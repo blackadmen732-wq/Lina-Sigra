@@ -595,3 +595,23 @@ fn main() uses console {
     println(a < 2)
 }
 --- error E0403
+
+=== a variant pattern without its field
+fn main() uses console {
+    let r: Result<Int, String> = Ok(1)
+    match r {
+        Ok(_) => println("ok")
+        Err() => println("err")
+    }
+}
+--- error E0413
+
+=== a variant pattern with too many fields
+fn main() uses console {
+    let r: Option<Int> = Some(1)
+    match r {
+        Some(_, _) => println("some")
+        None => println("none")
+    }
+}
+--- error E0413

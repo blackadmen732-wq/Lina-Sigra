@@ -129,7 +129,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 445 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 447 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer
