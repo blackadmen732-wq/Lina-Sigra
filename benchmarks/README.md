@@ -36,9 +36,11 @@ From [RESULTS.md](RESULTS.md), on one 4-core cloud machine:
 
 - **Sigra runs at 0.84× to 1.94× the time of C++**, and 0.96× to 3.2× the time of overflow-checked
   Rust. It is faster than C++ on `binary_trees` and within about 10% on `nbody` and `matmul`.
-- **Sigra is 8× to 58× faster than CPython** on everything except `strings`, where Python's string
-  operations are themselves written in C (2×).
-- **Peak memory is the lowest or tied** in five of seven workloads.
+- **Sigra is 17× to 58× faster than CPython on numeric code** (`fib`, `sieve`, `nbody`, `matmul`),
+  but only 3× to 4× on `binary_trees` and `sort` and 2× on `strings`, where CPython spends its
+  time in its own C code (allocation, Timsort, string methods).
+- **Peak memory is the lowest, or within 0.1 MiB of the lowest,** in five of seven workloads.
+  Sigra uses more than the best on `strings` and `sort`.
 - **Executables are 31–35 KiB** (dynamically linked to libc). **Builds take 0.08–0.13 s**, faster
   than rustc and clang++ on the same programs. Only Go, with its build cache warm, builds faster.
 
@@ -48,7 +50,7 @@ From [RESULTS.md](RESULTS.md), on one 4-core cloud machine:
 | --- | --- | --- |
 | `fib`: 1.9× C++ | Checked addition. Without the check clang turns one of the two recursive calls into a loop; with it (in Sigra, and in Rust with overflow checks) it cannot. This is the price of R1 (no silent overflow). | Opt-in wrapping arithmetic (`wrapping_add`) for code that has proved it cannot overflow. |
 | `sort`: 1.5× C++, 3.2× Rust | The runtime's merge sort calls the element comparison through a function pointer once per comparison; Rust and C++ inline it. | Generate a specialised sort per element type in the backend. |
-| `strings`: 1.8× Rust, 2.3× its memory | Each `f"..."` builds a temporary string through runtime calls, and `split` copies every piece into its own string, where Rust borrows slices of the original. | Formatting straight into the destination string; borrowed string slices with first-class references (spec §15.2). |
+| `strings`: 1.8× overflow-checked Rust, 2.3× its memory | Each `f"..."` builds a temporary string through runtime calls, and `split` copies every piece into its own string, where Rust borrows slices of the original. | Formatting straight into the destination string; borrowed string slices with first-class references (spec §15.2). |
 
 We do not claim Sigra is faster than C++ or Rust. Run time and memory are competitive on these
 workloads while checking overflow and bounds everywhere. That is the claim the numbers support.
