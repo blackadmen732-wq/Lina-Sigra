@@ -188,6 +188,7 @@ every module. It defines `Option<T>` and `Result<T, E>` and their methods (§11.
 | `List<T>` | a growable sequence of `T` |
 | `Map<K, V>` | keys of type `K` with one value of type `V` each, in insertion order *(0.4, §11.7)* |
 | `Ptr<T>` | a raw C pointer to C data, for the Sigra Bridge *(0.4, §13)* |
+| `extern "C" fn(A, B) -> R` | a C function pointer, for callbacks *(0.4, §13.2)* |
 | `Set<T>` | distinct values of type `T`, in insertion order *(0.4, §11.7)* |
 | `Option<T>` | `Some(T)` or `None` (prelude enum) |
 | `Result<T, E>` | `Ok(T)` or `Err(E)` (prelude enum) |
@@ -452,7 +453,8 @@ multiply-add), so results are the same on every platform. Division by zero gives
 
 Arguments are evaluated left to right, after the receiver. For a `mut` parameter the argument must
 be written `mut place`, where the place is mutable (§8.4); a missing or extra `mut` is E0505 (with
-a fix). The wrong number of arguments is E0402.
+a fix). The wrong number of arguments is E0402. A C function pointer is called the same way, inside
+`unsafe` (§13.2).
 
 ### 6.7 Field access, indexing and methods
 
@@ -624,7 +626,7 @@ covers its parent or its siblings: `fs.read` does not grant `fs.delete`. Unknown
 ### 9.2 Checking
 
 A function performs the effects of the built-ins and foreign functions it calls, and the declared
-effects of the functions it calls. Every effect it performs must be covered by its own `uses`
+effects of the functions it calls or hands to C as callbacks (§13.2). Every effect it performs must be covered by its own `uses`
 clause, otherwise E0601 (with a fix that adds the effect). A function without `uses` is
 **pure**: it cannot affect or observe anything outside the program, and its result depends only on
 its arguments.
@@ -898,8 +900,10 @@ results are limited to the shapes below; anything else is E0401.
 | result `Option<String>` *(0.4)* | `const char *`; a null pointer is `None` |
 | parameter or result `s: S`, `S` a C struct *(0.4)* | `S s`, by value |
 | parameter `mut s: S` *(0.4)* | `S *s`: the foreign code may change the fields |
-| parameter `mut x: N`, `N` a number, `Bool` or `Ptr<T>` *(0.4)* | `N *x`: an out-parameter, the address of the variable |
+| parameter `mut x: N`, `N` a number, `Bool`, `Ptr<T>` or a function pointer *(0.4)* | `N *x`: an out-parameter, the address of the variable |
 | parameter or result `p: Ptr<T>` *(0.4)* | `T *p` (§13.1) |
+| parameter or result `f: extern "C" fn(A) -> R` *(0.4)* | `R (*f)(A)`: a function pointer (§13.2) |
+| parameter or result `Option<extern "C" fn(A) -> R>` *(0.4)* | `R (*f)(A)` that may be null: `None` is `NULL` |
 
 Numbers and `Bool` are passed by value, and a function may return nothing. Strings and lists are
 borrowed for the call: the foreign code must not keep the pointers. A result string that the
@@ -909,7 +913,8 @@ foreign code allocated for the caller to free cannot be declared yet (it needs t
 *(0.4)* A `struct` declared inside an `extern "C"` block is a **C struct**: its fields keep the
 order written and C's layout (each field at the next offset aligned for its type, the size
 rounded up to the largest alignment), so the C declaration with the same fields in the same order
-describes the same bytes. Its fields are numbers, `Bool` or other C structs (E0401), it is not
+describes the same bytes. Its fields are numbers, `Bool`, raw pointers (§13.1), C function
+pointers (§13.2) or other C structs (E0401), it is not
 generic (E0401) and it does not contain itself (E0401). Otherwise it is an ordinary struct: it is
 built with a struct literal, has methods, compares with `==` and prints as usual. By value, C
 structs cross the ABI exactly as the platform's C compiler passes them; on x86-64 Linux (System
@@ -960,13 +965,83 @@ W0610. `sigra gate` fails a change that adds `unsafe` code unless it is approved
 
 *(0.4)* `sigra bind HEADER.h` writes these declarations from a C header: clang reads the header,
 so includes, macros and typedefs resolve as in C. Functions, the structs they use and enum
-constants are translated; a pointer to numbers followed by an integer becomes a `List`, a pointer
+constants are translated; a pointer to numbers followed by an integer becomes a `List`, a function pointer an `extern "C" fn(...)` (an
+`Option` of one when returned, since C may return null), a pointer
 to a struct a `mut` parameter, a non-`const` pointer to one number or pointer a `mut`
 out-parameter, a returned `char *` an `Option<String>`, other pointers (including `void *`, as
 `Ptr<UInt8>`) a `Ptr`, and a struct the header does not define, or that Sigra cannot lay out, an
-opaque type. What has no Bridge shape yet (function pointers, unions and arrays by value, variadic
+opaque type. What has no Bridge shape yet (unions and arrays by value, variadic
 functions) is listed with the reason. A header does not say what a function does, so the generated declarations
 state no effects; adding `uses` clauses is the reader's job (§9).
+
+### 13.2 Callbacks *(0.4)*
+
+`extern "C" fn(A, B) -> R` is the type of a C function pointer. It takes and returns C data:
+numbers, `Bool`, raw pointers, C function pointers and C structs by value (E0401 for anything
+else; a function pointer without `-> R` returns nothing). Like a `Ptr`, it is a Copy value that can
+be stored, passed and returned anywhere, compared with `==` (same address), and printed as
+`fn(0x...)` or `fn(null)`.
+
+**Handing a function to C.** A function named where an `extern "C" fn(...)` is expected (an
+argument, a field, an annotated `let`, a list element) becomes a callback that C can call, exactly
+as it would call a C function with the same prototype; C structs cross as described in §13. Its
+parameter types and result must be the pointer's, in the same order (E0401). It must be a plain
+function, not a method, a generic function or a built-in, and its parameters must be plain: C
+passes every argument by value, so `mut` and `own` parameters cannot be filled (E0417). A function
+declared in an `extern "C"` block can be handed over the same way. Elsewhere a function is not a
+value (E0314).
+
+```sigra
+extern "C" {
+    fn qsort(base: Ptr<Int32>, count: UInt64, size: UInt64, compare: extern "C" fn(Ptr<Int32>, Ptr<Int32>) -> Int32)
+    fn atexit(f: extern "C" fn()) -> Int32
+    fn malloc(size: UInt64) -> Ptr<Int32>
+    fn free(p: Ptr<Int32>)
+}
+
+fn descending(a: Ptr<Int32>, b: Ptr<Int32>) -> Int32 {
+    let x = unsafe { a.read() }
+    let y = unsafe { b.read() }
+    if x > y { -1 } else if x < y { 1 } else { 0 }
+}
+
+fn goodbye() uses console {
+    println("goodbye")
+}
+
+fn main() uses console {
+    atexit(goodbye)    // `main` declares `console`: C may call goodbye at any time from here on
+    let xs = malloc(12)
+    let sorted = unsafe {
+        xs.write_at(0, 2)
+        xs.write_at(1, 9)
+        xs.write_at(2, 4)
+        qsort(xs, 3, 4, descending)    // it takes a `Ptr`, so it is called inside `unsafe`
+        let out = [xs.read_at(0), xs.read_at(1), xs.read_at(2)]
+        free(xs)
+        out
+    }
+    println(sorted)    // [9, 4, 2]; then "goodbye" when the program exits
+}
+```
+
+**Effects.** A callback's effects count where it is handed over, as if it were called there: the
+foreign code may call it at once (`qsort`) or keep it and call it later (`atexit`, `signal`). So
+the function that hands over a printing callback declares `uses console` (E0601), and inside an
+`unsafe` block the block states it. The call graph, `sigra effects`, `sigra deadcode` and W0801
+count a function handed over as called at that point. A foreign function that keeps a callback
+and calls it during a later call must also state that callback's effects in its own declaration:
+the declaration is the trust boundary, as everywhere in the Bridge.
+
+**Calling a function pointer** is an `unsafe` operation (E0610): the compiler cannot see the code
+behind it, so the enclosing block's `uses` list states its effects. Its arguments are passed by
+value (`mut` is E0505). A function pointer held in a field is called as `(value.field)(...)`. A
+pointer that came from C memory can be null: `f.is_null()` tests it, and a call through a null
+pointer stops the program with a panic instead of crashing.
+
+`Option<extern "C" fn(...)>` is a function pointer that may be null: passed to a foreign function,
+`None` is `NULL`; returned by one, `NULL` is `None`. A panic inside a callback stops the program as
+anywhere else (§12.3): nothing unwinds through the C frames.
 
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
 **trust boundary**: the compiler cannot check the foreign code, so a declaration must state the
@@ -1030,6 +1105,7 @@ every independent error it finds, and never crashes on invalid input.
 | E0414 | invalid format specification |
 | E0415 | number out of range for its type |
 | E0416 | invalid constant |
+| E0417 | invalid callback |
 | E0501 | use of moved value |
 | E0502 | cannot move out of a borrowed value |
 | E0503 | cannot assign to an immutable value |
@@ -1069,10 +1145,10 @@ benchmark that justifies them.
 
 ### 15.3 Unsafe code and the full C ABI
 
-Raw pointers, `unsafe` blocks that state their effects, C-layout structs and strings across the C
-ABI are part of the language since 0.4 (§13). Still planned: callbacks (passing Sigra functions to
-C as function pointers), exporting Sigra functions to C, C++ and Rust, and declaring a foreign
-result that the caller must free.
+Raw pointers, `unsafe` blocks that state their effects, C-layout structs, strings and callbacks
+across the C ABI are part of the language since 0.4 (§13). Still planned: exporting Sigra
+functions to C, C++ and Rust under their own names, and declaring a foreign result that the
+caller must free.
 
 ### 15.4 Verification
 
@@ -1153,7 +1229,8 @@ struct_decl = "struct" type_ident [ generics ] "{" { sep } { [ "pub" ] ident ":"
 enum_decl   = "enum" type_ident [ generics ] "{" { sep } { type_ident [ "(" type { "," type } ")" ] { sep } } "}" ;
 impl_decl   = "impl" [ generics ] type "{" { NL } { [ "pub" ] fn_decl { NL } } "}" ;
 
-type        = "(" ")" | "Self" | ident { "." ident } [ "<" type { "," type } ">" ] ;
+type        = "(" ")" | "Self" | ident { "." ident } [ "<" type { "," type } ">" ]
+            | "extern" string "fn" "(" [ type { "," type } [ "," ] ] ")" [ "->" type ] ;
 
 block       = "{" { NL } { stmt ( NL | &"}" ) { NL } } "}" ;
 stmt        = ( "let" | "var" ) ident [ ":" type ] "=" expr

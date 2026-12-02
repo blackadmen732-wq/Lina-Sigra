@@ -17,15 +17,15 @@ Three rules apply to every milestone:
 ## Where it stands (2026-12-02)
 
 The 0.3 foundation is built and tested. Python is no longer on the execution path. Work on 0.4
-has started: sized numbers and the standard library are done.
+has started: sized numbers, the standard library and Sigra Bridge step 2 are done.
 
 | Area | State |
 | --- | --- |
 | Language | Draft specification (0.3, plus the 0.4 parts done): static types with local inference, sized numbers (`Int8`..`UInt64`, `Float32`) with checked conversions, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
 | Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, code intelligence (`sigra symbols`, `sigra graph`, `sigra impact`, `sigra deadcode`, `sigra index`), the test runner `sigra test`, the quality gate `sigra gate` and the stop protocol `sigra task` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
-| Sigra Bridge | `extern "C"` calls into C, C++ and Rust with numbers of every size, `Bool`, strings, lists of numbers and C structs, tested (C structs against clang's own calling convention) |
-| Tests | 21 unit tests, 514 conformance programs (valid and invalid), a C ABI test against clang, a binding-generator test, example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
+| Sigra Bridge | `extern "C"` calls into C, C++ and Rust with numbers of every size, `Bool`, strings, lists of numbers, C structs, raw pointers inside `unsafe`, and callbacks both ways, tested (C structs against clang's own calling convention, in calls and in callbacks); `sigra bind` writes the declarations from a C header |
+| Tests | 21 unit tests, 536 conformance programs (valid and invalid), C ABI tests against clang (calls and callbacks), a binding-generator test, example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
 | Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
 | License | Apache-2.0, with a DCO sign-off for contributions |
 
@@ -71,9 +71,14 @@ interface.
    reason), raw pointers inside `unsafe { }` (done: `Ptr<T>` to C data and opaque C types,
    reads and writes and pointer-taking foreign calls only in `unsafe` blocks, every unsafe block
    stating its effects, `mut` out-parameters, and `sigra gate` asking approval for new unsafe
-   code; `sigra bind` now also binds pointers, so `stdio.h` gives 77 functions). Still to do:
-   callbacks. Rust through `extern "C"`, C++ through C shims. Compatibility tests for every
-   supported shape run in the test suite.
+   code; `sigra bind` now also binds pointers, so `stdio.h` gives 77 functions), and callbacks
+   (done: `extern "C" fn(...)` types; a Sigra function handed to C gets a C entry point and its
+   effects count where it is handed over; function pointers from C are called inside `unsafe`;
+   `Option<extern "C" fn>` for null; `sigra bind` binds function-pointer parameters, results and
+   fields; tested with libc's `qsort`, `bsearch`, `atexit` and `signal`, with C and Rust, and
+   with 240 random struct signatures that C passes to Sigra callbacks). Rust through
+   `extern "C"`, C++ through C shims. Compatibility tests for every supported shape run in the
+   test suite. **Step 2 is done.**
 4. **The costs the benchmarks found:** a specialised sort per element type, formatting
    straight into the destination string, opt-in wrapping arithmetic for proven-safe hot loops.
    Each fix ships with before and after numbers.

@@ -3,9 +3,10 @@
 //! Sigra Bridge: C structs cross the C ABI exactly as clang passes them (x86-64 System V).
 //!
 //! Random structs (numbers, `Bool`, nested structs) with random leading arguments that use up
-//! registers are checked two ways: the foreign declarations Sigra emits must equal clang's, and
-//! values must survive a round trip through C, by value and through `mut` pointers. Skipped
-//! (with a message) when clang is not installed.
+//! registers are checked three ways: the foreign declarations Sigra emits must equal clang's;
+//! values must survive a round trip through C, by value and through `mut` pointers; and C must
+//! be able to call Sigra callbacks with them, by value both ways. Skipped (with a message) when
+//! clang is not installed.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -178,6 +179,59 @@ fn sources(cs: &[Case]) -> (String, String, String, Vec<String>) {
     (defs, decls, sg + &main, expected)
 }
 
+/// The callback round trip: Sigra hands `cb{i}` to C's `h{i}`, which calls it with the leading
+/// arguments 1, 2, 3, ... and the struct; the callback checks the leading arguments, transforms
+/// the struct as C's `t{i}` would, and returns it; C hands the result back.
+fn callback_sources(cs: &[Case]) -> (String, String, Vec<String>) {
+    let mut defs = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
+    let mut sg = String::from("extern \"C\" {\n");
+    let mut fns = String::new();
+    let mut main = String::from("fn main() uses console {\n");
+    let mut expected = Vec::new();
+    for (i, c) in cs.iter().enumerate() {
+        let fields: Vec<String> = c.fields.iter().enumerate().map(|(k, f)| format!("{} f{};", ctype(*f), k)).collect();
+        let _ = writeln!(defs, "typedef struct {{ {} }} S{};", fields.join(" "), i);
+        let mut cparams: Vec<String> = c.lead.iter().map(|t| t.to_string()).collect();
+        cparams.push(format!("S{}", i));
+        let _ = writeln!(defs, "typedef S{i} (*cb{i}_t)({});", cparams.join(", "), i = i);
+        let mut cargs: Vec<String> = c.lead.iter().enumerate().map(|(k, _)| (k + 1).to_string()).collect();
+        cargs.push("a".into());
+        let _ = writeln!(defs, "S{i} h{i}(cb{i}_t f, S{i} a) {{ return f({}); }}", cargs.join(", "), i = i);
+
+        let sfields: Vec<String> = c.fields.iter().enumerate().map(|(k, f)| format!("f{}: {}", k, stype(*f))).collect();
+        let _ = writeln!(sg, "    struct S{} {{ {} }}", i, sfields.join(", "));
+        let lead_ty = |t: &str| if t == "double" { "Float" } else { "Int" };
+        let mut fparams: Vec<String> = c.lead.iter().map(|t| lead_ty(t).to_string()).collect();
+        fparams.push(format!("S{}", i));
+        let _ = writeln!(sg, "    fn h{i}(f: extern \"C\" fn({}) -> S{i}, a: S{i}) -> S{i}", fparams.join(", "), i = i);
+
+        // the transform, in Sigra
+        let parts: Vec<String> = c
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(k, f)| match f {
+                Kind::Int(..) => format!("f{k}: a.f{k} * 2 + 1", k = k),
+                Kind::Float(..) => format!("f{k}: a.f{k} * 2.0 + 0.5", k = k),
+                Kind::Bool => format!("f{k}: !a.f{k}", k = k),
+                Kind::Struct(j) => format!("f{k}: u{j}(a.f{k})", k = k, j = j),
+            })
+            .collect();
+        let _ = writeln!(fns, "fn u{i}(a: S{i}) -> S{i} {{\n    S{i} {{ {} }}\n}}\n", parts.join(", "), i = i);
+        let mut cbp: Vec<String> = c.lead.iter().enumerate().map(|(k, t)| format!("p{}: {}", k, lead_ty(t))).collect();
+        cbp.push(format!("a: S{}", i));
+        let checks: Vec<String> = c.lead.iter().enumerate().map(|(k, t)| if *t == "double" { format!("p{} != {}.0", k, k + 1) } else { format!("p{} != {}", k, k + 1) }).collect();
+        let check = if checks.is_empty() { String::new() } else { format!("    if {} {{\n        panic(\"callback {}: a leading argument arrived wrong\")\n    }}\n", checks.join(" || "), i) };
+        let _ = writeln!(fns, "fn cb{i}({}) -> S{i} {{\n{}    u{i}(a)\n}}\n", cbp.join(", "), check, i = i);
+        let (lit, shown) = value(cs, i, 1 + (i as i64 % 7));
+        let _ = writeln!(main, "    println(h{}(cb{}, {}))", i, i, lit);
+        expected.push(shown);
+    }
+    sg.push_str("}\n\n");
+    main.push_str("}\n");
+    (defs, sg + &fns + &main, expected)
+}
+
 /// `declare` lines of the foreign functions, with names and attributes that do not affect the
 /// calling convention removed.
 fn declarations(ll: &str) -> Vec<(String, String)> {
@@ -255,6 +309,37 @@ fn c_structs_match_clang() {
         assert_eq!(lines.len(), expected.len(), "seed {}: one line per call", seed);
         for (i, (g, w)) in lines.iter().zip(expected.iter()).enumerate() {
             assert_eq!(g, w, "seed {}: call {} came back wrong", seed, i);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn c_calls_sigra_callbacks_with_structs() {
+    if !have_clang() {
+        eprintln!("skipping: clang is needed for the C ABI test");
+        return;
+    }
+    let sigra = env!("CARGO_BIN_EXE_sigra");
+    for seed in [4u64, 5, 6] {
+        let cs = cases(seed, 80);
+        let (defs, sg, expected) = callback_sources(&cs);
+        let d = dir(&format!("cb{}", seed));
+        std::fs::write(d.join("defs.c"), &defs).unwrap();
+        std::fs::write(d.join("main.sg"), &sg).unwrap();
+        let obj = d.join("defs.o");
+        let cc = Command::new("clang").args(["-O1", "-c"]).arg(d.join("defs.c")).arg("-o").arg(&obj).output().unwrap();
+        assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+        let exe = d.join("main");
+        let b = Command::new(sigra).arg("build").arg(d.join("main.sg")).arg("-o").arg(&exe).arg("--link").arg(&obj).output().unwrap();
+        assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "seed {}: {}", seed, String::from_utf8_lossy(&run.stderr));
+        let out = String::from_utf8_lossy(&run.stdout);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), expected.len(), "seed {}: one line per callback", seed);
+        for (i, (g, w)) in lines.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(g, w, "seed {}: callback {} came back wrong", seed, i);
         }
         let _ = std::fs::remove_dir_all(&d);
     }

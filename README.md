@@ -95,8 +95,9 @@ the compiler rejects any function that performs an effect it has not declared.
   of every size, booleans, strings (as C strings), lists of numbers (as a pointer and a length),
   C structs (by value, as clang passes them, or by pointer) and out-parameters. Raw pointers to
   C data (`Ptr<T>`, opaque handles such as `FILE *`) are read and written only inside `unsafe`
-  blocks, and every `unsafe` block states its effects. `sigra bind` writes the declarations from
-  a C header.
+  blocks, and every `unsafe` block states its effects. Callbacks go both ways: a Sigra function
+  handed to C (`qsort`, `atexit`, a struct of handlers) is an `extern "C" fn(...)`, and its
+  effects count where it is handed over. `sigra bind` writes the declarations from a C header.
 
 ## Quick start
 
@@ -136,8 +137,9 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 514 conformance programs (valid and invalid, each with its expected output or exact
-  error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
+- **Tests:** 536 conformance programs (valid and invalid, each with its expected output or exact
+  error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop with callbacks
+  both ways, C ABI tests against clang, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer
   recursion, sorting and string formatting; [`benchmarks/README.md`](benchmarks/README.md) explains
