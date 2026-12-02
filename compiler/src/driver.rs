@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
 //! The command-line driver: `sigra check | build | run | effects | inspect | symbols | graph |
-//! impact | index | fix | explain`.
+//! impact | index | gate | fix | explain`.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,18 @@ usage:
   sigra index [--out PATH] FILE.sg        write the project index (default: .sigra/index.json
                                           next to FILE.sg; `--out -` prints it)
       --check          report whether the index still matches the sources (exit 1 if not)
+  sigra gate [options] FILE.sg            what a change did, compared with a baseline, and
+                                          whether to accept it (exit 0 pass, 1 fail)
+      --base REV       the git revision to compare with (default: HEAD)
+      --base-file OLD  compare with an older copy of the program instead
+      --json           the full report as JSON
+      --allow-effect E           accept a new effect (repeat, or E1,E2; `net` covers net.*)
+      --allow-foreign            accept newly trusted foreign functions
+      --allow-contract-changes   accept removed or changed requires/ensures clauses
+      --no-api-changes           fail on changes to the public API of imported modules
+      --no-new-warnings          fail on new warnings
+      --max-files N, --max-lines N, --max-functions N
+                                 fail when the change is larger than this budget
   sigra fix FILE.sg                       apply the compiler's machine-applicable fixes
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
@@ -59,6 +71,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("graph") => cmd_graph(&args[1..]),
         Some("impact") => cmd_impact(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
+        Some("gate") => cmd_gate(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
@@ -322,6 +335,96 @@ fn cmd_index(args: &[String]) -> i32 {
     eprintln!("sigra: wrote {} ({} symbols, {} calls)", path.display(), model.symbols.len(), calls);
     incomplete_note(&file, complete);
     0
+}
+
+fn cmd_gate(args: &[String]) -> i32 {
+    let usage = "usage: sigra gate [--json] [--base REV | --base-file OLD.sg] [--allow-effect E] [--allow-foreign] [--allow-contract-changes] [--no-api-changes] [--no-new-warnings] [--max-files N] [--max-lines N] [--max-functions N] FILE.sg";
+    let mut policy = crate::gate::Policy::default();
+    let (mut json, mut base, mut base_file, mut file) = (false, None::<String>, None::<PathBuf>, None::<PathBuf>);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--json" => {
+                json = true;
+                Ok(())
+            }
+            "--base" => take_value(args, &mut i, a).map(|v| base = Some(v)),
+            "--base-file" => take_value(args, &mut i, a).map(|v| base_file = Some(PathBuf::from(v))),
+            "--allow-effect" => take_value(args, &mut i, a).map(|v| policy.allow_effects.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
+            "--allow-foreign" => {
+                policy.allow_foreign = true;
+                Ok(())
+            }
+            "--allow-contract-changes" => {
+                policy.allow_contract_changes = true;
+                Ok(())
+            }
+            "--no-api-changes" => {
+                policy.no_api_changes = true;
+                Ok(())
+            }
+            "--no-new-warnings" => {
+                policy.no_new_warnings = true;
+                Ok(())
+            }
+            "--max-files" | "--max-lines" | "--max-functions" => take_value(args, &mut i, a).and_then(|v| {
+                let n: usize = v.parse().map_err(|_| format!("`{}` needs a number, not `{}`", a, v))?;
+                match a {
+                    "--max-files" => policy.max_files = Some(n),
+                    "--max-lines" => policy.max_lines = Some(n),
+                    _ => policy.max_functions = Some(n),
+                }
+                Ok(())
+            }),
+            s if s.starts_with("--") => Err(format!("unknown option `{}`", s)),
+            s => {
+                if file.is_some() {
+                    Err("only one source file can be given".into())
+                } else {
+                    file = Some(PathBuf::from(s));
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = r {
+            eprintln!("sigra gate: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        eprintln!("{}", usage);
+        return 2;
+    };
+    if base.is_some() && base_file.is_some() {
+        eprintln!("sigra gate: give either --base or --base-file, not both");
+        return 2;
+    }
+    for e in &policy.allow_effects {
+        if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
+            eprintln!("sigra gate: unknown effect `{}` in --allow-effect", e);
+            return 2;
+        }
+    }
+    match crate::gate::run(&file, base.as_deref(), base_file.as_deref(), &policy) {
+        Ok(report) => {
+            if json {
+                print!("{}", report.json().to_pretty());
+            } else {
+                print!("{}", report.text());
+            }
+            if report.passed() {
+                0
+            } else {
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("sigra gate: {}", e);
+            2
+        }
+    }
 }
 
 /// Run analysis and print diagnostics. Returns the program if it has no errors.

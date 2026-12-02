@@ -65,6 +65,31 @@ fn survives(src: &str) -> bool {
     r.is_ok()
 }
 
+/// Compare two versions of a program the way `sigra gate` does. Returns false on a panic.
+fn gate_survives(before: &str, after: &str) -> bool {
+    let (before, after) = (before.to_string(), after.to_string());
+    let r = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let path = PathBuf::from("/fuzz/main.sg");
+            let snapshot = |src: String| {
+                let mut loader = MemLoader(HashMap::from([(path.clone(), src)]));
+                let mut diags = Diags::default();
+                let (prog, complete) = sigra::semantic::analyze_tolerant(&path, &mut loader, &mut diags).unwrap();
+                let model = sigra::intel::Model::build(&prog, &path, complete);
+                sigra::gate::Snapshot::from_model(&model, &diags)
+            };
+            let (a, b) = (snapshot(before), snapshot(after));
+            let policy = sigra::gate::Policy { no_api_changes: true, no_new_warnings: true, max_files: Some(0), max_lines: Some(0), max_functions: Some(0), ..Default::default() };
+            let report = sigra::gate::compare("main.sg", "base", &a, &b, &policy);
+            let _ = report.text();
+            let _ = report.json().to_pretty();
+        })
+        .unwrap()
+        .join();
+    r.is_ok()
+}
+
 const POOL: &[&str] = &[
     "fn", "main", "(", ")", "{", "}", "let", "var", "x", "y", "=", "+", "-", "*", "/", "%", "==", "<", ">=", "&&", "||", "!",
     "if", "else", "while", "for", "in", "0..3", "match", "=>", "_", "Some", "None", "Ok", "Err", "return", "break", "continue",
@@ -151,7 +176,7 @@ fn mutated_programs_never_crash_the_compiler() {
             }
         }
         let src: String = chars.into_iter().collect();
-        if !survives(&src) {
+        if !survives(&src) || !gate_survives(base, &src) {
             crashes.push(src);
         }
     }

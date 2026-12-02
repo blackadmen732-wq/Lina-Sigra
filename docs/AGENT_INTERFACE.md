@@ -10,8 +10,10 @@ necessary, verify before declaring success.**
 1. **Find your way:** `sigra index` once, or `sigra symbols` and `sigra graph`.
 2. **Before changing something:** `sigra impact NAME` lists the callers, the entry points, the
    contracts that must keep holding and the files to recheck.
-3. **After the change:** `sigra check --json`, then `sigra fix` for machine-applicable fixes, and
-   `sigra effects` to see whether the program's permissions changed.
+3. **After the change:** `sigra check --json`, then `sigra fix` for machine-applicable fixes.
+4. **Before declaring success:** `sigra gate` reports what the change did, compared with the last
+   commit, and fails if the change gained permissions, trusted new foreign code or weakened a
+   contract without approval.
 
 | Command | Answers |
 | --- | --- |
@@ -24,6 +26,7 @@ necessary, verify before declaring success.**
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, which types each function uses, which types contain which |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
 | `sigra index [--out PATH] [--check] FILE` | All of the above in one file, and whether that file is still current |
+| `sigra gate [options] FILE` | What a change did, compared with a git revision or an older copy, and whether to accept it |
 
 ## Common rules
 
@@ -42,8 +45,8 @@ necessary, verify before declaring success.**
 - **Versions.** JSON output carries `"version": 1`. Later versions may add fields; the fields
   documented here keep their meaning. `check --json` predates this rule and is a bare array.
 - **Exit status.** 0 when output was produced, even for an incomplete program; 1 when `impact`
-  cannot resolve a name or `index --check` finds the index missing or stale; 2 for usage errors
-  and unreadable files.
+  cannot resolve a name, `index --check` finds the index missing or stale, or `gate` fails the
+  change; 2 for usage errors and unreadable files.
 
 The examples below are real output for a small program with three modules: `app.sg` (the entry
 file), `ledger.sg` and `util/numbers.sg`. It is the project in `compiler/tests/intel.rs`.
@@ -169,13 +172,84 @@ with 0 if they match, and with 1 if they differ, naming the source files that ch
 use it to keep a committed index honest. `.sigra/` is otherwise a cache that can be deleted at
 any time.
 
+## `sigra gate`
+
+`sigra gate FILE` compares the program with a baseline, `HEAD` by default. `--base REV` names
+another revision, such as `main` for a branch's pull request. `--base-file OLD.sg` names an older
+copy of the entry file, for code outside git. It reports what the change did and decides whether
+to accept it. The exit status is 0 when the change passes, 1 when it fails and 2 when the gate
+cannot run.
+
+```text
+sigra gate: app.sg compared with HEAD
+
+What the change did
+  files      app.sg (+7 -2), ledger.sg (+3 -1)
+  functions  added net_send, report_out; changed Account.withdraw (contract), main (effects, body), ledger.Book.record (body)
+  types      changed ledger.Entry (field `pub note: String` added, no longer Copy)
+  effects    new net.connect (main -> report_out -> net_send)
+  foreign    now trusts net_send
+  contracts  Account.withdraw lost `ensures self.balance >= 0`
+  calls      2 added, 0 removed
+
+Verdict: FAIL
+  - the change gives the program the effect `net.connect` (main -> report_out -> net_send); approve it with --allow-effect net.connect
+  - the program now trusts foreign code it did not trust before: net_send; approve it with --allow-foreign
+  - `Account.withdraw` lost `ensures self.balance >= 0`; approve it with --allow-contract-changes
+```
+
+What counts as a change:
+
+- **Functions:** a function changes when its signature, visibility, declared effects, contract
+  clauses or body change. Bodies are compared as tokens, so layout and comments are not
+  changes. Above, a comment added to `ledger.Book.total` is not reported.
+- **Types:** a type changes when a field or variant is added, removed or retyped, or when its
+  visibility or its Copy status changes.
+- **Effects:** effects are the program's footprint, what `main` can reach. Each new effect comes
+  with a shortest call path from `main` to the built-in or foreign function that performs it.
+
+The change **fails** the gate when:
+
+| Rule | Approve with |
+| --- | --- |
+| the program has errors | (fix them: `sigra check`) |
+| the program gains an effect | `--allow-effect E` (repeat, or `E1,E2`; `net` covers `net.connect`) |
+| the program starts trusting a foreign function | `--allow-foreign` |
+| a function loses or changes a `requires` or `ensures` clause | `--allow-contract-changes` |
+
+Deleting a failing `ensures` is not a fix. A function that changes its contracts on purpose
+says so with the flag, and the report shows what was lost. Optional rules make the gate
+stricter:
+
+- `--no-api-changes` fails on changes to public items of imported modules: removals, signature or
+  visibility changes, new effects.
+- `--no-new-warnings` fails on new warnings.
+- `--max-files N`, `--max-lines N` and `--max-functions N` set a change budget. A one-line bug
+  fix that edits nine files is suspicious.
+
+`--json` gives the full report:
+- `verdict` and `reasons`;
+- `summary`;
+- `files` (`status`, `lines_added`, `lines_removed`);
+- `effects`: `added` with `via` paths, and `removed`;
+- `foreign`;
+- `functions_added`, `functions_removed` and `functions_changed`, each with a `changed` list of
+  `signature`, `visibility`, `effects`, `contract` and `body`, plus the before and after values;
+- `types_added`, `types_removed` and `types_changed`;
+- `constants`;
+- `calls` added and removed;
+- `newly_unreachable`;
+- `diagnostics`: `errors`, `new_warnings`, `fixed`.
+
+A CI job for pull requests runs `sigra gate --base origin/main app.sg`. An agent runs
+`sigra gate app.sg` before it reports a task as done.
+
 ## What comes next
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
 - Dead-code reports with a deletion confidence.
-- A quality gate that compares two indexes and reports new effects, changed signatures and
-  changed contracts.
+- `sigra test`, so the gate can run tests too.
 - A stop protocol built on acceptance tests.
 - A repair engine.
 - A PR reviewer that uses these facts.

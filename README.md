@@ -98,6 +98,7 @@ cd compiler && cargo build --release
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, and which types each function uses |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
 | `sigra index [--check] FILE` | All of this in one deterministic file (`.sigra/index.json`), and whether it is current |
+| `sigra gate [--base REV] FILE` | What a change did since a git revision, and a pass or fail verdict: new permissions, foreign code or weakened contracts must be approved |
 
 The commands for tools and agents, and their JSON formats, are described in
 [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). They also work on programs that do not
