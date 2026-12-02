@@ -129,7 +129,8 @@ ordinary names.
 ### 2.1 Files and modules
 
 Every file is a module. The file given to the compiler is the **entry module** and must contain
-`fn main` (E0312). `main` takes no parameters and returns `()` or `Result<(), E>`. It may declare
+`fn main` (E0312). *(0.4)* In a project, the entry module is the one its `sigra.toml` names; the
+project file is read by the tools and changes nothing in the language. `main` takes no parameters and returns `()` or `Result<(), E>`. It may declare
 effects.
 
 `import a.b` loads the file `a/b.sg` relative to the directory of the importing file and binds it

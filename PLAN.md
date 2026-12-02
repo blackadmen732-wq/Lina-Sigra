@@ -92,7 +92,10 @@ interface.
    90× faster, `List.filled` no longer calls `memcpy` per element (the `sieve` benchmark went from
    about 100 ms to 57 ms), and the expected type now fixes a generic call's type arguments
    (`let xs: List<Float32> = List.filled(3, 1.5)`).
-5. **Projects and tools:** a project file (`sigra.toml`), `sigra fmt` (done: one canonical
+5. **Projects and tools:** a project file (done: `sigra.toml` names the entry module, the
+   output, link arguments and granted effects; every command works without a file name inside a
+   project; `sigra new` starts one; mistakes are reported with the line and a suggestion),
+   `sigra fmt` (done: one canonical
    layout that keeps lines and comments; it never changes the tokens or where statements end,
    which the tests check on every conformance program and on 1,500 scrambled layouts of them),
    multi-file builds with caching. (`sigra test` is done: `test` items, each run in its own process, with `--json`.)

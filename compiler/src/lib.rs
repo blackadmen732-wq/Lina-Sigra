@@ -23,4 +23,5 @@ pub mod testing;
 pub mod ir;
 pub mod json;
 pub mod optimizer;
+pub mod project;
 pub mod backend;

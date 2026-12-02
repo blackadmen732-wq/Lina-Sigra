@@ -18,6 +18,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "Lina Sigra compiler
 
 usage:
+  (inside a project, a directory with a sigra.toml, FILE.sg may be left out: the project's
+   entry module is used, with the project's link arguments and granted effects)
   sigra check [--json] FILE.sg            check a program without building it
   sigra build [options] FILE.sg           compile to a native executable
       -o PATH          output path (default: the file name without .sg)
@@ -25,7 +27,7 @@ usage:
       --emit-ir        print the Sigra IR instead of building
       --emit-llvm      print the LLVM IR instead of building
       --link ARG       pass ARG to the linker (e.g. --link mylib.a, --link -lfoo)
-  sigra run [--allow EFFECTS | --allow-all] FILE.sg [ARGS...]
+  sigra run [--allow EFFECTS | --allow-all] FILE.sg [ARGS...]   (in a project: sigra run [-- ARGS])
                                           build and run; the program may only use the
                                           effects granted (console is granted by default)
   sigra test [options] FILE.sg            run the tests (`test \"name\" { ... }` items), each in
@@ -73,6 +75,7 @@ usage:
   sigra task check [--json] [--task PATH] DONE (exit 0), CONTINUE (1) or STOP (3), with the
                                           reasons; each check with new code is an attempt
   sigra task show [--json] [--task PATH]  the task and its attempts
+  sigra new PATH                          start a project: sigra.toml, src/main.sg, .gitignore
   sigra fmt [--check | --stdout] PATH...   lay out source files the one canonical way (a
                                           directory means every .sg file in it); --check
                                           changes nothing and exits 1 if a file would change
@@ -104,6 +107,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("task") => cmd_task(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
+        Some("new") => cmd_new(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
@@ -129,9 +133,19 @@ fn cmd_fmt(args: &[String]) -> i32 {
             s => paths.push(PathBuf::from(s)),
         }
     }
-    if paths.is_empty() || (check && stdout) {
+    if check && stdout {
         eprintln!("usage: sigra fmt [--check | --stdout] PATH...");
         return 2;
+    }
+    if paths.is_empty() {
+        // the whole project
+        match crate::project::find(Path::new(".")) {
+            Some(toml) => paths.push(toml.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))),
+            None => {
+                eprintln!("sigra fmt: give files or directories, or run it in a project (a directory with a {})", crate::project::FILE);
+                return 2;
+            }
+        }
     }
     fn collect(p: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
@@ -196,6 +210,59 @@ fn cmd_fmt(args: &[String]) -> i32 {
         1
     } else {
         0
+    }
+}
+
+/// The entry file of a command: the source file given, or else the entry module of the project
+/// (`sigra.toml`) in the current directory or above it; and that project, whose settings apply.
+fn entry_file(cmd: &str, given: Option<PathBuf>) -> Result<(PathBuf, Option<crate::project::Project>), i32> {
+    let start = given.as_ref().map(|f| f.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let project = match crate::project::find(&start) {
+        Some(path) => match crate::project::load(&path) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("sigra {}: {}", cmd, e);
+                return Err(2);
+            }
+        },
+        None => None,
+    };
+    match (given, project) {
+        (Some(f), p) => Ok((f, p)),
+        (None, Some(p)) => Ok((p.main.clone(), Some(p))),
+        (None, None) => {
+            eprintln!("sigra {}: give a source file, or run it in a project (a directory with a {})", cmd, crate::project::FILE);
+            Err(2)
+        }
+    }
+}
+
+/// Split positional arguments into the source file, if the first one is one, and the rest.
+fn file_first(pos: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    match pos.first() {
+        Some(f) if f.ends_with(".sg") || Path::new(f).is_file() => (Some(PathBuf::from(f)), pos[1..].to_vec()),
+        _ => (None, pos.to_vec()),
+    }
+}
+
+/// `sigra new PATH`: a project with `sigra.toml`, `src/main.sg` and a `.gitignore`.
+fn cmd_new(args: &[String]) -> i32 {
+    let [dir] = args else {
+        eprintln!("usage: sigra new PATH");
+        return 2;
+    };
+    match crate::project::create(Path::new(dir)) {
+        Ok(made) => {
+            for f in &made {
+                eprintln!("sigra: created {}", f.display());
+            }
+            eprintln!("sigra: build and run it with `cd {} && sigra run`; test it with `sigra test`", dir);
+            0
+        }
+        Err(e) => {
+            eprintln!("sigra new: {}", e);
+            2
+        }
     }
 }
 
@@ -291,17 +358,21 @@ fn cmd_symbols(args: &[String]) -> i32 {
         Ok(x) => x,
         Err(c) => return c,
     };
-    if pos.is_empty() || pos.len() > 2 {
-        eprintln!("usage: sigra symbols [--json] FILE.sg [QUERY]");
+    let (given, rest) = file_first(&pos);
+    if rest.len() > 1 {
+        eprintln!("usage: sigra symbols [--json] [FILE.sg] [QUERY]");
         return 2;
     }
-    let file = PathBuf::from(&pos[0]);
+    let file = match entry_file("symbols", given) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
+    };
     let (prog, _, complete) = match analyze_for_tools(&file) {
         Ok(x) => x,
         Err(c) => return c,
     };
     let model = crate::intel::Model::build(&prog, &file, complete);
-    let query = pos.get(1).map(|s| s.as_str());
+    let query = rest.first().map(|s| s.as_str());
     if flags.iter().any(|f| f == "--json") {
         print!("{}", model.symbols_json(query).to_pretty());
     } else {
@@ -316,11 +387,15 @@ fn cmd_graph(args: &[String]) -> i32 {
         Ok(x) => x,
         Err(c) => return c,
     };
-    if pos.len() != 1 || flags.len() > 1 {
-        eprintln!("usage: sigra graph [--json | --dot] FILE.sg");
+    let (given, rest) = file_first(&pos);
+    if !rest.is_empty() || flags.len() > 1 {
+        eprintln!("usage: sigra graph [--json | --dot] [FILE.sg]");
         return 2;
     }
-    let file = PathBuf::from(&pos[0]);
+    let file = match entry_file("graph", given) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
+    };
     let (prog, _, complete) = match analyze_for_tools(&file) {
         Ok(x) => x,
         Err(c) => return c,
@@ -340,17 +415,21 @@ fn cmd_impact(args: &[String]) -> i32 {
         Ok(x) => x,
         Err(c) => return c,
     };
-    if pos.len() != 2 {
-        eprintln!("usage: sigra impact [--json] FILE.sg NAME");
+    let (given, rest) = file_first(&pos);
+    if rest.len() != 1 {
+        eprintln!("usage: sigra impact [--json] [FILE.sg] NAME");
         return 2;
     }
-    let file = PathBuf::from(&pos[0]);
+    let file = match entry_file("impact", given) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
+    };
     let (prog, _, complete) = match analyze_for_tools(&file) {
         Ok(x) => x,
         Err(c) => return c,
     };
     let model = crate::intel::Model::build(&prog, &file, complete);
-    match model.find(&pos[1]) {
+    match model.find(&rest[0]) {
         Ok(sym) => {
             print!("{}", model.impact(sym, flags.iter().any(|f| f == "--json")));
             incomplete_note(&file, complete);
@@ -459,9 +538,9 @@ fn cmd_deadcode(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(file) = file else {
-        eprintln!("{}", usage);
-        return 2;
+    let file = match entry_file("deadcode", file) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
     };
     let (prog, _, complete) = match analyze_for_tools(&file) {
         Ok(x) => x,
@@ -508,9 +587,9 @@ fn cmd_index(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(file) = file else {
-        eprintln!("usage: sigra index [--out PATH] [--check] FILE.sg");
-        return 2;
+    let file = match entry_file("index", file) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
     };
     let (prog, diags, complete) = match analyze_for_tools(&file) {
         Ok(x) => x,
@@ -573,6 +652,7 @@ fn cmd_test(args: &[String]) -> i32 {
     let usage = "usage: sigra test [--json] [--filter TEXT] [--allow EFFECTS | --allow-all] [--timeout SECS] [--link ARG] FILE.sg";
     let mut opts = crate::testing::Options::default();
     let (mut json, mut file) = (false, None::<PathBuf>);
+    let mut timeout_given = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -590,6 +670,7 @@ fn cmd_test(args: &[String]) -> i32 {
             "--timeout" => take_value(args, &mut i, a).and_then(|v| {
                 let secs: f64 = v.parse().ok().filter(|s: &f64| *s > 0.0 && s.is_finite()).ok_or_else(|| format!("`--timeout` needs a positive number of seconds, not `{}`", v))?;
                 opts.timeout = std::time::Duration::from_secs_f64(secs);
+                timeout_given = true;
                 Ok(())
             }),
             "--link" => take_value(args, &mut i, a).map(|v| opts.link.push(v)),
@@ -609,10 +690,19 @@ fn cmd_test(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(file) = file else {
-        eprintln!("{}", usage);
-        return 2;
+    let (file, project) = match entry_file("test", file) {
+        Ok(x) => x,
+        Err(c) => return c,
     };
+    if let Some(p) = &project {
+        opts.allow.extend(p.test_allow.iter().cloned());
+        opts.link.splice(0..0, p.link.iter().cloned());
+        if !timeout_given {
+            if let Some(t) = p.test_timeout {
+                opts.timeout = std::time::Duration::from_secs_f64(t);
+            }
+        }
+    }
     for e in &opts.allow {
         if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
             eprintln!("sigra test: unknown effect `{}` in --allow", e);
@@ -755,9 +845,9 @@ fn cmd_task(args: &[String]) -> i32 {
     }
     match sub {
         "init" => {
-            let Some(file) = file else {
-                eprintln!("sigra task init: give the program's entry file\n{}", usage);
-                return 2;
+            let file = match entry_file("task init", file) {
+                Ok((f, _)) => f,
+                Err(c) => return c,
             };
             match crate::task::init(&file, &task_path, opts) {
                 Ok(started) => {
@@ -870,9 +960,9 @@ fn cmd_gate(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(file) = file else {
-        eprintln!("{}", usage);
-        return 2;
+    let file = match entry_file("gate", file) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
     };
     if base.is_some() && base_file.is_some() {
         eprintln!("sigra gate: give either --base or --base-file, not both");
@@ -935,9 +1025,9 @@ fn cmd_check(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let Some(file) = o.file else {
-        eprintln!("sigra check: give a source file");
-        return 2;
+    let file = match entry_file("check", o.file) {
+        Ok((f, _)) => f,
+        Err(c) => return c,
     };
     match analyze_file(&file, o.json) {
         Ok(_) => {
@@ -1036,10 +1126,17 @@ fn cmd_build(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(file) = file else {
-        eprintln!("sigra build: give a source file");
-        return 2;
+    let (file, project) = match entry_file("build", file) {
+        Ok(x) => x,
+        Err(c) => return c,
     };
+    // the project's settings, then the command line's
+    if let Some(p) = &project {
+        link.splice(0..0, p.link.iter().cloned());
+        if out.is_none() {
+            out = p.output.clone();
+        }
+    }
     let prog = match analyze_file(&file, false) {
         Ok(p) => p,
         Err(c) => return c,
@@ -1058,6 +1155,12 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out")));
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("sigra build: cannot create {}: {}", dir.display(), e);
+            return 2;
+        }
+    }
     match build_exe(&prog, &out, debug, &link) {
         Ok(()) => {
             let (effects, foreign) = footprint(&prog);
@@ -1101,6 +1204,11 @@ fn cmd_run(args: &[String]) -> i32 {
                     return 2;
                 }
             },
+            // the arguments of the project's program follow `--`
+            "--" => {
+                i += 1;
+                break;
+            }
             s if s.starts_with('-') && file.is_none() => {
                 eprintln!("sigra run: unknown option `{}`", s);
                 return 2;
@@ -1114,10 +1222,14 @@ fn cmd_run(args: &[String]) -> i32 {
         i += 1;
     }
     let program_args: Vec<String> = args[i.min(args.len())..].to_vec();
-    let Some(file) = file else {
-        eprintln!("sigra run: give a source file");
-        return 2;
+    let (file, project) = match entry_file("run", file) {
+        Ok(x) => x,
+        Err(c) => return c,
     };
+    if let Some(p) = &project {
+        granted.extend(p.run_allow.iter().cloned());
+        link.splice(0..0, p.link.iter().cloned());
+    }
     let prog = match analyze_file(&file, false) {
         Ok(p) => p,
         Err(c) => return c,
@@ -1189,8 +1301,7 @@ fn cmd_explain(args: &[String]) -> i32 {
 
 fn file_and_json(cmd: &str, args: &[String]) -> Result<(PathBuf, bool, Option<String>), i32> {
     let mut json = false;
-    let mut file = None;
-    let mut name = None;
+    let mut pos = Vec::new();
     for a in args {
         match a.as_str() {
             "--json" => json = true,
@@ -1198,17 +1309,16 @@ fn file_and_json(cmd: &str, args: &[String]) -> Result<(PathBuf, bool, Option<St
                 eprintln!("sigra {}: unknown option `{}`", cmd, s);
                 return Err(2);
             }
-            s if file.is_none() => file = Some(PathBuf::from(s)),
-            s => name = Some(s.to_string()),
+            s => pos.push(s.to_string()),
         }
     }
-    match file {
-        Some(f) => Ok((f, json, name)),
-        None => {
-            eprintln!("sigra {}: give a source file", cmd);
-            Err(2)
-        }
+    let (given, rest) = file_first(&pos);
+    if rest.len() > 1 {
+        eprintln!("sigra {}: unexpected argument `{}`", cmd, rest[1]);
+        return Err(2);
     }
+    let (file, _) = entry_file(cmd, given)?;
+    Ok((file, json, rest.first().cloned()))
 }
 
 fn cmd_effects(args: &[String]) -> i32 {

@@ -78,19 +78,31 @@ fn suggest<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<
     best.map(|(_, c)| c.to_string())
 }
 
+/// The number of single-letter insertions, deletions, substitutions and swaps of two adjacent
+/// letters that turn `a` into `b`, ignoring ASCII case (`mian` is one edit from `main`).
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i; b.len() + 1];
-        for j in 1..=b.len() {
-            let cost = if a[i - 1].eq_ignore_ascii_case(&b[j - 1]) { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        prev = cur;
+    let same = |x: char, y: char| x.eq_ignore_ascii_case(&y);
+    // d[i][j]: the distance between the first i letters of a and the first j of b
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = if same(a[i - 1], b[j - 1]) { 0 } else { 1 };
+            let mut v = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && same(a[i - 1], b[j - 2]) && same(a[i - 2], b[j - 1]) {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 pub fn suggest_name<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
@@ -1155,5 +1167,20 @@ fn is_num_lit(e: &ast::Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Float(_) => true,
         ExprKind::Unary { op: ast::UnOp::Neg, expr } => is_num_lit(expr),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_distance_counts_a_swap_of_neighbours_once() {
+        assert_eq!(edit_distance("mian", "main"), 1);
+        assert_eq!(edit_distance("lenght", "length"), 1);
+        assert_eq!(edit_distance("Point", "point"), 0);
+        assert_eq!(edit_distance("abc", ""), 3);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(suggest_name("pirntln", ["println", "print"].into_iter()), Some("println".to_string()));
     }
 }

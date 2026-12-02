@@ -41,6 +41,11 @@ necessary, verify before declaring success.**
 
 ## Common rules
 
+- **Projects.** Inside a directory with a `sigra.toml` (or below one), every command that takes a
+  source file can be given none: the project's entry module is used, with the project's link
+  arguments and granted effects. A mistake in `sigra.toml` is reported with its line, and stops
+  the command (exit status 2).
+
 - **Analysis past errors.** `symbols`, `graph`, `impact` and `index` also work on programs that do
   not compile yet. Items that do not parse are left out, and later stages run on what remains. The
   output then says `"complete": false`, and a note on standard error points to `sigra check`. The

@@ -112,8 +112,39 @@ cd compiler && cargo build --release
 ./target/release/sigra run ../examples/hello.sg
 ```
 
+A project is a directory with a `sigra.toml`. Inside one, commands need no file name:
+
+```bash
+sigra new hello && cd hello
+sigra run        # builds and runs src/main.sg
+sigra test       # runs its tests
+sigra build      # writes build/hello
+```
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+main = "src/main.sg"          # the entry module
+
+[build]
+output = "build/hello"
+link = ["c/rates.o", "-lm"]   # C, C++ or Rust code to link; paths are relative to the project
+
+[run]
+allow = ["fs.read"]           # effects `sigra run` grants (console always is)
+
+[test]
+allow = ["fs.read"]           # effects `sigra test` grants
+timeout = 10                  # seconds per test
+```
+
+Command-line options add to these (`--link`, `--allow`) or replace them (`-o`, `--timeout`).
+Unknown tables and keys are errors, with a suggestion for a misspelt one.
+
 | Command | What it does |
 | --- | --- |
+| `sigra new PATH` | Start a project: `sigra.toml`, `src/main.sg` with a test, `.gitignore` |
 | `sigra run FILE [ARGS]` | Compile and run. `--allow fs.read,clock` or `--allow-all` grants effects |
 | `sigra test FILE` | Run the `test "..." { }` items, each in its own process; `--filter`, `--json` |
 | `sigra build [-o OUT] FILE` | Build an executable. `--emit-ir` and `--emit-llvm` print the intermediate forms; `--link` passes a library to the linker |
