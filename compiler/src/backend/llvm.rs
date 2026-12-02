@@ -42,6 +42,8 @@ pub struct Emitter<'a> {
     decls: BTreeSet<String>,
     /// Sigra functions handed to C as callbacks: each gets a C entry point.
     thunks: BTreeSet<FuncId>,
+    /// Constant arrays made so far (list literals).
+    arrays: usize,
 }
 
 /// How one parameter of a foreign function crosses the C ABI.
@@ -170,7 +172,7 @@ fn llvm_str_bytes(s: &[u8]) -> String {
 
 /// Emit a complete LLVM module for the program.
 pub fn emit(p: &IrProgram) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new() };
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), arrays: 0 };
     for i in 0..p.funcs.len() {
         e.function(i as FuncId);
     }
@@ -492,6 +494,15 @@ impl<'a> Emitter<'a> {
 
     fn size(&self, t: TyId) -> u64 {
         self.size_align(t).0
+    }
+
+    /// A private constant array of type `ty` (`[N x T]`) holding `values`, for list literals.
+    fn const_array(&mut self, ty: &str, values: &str) -> String {
+        self.decls.insert("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)".into());
+        let name = format!("@.a{}", self.arrays);
+        self.arrays += 1;
+        let _ = writeln!(self.globals, "{} = private unnamed_addr constant {} [{}]", name, ty, values);
+        name
     }
 
     fn string_global(&mut self, s: &str) -> (String, usize) {
@@ -1417,11 +1428,33 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = getelementptr %List, ptr {}, i32 0, i32 0", dp, slot));
                 self.line(format!("{} = load ptr, ptr {}", data, dp));
                 let elt = self.e.lty(el);
-                for (i, o) in ops.iter().enumerate() {
-                    let v = self.operand(o, el);
-                    let a = self.tmp();
-                    self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, data, i));
-                    self.line(format!("store {} {}, ptr {}", elt, v, a));
+                // a long literal of number or Bool constants is one constant array, copied in:
+                // a chain of thousands of stores is slow for LLVM to compile
+                let scalar = matches!(self.e.ty(el).kind, TyKind::Int | TyKind::Float | TyKind::Prim(_) | TyKind::Bool);
+                let constant = ops.iter().all(|o| matches!(o, Operand::Const(Const::Int(_) | Const::Float(_) | Const::Bool(_))));
+                if scalar && constant && ops.len() >= 16 {
+                    // Bool is an `i1` in registers and one byte in memory
+                    let (mty, bool_el) = if self.e.ty(el).kind == TyKind::Bool { ("i8".to_string(), true) } else { (elt.clone(), false) };
+                    let vals: Vec<String> = ops
+                        .iter()
+                        .map(|o| {
+                            let v = match o {
+                                Operand::Const(Const::Bool(b)) if bool_el => (*b as u8).to_string(),
+                                Operand::Const(c) => self.constant(c, el),
+                                _ => unreachable!("checked above"),
+                            };
+                            format!("{} {}", mty, v)
+                        })
+                        .collect();
+                    let g = self.e.const_array(&format!("[{} x {}]", ops.len(), mty), &vals.join(", "));
+                    self.line(format!("call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)", data, g, ops.len() as u64 * sz));
+                } else {
+                    for (i, o) in ops.iter().enumerate() {
+                        let v = self.operand(o, el);
+                        let a = self.tmp();
+                        self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, data, i));
+                        self.line(format!("store {} {}, ptr {}", elt, v, a));
+                    }
                 }
                 let r = self.tmp();
                 self.line(format!("{} = load %List, ptr {}", r, slot));
@@ -2342,9 +2375,35 @@ impl<'e, 'a> FnCx<'e, 'a> {
             B::ListSort => {
                 let el = tys[0];
                 let l = self.arg_ptr(&args[0], T_UNIT);
-                let g = self.e.need(Glue::Cmp, el);
-                let sz = self.e.size(el).max(1);
-                self.line(format!("call void @sg_list_sort(ptr {}, i64 {}, ptr {})", l, sz, g));
+                // the runtime has a sort for each `Ord` type, with the comparison inlined
+                let special = match &self.e.ty(el).kind {
+                    TyKind::Int => Some("i64"),
+                    TyKind::Float => Some("f64"),
+                    TyKind::Bool => Some("u8"),
+                    TyKind::Str => Some("str"),
+                    TyKind::Prim(p) => Some(match p {
+                        Prim::I8 => "i8",
+                        Prim::I16 => "i16",
+                        Prim::I32 => "i32",
+                        Prim::U8 => "u8",
+                        Prim::U16 => "u16",
+                        Prim::U32 => "u32",
+                        Prim::U64 => "u64",
+                        Prim::F32 => "f32",
+                    }),
+                    _ => None,
+                };
+                match special {
+                    Some(name) => {
+                        self.e.declare(format!("declare void @sg_sort_{}(ptr)", name));
+                        self.line(format!("call void @sg_sort_{}(ptr {})", name, l));
+                    }
+                    None => {
+                        let g = self.e.need(Glue::Cmp, el);
+                        let sz = self.e.size(el).max(1);
+                        self.line(format!("call void @sg_list_sort(ptr {}, i64 {}, ptr {})", l, sz, g));
+                    }
+                }
                 "0".into()
             }
             B::ListSwap => {

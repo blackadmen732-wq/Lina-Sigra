@@ -79,9 +79,13 @@ interface.
    with 240 random struct signatures that C passes to Sigra callbacks). Rust through
    `extern "C"`, C++ through C shims. Compatibility tests for every supported shape run in the
    test suite. **Step 2 is done.**
-4. **The costs the benchmarks found:** a specialised sort per element type, formatting
-   straight into the destination string, opt-in wrapping arithmetic for proven-safe hot loops.
-   Each fix ships with before and after numbers.
+4. **The costs the benchmarks found:** a specialised sort per element type (done: one stable
+   sort per `Ord` element type in the runtime, radix for numbers; the `sort` benchmark went from
+   130 ms to 34 ms), formatting straight into the destination string, opt-in wrapping arithmetic
+   for proven-safe hot loops. Each fix ships with before and after numbers (in
+   [`benchmarks/README.md`](benchmarks/README.md)). Found on the way: executables went from 57–78
+   KiB to 17 KiB by leaving out unused runtime code, and long constant list literals compile
+   about 90× faster.
 5. **Projects and tools:** a project file (`sigra.toml`), `sigra fmt`, multi-file builds with
    caching. (`sigra test` is done: `test` items, each run in its own process, with `--json`.)
 6. **Documentation:** a tutorial built around the Black Fox desk example.

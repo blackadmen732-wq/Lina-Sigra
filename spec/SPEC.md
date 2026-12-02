@@ -740,7 +740,8 @@ buffer geometrically, so building text with `push` and `+=` takes linear time.
 `len()`, `is_empty()`, `push(own x)`, `pop() -> Option<T>`, `insert(i, own x)` (panics unless
 `0 <= i <= len()`), `remove(i) -> T` (panics out of range), `clear()`, `reverse()`, `swap(i, j)`,
 `contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sort()` (`T: Ord`;
-stable), `join(sep) -> String` (`List<String>` only), `extend(own other)` (moves every element of
+stable: equal elements keep their order; floats ascend by `<`, so `0.0` and `-0.0` are equal, and
+every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only), `extend(own other)` (moves every element of
 `other` to the end) *(0.4)*. Methods that change the list take
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).

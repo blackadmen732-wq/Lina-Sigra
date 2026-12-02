@@ -46,7 +46,7 @@ fn cache_dir() -> PathBuf {
 /// Path of the compiled runtime object, building it if needed.
 pub fn runtime_object() -> Result<PathBuf, String> {
     let cc = cc();
-    let key = fnv1a(format!("{}\0{}\0-O2", RUNTIME_SOURCE, cc).as_bytes());
+    let key = fnv1a(format!("{}\0{}\0-O2 -ffunction-sections -fdata-sections", RUNTIME_SOURCE, cc).as_bytes());
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache directory {}: {}", dir.display(), e))?;
     let obj = dir.join(format!("sigra_rt_{:016x}.o", key));
@@ -58,7 +58,8 @@ pub fn runtime_object() -> Result<PathBuf, String> {
     // write to a unique temporary name first so concurrent builds never see a partial file
     let tmp = dir.join(format!("sigra_rt_{:016x}.{}.o", key, std::process::id()));
     let out = Command::new(&cc)
-        .args(["-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffp-contract=off", "-fno-strict-aliasing", "-c"])
+        // one section per function, so that the linker leaves out what a program does not use
+        .args(["-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffp-contract=off", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-c"])
         .arg(&src)
         .arg("-o")
         .arg(&tmp)
@@ -81,13 +82,18 @@ pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(),
         OptLevel::Debug => "-O0",
         OptLevel::Release => "-O2",
     };
+    // drop the runtime functions the program never calls
+    let gc = if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };
     let out = Command::new(cc())
         .arg(level)
         .arg("-Wno-override-module")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg(&ll_path)
         .arg(&rt)
         .arg("-o")
         .arg(exe)
+        .arg(gc)
         .arg("-lm")
         .args(extra)
         .output()

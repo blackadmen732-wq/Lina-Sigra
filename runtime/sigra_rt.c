@@ -413,7 +413,7 @@ static int ascii_ieq(const char *a, int64_t n, const char *b) {
 // infinity, nan in any letter case. No spaces, no `_`, no hexadecimal. The result is the nearest
 // Float (strtod rounds correctly); out-of-range magnitudes become inf or 0.0.
 int8_t sg_str_parse_float(const sg_str *s, double *out) {
-    const char *p = s->ptr;
+    const char *p = (const char *)s->ptr;
     int64_t n = s->len, i = 0;
     if (n == 0) return 0;
     int neg = 0;
@@ -1333,6 +1333,144 @@ void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
         free(b);
     }
 }
+
+// One stable sort per element type, with the comparison inlined. `List.sort()` needs `Ord`, which
+// only numbers, `Bool` and `String` have, so every sortable element type has its own sort here
+// (`sg_list_sort` above remains for any other). An element moves before another only when it is
+// strictly less, so equal elements keep their order.
+//
+// Strings, and lists of fewer than 256 numbers: runs of 32 elements are sorted by insertion, then
+// merged bottom-up; a merge whose two halves are already in order is a plain copy.
+#define SG_SORT_RUN 32
+#define SG_DEFINE_MERGE_SORT(NAME, T, LESS)                                                        \
+    void NAME(sg_list *l) {                                                                        \
+        int64_t n = l->len;                                                                        \
+        if (n < 2) return;                                                                         \
+        T *a = (T *)l->ptr;                                                                        \
+        for (int64_t lo = 0; lo < n; lo += SG_SORT_RUN) {                                          \
+            int64_t hi = lo + SG_SORT_RUN < n ? lo + SG_SORT_RUN : n;                              \
+            for (int64_t i = lo + 1; i < hi; i++) {                                                \
+                T x = a[i];                                                                        \
+                int64_t j = i;                                                                     \
+                while (j > lo && LESS(x, a[j - 1])) {                                              \
+                    a[j] = a[j - 1];                                                               \
+                    j--;                                                                           \
+                }                                                                                  \
+                a[j] = x;                                                                          \
+            }                                                                                      \
+        }                                                                                          \
+        if (n <= SG_SORT_RUN) return;                                                              \
+        T *buf = sg_alloc(n * (int64_t)sizeof(T));                                                 \
+        T *src = a, *dst = buf;                                                                    \
+        for (int64_t w = SG_SORT_RUN; w < n; w *= 2) {                                             \
+            for (int64_t lo = 0; lo < n; lo += 2 * w) {                                            \
+                int64_t mid = lo + w < n ? lo + w : n;                                             \
+                int64_t hi = lo + 2 * w < n ? lo + 2 * w : n;                                      \
+                if (mid >= hi || !LESS(src[mid], src[mid - 1])) {                                  \
+                    memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(T));                     \
+                    continue;                                                                      \
+                }                                                                                  \
+                int64_t i = lo, j = mid, k = lo;                                                   \
+                while (i < mid && j < hi) dst[k++] = LESS(src[j], src[i]) ? src[j++] : src[i++];   \
+                while (i < mid) dst[k++] = src[i++];                                               \
+                while (j < hi) dst[k++] = src[j++];                                                \
+            }                                                                                      \
+            T *t = src;                                                                            \
+            src = dst;                                                                             \
+            dst = t;                                                                               \
+        }                                                                                          \
+        if (src != a) memcpy(a, src, (size_t)n * sizeof(T));                                       \
+        free(buf);                                                                                 \
+    }
+
+// Numbers, 256 or more: a least-significant-digit radix sort on a key whose unsigned order is
+// the sort order. It is stable and linear: one pass counts every byte of every key, then one
+// pass per byte moves the elements, and a byte that is the same in every key needs no pass.
+#define SG_DEFINE_RADIX_SORT(NAME, T, U, KEY, SMALL)                                               \
+    void NAME(sg_list *l) {                                                                        \
+        int64_t n = l->len;                                                                        \
+        if (n < 256) {                                                                             \
+            SMALL(l);                                                                              \
+            return;                                                                                \
+        }                                                                                          \
+        T *a = (T *)l->ptr;                                                                        \
+        int64_t counts[sizeof(U)][256];                                                            \
+        memset(counts, 0, sizeof counts);                                                          \
+        for (int64_t i = 0; i < n; i++) {                                                          \
+            U k = KEY(a[i]);                                                                       \
+            for (size_t b = 0; b < sizeof(U); b++) counts[b][(k >> (8 * b)) & 255]++;              \
+        }                                                                                          \
+        T *buf = sg_alloc(n * (int64_t)sizeof(T));                                                 \
+        T *src = a, *dst = buf;                                                                    \
+        for (size_t b = 0; b < sizeof(U); b++) {                                                   \
+            int64_t *c = counts[b];                                                                \
+            if (c[(KEY(src[0]) >> (8 * b)) & 255] == n) continue;                                  \
+            int64_t sum = 0;                                                                       \
+            for (int d = 0; d < 256; d++) {                                                        \
+                int64_t t = c[d];                                                                  \
+                c[d] = sum;                                                                        \
+                sum += t;                                                                          \
+            }                                                                                      \
+            for (int64_t i = 0; i < n; i++) dst[c[(KEY(src[i]) >> (8 * b)) & 255]++] = src[i];     \
+            T *t = src;                                                                            \
+            src = dst;                                                                             \
+            dst = t;                                                                               \
+        }                                                                                          \
+        if (src != a) memcpy(a, src, (size_t)n * sizeof(T));                                       \
+        free(buf);                                                                                 \
+    }
+
+#define SG_LESS(x, y) ((x) < (y))
+// floats: ascending by `<`, with every NaN after all numbers (a NaN is less than nothing, and
+// every number is less than a NaN); 0.0 and -0.0 are equal, so they keep their order
+#define SG_FLOAT_LESS(x, y) ((x) < (y) || ((y) != (y) && (x) == (x)))
+#define SG_STR_LESS(x, y) (sg_str_cmp(&(x), &(y)) < 0)
+
+// keys: a signed integer with its sign bit flipped; a float's bits arranged so that unsigned order
+// is numeric order, with -0.0 read as 0.0 and every NaN as the largest key
+#define SG_KEY_SIGNED(U, x) ((U)((U)(x) ^ ((U)1 << (sizeof(U) * 8 - 1))))
+#define SG_KEY_I8(x) SG_KEY_SIGNED(uint8_t, x)
+#define SG_KEY_I16(x) SG_KEY_SIGNED(uint16_t, x)
+#define SG_KEY_I32(x) SG_KEY_SIGNED(uint32_t, x)
+#define SG_KEY_I64(x) SG_KEY_SIGNED(uint64_t, x)
+#define SG_KEY_SAME(x) (x)
+static inline uint64_t sg_f64_key(double x) {
+    if (x != x) return UINT64_MAX;
+    if (x == 0) x = 0.0;
+    uint64_t b;
+    memcpy(&b, &x, sizeof b);
+    return (b >> 63) ? ~b : b | ((uint64_t)1 << 63);
+}
+static inline uint32_t sg_f32_key(float x) {
+    if (x != x) return UINT32_MAX;
+    if (x == 0) x = 0.0f;
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    return (b >> 31) ? ~b : b | ((uint32_t)1 << 31);
+}
+
+SG_DEFINE_MERGE_SORT(sg_msort_i8, int8_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_i16, int16_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_i32, int32_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_i64, int64_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_u8, uint8_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_u16, uint16_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_u32, uint32_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_u64, uint64_t, SG_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_f32, float, SG_FLOAT_LESS)
+SG_DEFINE_MERGE_SORT(sg_msort_f64, double, SG_FLOAT_LESS)
+SG_DEFINE_MERGE_SORT(sg_sort_str, sg_str, SG_STR_LESS)
+
+SG_DEFINE_RADIX_SORT(sg_sort_i8, int8_t, uint8_t, SG_KEY_I8, sg_msort_i8)
+SG_DEFINE_RADIX_SORT(sg_sort_i16, int16_t, uint16_t, SG_KEY_I16, sg_msort_i16)
+SG_DEFINE_RADIX_SORT(sg_sort_i32, int32_t, uint32_t, SG_KEY_I32, sg_msort_i32)
+SG_DEFINE_RADIX_SORT(sg_sort_i64, int64_t, uint64_t, SG_KEY_I64, sg_msort_i64)
+SG_DEFINE_RADIX_SORT(sg_sort_u8, uint8_t, uint8_t, SG_KEY_SAME, sg_msort_u8)
+SG_DEFINE_RADIX_SORT(sg_sort_u16, uint16_t, uint16_t, SG_KEY_SAME, sg_msort_u16)
+SG_DEFINE_RADIX_SORT(sg_sort_u32, uint32_t, uint32_t, SG_KEY_SAME, sg_msort_u32)
+SG_DEFINE_RADIX_SORT(sg_sort_u64, uint64_t, uint64_t, SG_KEY_SAME, sg_msort_u64)
+SG_DEFINE_RADIX_SORT(sg_sort_f32, float, uint32_t, sg_f32_key, sg_msort_f32)
+SG_DEFINE_RADIX_SORT(sg_sort_f64, double, uint64_t, sg_f64_key, sg_msort_f64)
 
 void sg_list_join(sg_str *out, const sg_list *l, const sg_str *sep) {
     sg_str r = {NULL, 0, 0};
