@@ -1366,7 +1366,7 @@ impl<'a> FnChecker<'a> {
                 }
                 let n = fd.impl_generics;
                 let targs: Vec<Ty> = (0..n).map(|_| self.fresh()).collect();
-                let (t, targs) = self.call_fn(e, f, targs, args, span);
+                let (t, targs) = self.call_fn(e, f, targs, args, span, expected);
                 self.body.res.insert(e.id, Res::Fn { id: f, targs });
                 t
             }
@@ -1420,11 +1420,23 @@ impl<'a> FnChecker<'a> {
     /// Check a call against a function signature. `impl_targs` are the type arguments of the
     /// owner (impl block or built-in type); fresh variables are created for the function's own
     /// generic parameters.
-    fn call_fn(&mut self, e: &Expr, f: FnId, mut targs: Vec<Ty>, args: &[Arg], span: Span) -> (Ty, Vec<Ty>) {
+    fn call_fn(&mut self, e: &Expr, f: FnId, mut targs: Vec<Ty>, args: &[Arg], span: Span, expected: Option<&Ty>) -> (Ty, Vec<Ty>) {
         let fd = self.prog.func(f).clone();
         for _ in fd.impl_generics..fd.generics.len() {
             let v = self.fresh();
             targs.push(v);
+        }
+        // the type the call must produce can fix its type arguments before the arguments are
+        // checked, so `let xs: List<Float32> = List.filled(3, 1.5)` reads 1.5 as a Float32; if it
+        // does not fit, nothing is bound and the mismatch is reported after the call as usual
+        if let Some(exp) = expected {
+            let ret = fd.ret.subst(&targs);
+            if ret.has_vars() && !self.resolve(exp).has_vars() {
+                let saved = self.vars.clone();
+                if !self.unify(&ret, exp) {
+                    self.vars = saved;
+                }
+            }
         }
         for (i, g) in fd.generics.iter().enumerate() {
             if g.bounds != Bounds::default() {
@@ -1635,7 +1647,7 @@ impl<'a> FnChecker<'a> {
             self.check_args_loosely(args);
             return Ty::Error;
         }
-        let (t, targs) = self.call_fn(e, fid, impl_targs, args, method.span);
+        let (t, targs) = self.call_fn(e, fid, impl_targs, args, method.span, expected);
         self.body.res.insert(e.id, Res::Method { id: fid, targs });
         t
     }

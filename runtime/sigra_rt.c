@@ -1230,9 +1230,20 @@ void sg_list_with_capacity(sg_list *l, int64_t n, int64_t esize, const char *fil
 void sg_list_filled(sg_list *l, int64_t n, const void *x, int64_t esize, sg_clone_fn clone, const char *file, int32_t line, int32_t col) {
     if (n < 0) panicf(file, line, col, "cannot create a list of %lld values", (long long)n, 0);
     sg_list_init(l, n, esize);
-    for (int64_t i = 0; i < n; i++) {
-        if (clone) clone(l->ptr + i * esize, x);
-        else memcpy(l->ptr + i * esize, x, (size_t)esize);
+    if (clone) {
+        for (int64_t i = 0; i < n; i++) clone(l->ptr + i * esize, x);
+    } else if (n > 0) {
+        // a Copy value: one byte fills by memset, anything else by doubling copies
+        if (esize == 1) {
+            memset(l->ptr, *(const uint8_t *)x, (size_t)n);
+        } else {
+            memcpy(l->ptr, x, (size_t)esize);
+            for (int64_t done = 1; done < n;) {
+                int64_t k = done < n - done ? done : n - done;
+                memcpy(l->ptr + done * esize, l->ptr, (size_t)(k * esize));
+                done += k;
+            }
+        }
     }
 }
 

@@ -25,8 +25,8 @@ has started: sized numbers, the standard library and Sigra Bridge step 2 are don
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
 | Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, code intelligence (`sigra symbols`, `sigra graph`, `sigra impact`, `sigra deadcode`, `sigra index`), the test runner `sigra test`, the quality gate `sigra gate` and the stop protocol `sigra task` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
 | Sigra Bridge | `extern "C"` calls into C, C++ and Rust with numbers of every size, `Bool`, strings, lists of numbers, C structs, raw pointers inside `unsafe`, and callbacks both ways, tested (C structs against clang's own calling convention, in calls and in callbacks); `sigra bind` writes the declarations from a C header |
-| Tests | 21 unit tests, 542 conformance programs (valid and invalid), C ABI tests against clang (calls and callbacks), a sort test against a reference, a binding-generator test, example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
-| Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
+| Tests | 21 unit tests, 545 conformance programs (valid and invalid), C ABI tests against clang (calls and callbacks), a sort test against a reference, a binding-generator test, example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
+| Performance | 0.50× to 1.73× the run time of C++ on seven workloads (2026-12-02), while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, where an opt-in `wrapping_add` closes the gap ([`benchmarks/README.md`](benchmarks/README.md)); executables of 17–21 KiB |
 | License | Apache-2.0, with a DCO sign-off for contributions |
 
 ## Track A: Lina Sigra Core
@@ -84,10 +84,14 @@ interface.
    130 ms to 34 ms), formatting straight into the destination string (done: `s += f"..."` and
    `s.push(f"...")` append each part to `s` when that cannot change the result, and integers are
    formatted without `snprintf`; the `strings` benchmark went from 48 ms to 34 ms), opt-in wrapping arithmetic
-   for proven-safe hot loops. Each fix ships with before and after numbers (in
+   for proven-safe hot loops (done: `wrapping_add`, `wrapping_sub` and `wrapping_mul` on every
+   integer type; one `wrapping_add` takes `fib` from 53 ms to about 30 ms, level with C++).
+   **Done.** Each fix ships with before and after numbers (in
    [`benchmarks/README.md`](benchmarks/README.md)). Found on the way: executables went from 57–78
-   KiB to 17 KiB by leaving out unused runtime code, and long constant list literals compile
-   about 90× faster.
+   KiB to 17 KiB by leaving out unused runtime code, long constant list literals compile about
+   90× faster, `List.filled` no longer calls `memcpy` per element (the `sieve` benchmark went from
+   about 100 ms to 57 ms), and the expected type now fixes a generic call's type arguments
+   (`let xs: List<Float32> = List.filled(3, 1.5)`).
 5. **Projects and tools:** a project file (`sigra.toml`), `sigra fmt`, multi-file builds with
    caching. (`sigra test` is done: `test` items, each run in its own process, with `--json`.)
 6. **Documentation:** a tutorial built around the Black Fox desk example.

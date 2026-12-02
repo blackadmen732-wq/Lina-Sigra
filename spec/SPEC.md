@@ -243,7 +243,9 @@ function body by unification. A type that is not determined by the end of the fu
 convert with `.to_float()` or `.to_int()`. The same holds for the sized number types (§3.6).
 
 A generic struct or enum value built where a type is expected takes that type's arguments before
-its fields are checked: in `let x: Option<UInt8> = Some(3)` the literal is a `UInt8`.
+its fields are checked: in `let x: Option<UInt8> = Some(3)` the literal is a `UInt8`. A call of a
+generic function does the same with the type it is expected to produce, when that type is known:
+in `let xs: List<Float32> = List.filled(3, 1.5)` the literal is a `Float32` *(0.4)*.
 
 ### 3.6 Sized numbers *(0.4)*
 
@@ -712,7 +714,11 @@ single precision.
 
 *(0.4)* `Int` and the sized integers have `wrapping_add(o)`, `wrapping_sub(o)` and
 `wrapping_mul(o)`: the exact result reduced modulo 2^bits into the type's range. They never panic;
-`UInt8` 0 `.wrapping_sub(1)` is 255.
+`UInt8` 0 `.wrapping_sub(1)` is 255. They are for arithmetic that is meant to wrap (hashes,
+checksums, random number generators) and for hot code where the program knows the result fits:
+the overflow check is the one cost of `+`, `-` and `*`, and a checked operation can keep the
+optimizer from restructuring a loop or a recursion. Where the compiler can prove the result fits
+(`n - 1` after `n >= 2` is known), it leaves the check out by itself.
 
 ### 11.3 String
 
