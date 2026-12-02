@@ -57,6 +57,8 @@ fn survives(src: &str) -> bool {
             let mut diags = Diags::default();
             if let Ok((prog, complete)) = sigra::semantic::analyze_tolerant(&path, &mut loader, &mut diags) {
                 let model = sigra::intel::Model::build(&prog, &path, complete);
+                let dead = sigra::deadcode::find(&model);
+                let _ = sigra::deadcode::text(&model, &sigra::deadcode::at_least(&dead, "low"));
                 let _ = model.symbols_text(None);
                 let _ = model.graph_text();
                 let _ = model.graph_dot();

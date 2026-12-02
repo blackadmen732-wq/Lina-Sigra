@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod codes;
 pub mod conformance;
+pub mod deadcode;
 pub mod driver;
 pub mod diag;
 pub mod frontend;

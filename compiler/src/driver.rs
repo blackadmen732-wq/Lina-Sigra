@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
 //! The command-line driver: `sigra check | build | run | test | effects | inspect | symbols |
-//! graph | impact | index | gate | task | fix | explain`.
+//! graph | impact | deadcode | index | gate | task | fix | explain`.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +41,9 @@ usage:
                                           with signature and location
   sigra graph [--json | --dot] FILE.sg    imports, calls with their call sites, type use
   sigra impact [--json] FILE.sg NAME      what a change to a function or type can affect
+  sigra deadcode [--json] [--min LEVEL] FILE.sg
+                                          what can be deleted or narrowed, with a confidence
+                                          (high, medium, low); --min keeps the surer findings
   sigra index [--out PATH] FILE.sg        write the project index (default: .sigra/index.json
                                           next to FILE.sg; `--out -` prints it)
       --check          report whether the index still matches the sources (exit 1 if not)
@@ -90,6 +93,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("symbols") => cmd_symbols(&args[1..]),
         Some("graph") => cmd_graph(&args[1..]),
         Some("impact") => cmd_impact(&args[1..]),
+        Some("deadcode") => cmd_deadcode(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("gate") => cmd_gate(&args[1..]),
         Some("task") => cmd_task(&args[1..]),
@@ -267,6 +271,58 @@ fn cmd_impact(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn cmd_deadcode(args: &[String]) -> i32 {
+    let usage = "usage: sigra deadcode [--json] [--min high|medium|low] FILE.sg";
+    let (mut json, mut min, mut file) = (false, "low".to_string(), None::<PathBuf>);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--json" => {
+                json = true;
+                Ok(())
+            }
+            "--min" => take_value(args, &mut i, a).and_then(|v| {
+                if matches!(v.as_str(), "high" | "medium" | "low") {
+                    min = v;
+                    Ok(())
+                } else {
+                    Err(format!("`--min` takes high, medium or low, not `{}`", v))
+                }
+            }),
+            s if s.starts_with("--") => Err(format!("unknown option `{}`", s)),
+            s if file.is_none() => {
+                file = Some(PathBuf::from(s));
+                Ok(())
+            }
+            s => Err(format!("unexpected argument `{}`", s)),
+        };
+        if let Err(e) = r {
+            eprintln!("sigra deadcode: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        eprintln!("{}", usage);
+        return 2;
+    };
+    let (prog, _, complete) = match analyze_for_tools(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    let model = crate::intel::Model::build(&prog, &file, complete);
+    let all = crate::deadcode::find(&model);
+    let shown = crate::deadcode::at_least(&all, &min);
+    if json {
+        print!("{}", crate::deadcode::json(&model, &shown).to_pretty());
+    } else {
+        print!("{}", crate::deadcode::text(&model, &shown));
+    }
+    incomplete_note(&file, complete);
+    0
 }
 
 fn cmd_index(args: &[String]) -> i32 {

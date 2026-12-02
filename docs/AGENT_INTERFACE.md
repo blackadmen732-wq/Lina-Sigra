@@ -32,6 +32,7 @@ necessary, verify before declaring success.**
 | `sigra symbols [--json] FILE [QUERY]` | Every module, function, method, type, field, variant and constant, with location and extent |
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, which types each function uses, which types contain which |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
+| `sigra deadcode [--json] [--min LEVEL] FILE` | What can be deleted or narrowed, with how sure the compiler is |
 | `sigra index [--out PATH] [--check] FILE` | All of the above in one file, and whether that file is still current |
 | `sigra test [options] FILE` | Runs the tests, each in its own process: which pass, which fail and why |
 | `sigra gate [options] FILE` | What a change did, compared with a git revision or an older copy, and whether to accept it |
@@ -158,6 +159,44 @@ For a type, the report has `used_by` (functions that mention the type), `callers
 transitive callers), `containing_types` (types that hold it, directly or not), `contains`,
 `entry_points` and `files`. When NAME is a field or variant, `note` says that the report is about
 its type.
+
+## `sigra deadcode`
+
+Dead code is a cost: it has to be read, kept compiling and reviewed, and it hides what a
+program really does. `sigra deadcode FILE` lists what can be deleted or narrowed, and how sure
+the compiler is about each finding:
+
+| Confidence | Meaning | Findings |
+| --- | --- | --- |
+| **high** | Nothing depends on it. Deleting it, together with other dead code it uses, cannot change what the program does. | A function nothing reachable calls; a foreign declaration never called; a type, constant or import nothing uses; a `uses` clause that is never needed or is broader than needed (`uses fs` where `fs.read` is enough) |
+| **medium** | Nothing in the program needs it, but it is observable in a way the compiler does not track. | An enum variant no code creates (its match arms never run); a field no code reads by name (printing or comparing the whole value still includes it) |
+| **low** | This program does not use it, but other programs may. | Public items of imported modules that this program never uses |
+
+"Reachable" starts from `main`, every test, and the public functions of imported modules. Each
+finding has a reason. A function called only by other dead code says so: "only called by code
+that never runs (unused_helper); delete them together". A dead function's own `uses` clause is
+not reported separately, because it goes with the function.
+
+The test suite checks the promise behind **high**: deleting every high-confidence finding
+leaves a program that compiles, prints the same output and passes the same tests.
+
+```text
+high    app.sg:2     import extra in app: nothing from `extra` is used in app.sg
+high    app.sg:26    foreign function labs: only called by code that never runs (unused_helper); delete them together
+high    app.sg:50    effect uses net of main: never needed: nothing `main` does or calls performs `net`; remove it from the `uses` clause
+medium  app.sg:12    variant Level.Extreme: no code that can run creates it, so match arms for it never run
+low     ledger.sg:5  function ledger.unused_api: public, but this program never calls it; other programs may
+```
+
+`--min high` or `--min medium` keeps only the surer findings. `--json` lists `findings`, each with:
+
+- `kind`: `function`, `foreign function`, `type`, `variant`, `field`, `constant`, `import` or
+  `effect`;
+- `name`, `confidence` and `reason`;
+- `location` and `lines`.
+
+The report also has a `summary` count per confidence. Narrowing `uses` clauses is the
+least-privilege half of the report: a program should be able to do no more than it needs.
 
 ## `sigra index`
 
@@ -405,7 +444,6 @@ protocol ends in STOP, in front of a person.
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
-- Dead-code reports with a deletion confidence.
 - The agent benchmark: the same tasks for agents in Sigra, Rust, C++ and Python, including tasks
   where the right result is to change nothing.
 - A repair engine.
