@@ -1,0 +1,580 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//! `sigra bind`: Sigra Bridge declarations from a C header.
+//!
+//! clang reads the header (`-Xclang -ast-dump=json -fsyntax-only`), so includes, macros and
+//! typedefs are resolved exactly as a C compiler resolves them. Every function the header itself
+//! declares becomes a foreign declaration when its types have a Bridge shape; the others are
+//! listed with the reason they were skipped. Structs the functions use (from any header) become C
+//! structs, and enum constants become `Int32` constants.
+//!
+//! The result is a starting point, not a proof: a header does not say what a function does, so
+//! the bindings declare no effects, and a function that prints, reads files or uses the network
+//! must be given its `uses` clause by hand.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::process::Command;
+
+use crate::json::Json;
+
+/// Sigra's keywords and reserved words: C names that cannot be used as they are.
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "var", "if", "else", "while", "for", "in", "break", "continue", "return", "match", "struct", "enum", "impl", "import", "pub", "true", "false",
+    "uses", "own", "mut", "self", "Self", "const", "as", "extern", "requires", "ensures", "test", "panics",
+];
+
+fn reserved(name: &str) -> bool {
+    KEYWORDS.contains(&name) || crate::frontend::lexer::RESERVED.contains(&name)
+}
+
+/// A C type in the shapes the Bridge passes.
+#[derive(Clone, Debug, PartialEq)]
+enum CTy {
+    /// A number, by its Sigra type.
+    Num(&'static str),
+    /// Plain `char`: an `Int8` by value, a C string behind a pointer.
+    Char,
+    Bool,
+    Void,
+    /// A struct, by clang's id for its definition.
+    Struct(String),
+    /// A pointer, and whether what it points to is `const`.
+    Ptr(Box<CTy>, bool),
+}
+
+impl CTy {
+    fn is_integer(&self) -> bool {
+        matches!(self, CTy::Num(n) if !n.starts_with("Float")) || *self == CTy::Char
+    }
+}
+
+struct Record {
+    tag: Option<String>,
+    fields: Vec<(String, Json)>,
+    /// Why C structs of this shape cannot cross the Bridge, if they cannot.
+    problem: Option<String>,
+}
+
+#[derive(Default)]
+struct Header {
+    records: HashMap<String, Record>,
+    /// Struct tags (`struct rect`) and the ids of their definitions.
+    tags: HashMap<String, String>,
+    /// Typedefs: the type they name, and the struct definition behind them, if any.
+    typedefs: HashMap<String, (Json, Option<String>)>,
+    /// The Sigra names given to struct definitions.
+    names: HashMap<String, String>,
+}
+
+/// One function of the header, translated or not.
+pub struct Function {
+    pub name: String,
+    /// The Sigra declaration, or why there is none.
+    pub result: Result<String, String>,
+}
+
+pub struct Bindings {
+    pub header: String,
+    pub structs: Vec<String>,
+    pub functions: Vec<Function>,
+    pub constants: Vec<(String, i64, String)>,
+}
+
+/// Read a C header with clang and translate what it declares (with `all`, also what the headers
+/// it includes declare).
+pub fn read(header: &Path, clang_args: &[String], all: bool) -> Result<Bindings, String> {
+    let cc = crate::backend::toolchain::cc();
+    let out = Command::new(&cc)
+        .args(["-Xclang", "-ast-dump=json", "-fsyntax-only", "-x", "c"])
+        .args(clang_args)
+        .arg(header)
+        .output()
+        .map_err(|e| format!("cannot run `{}`: {} (install clang, or set SIGRA_CC)", cc, e))?;
+    if !out.status.success() {
+        return Err(format!("clang could not read {}:\n{}", header.display(), String::from_utf8_lossy(&out.stderr).trim_end()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ast = Json::parse(&text).map_err(|e| format!("cannot read clang's output: {}", e))?;
+    translate(&ast, &header.display().to_string(), all)
+}
+
+fn translate(ast: &Json, header: &str, all: bool) -> Result<Bindings, String> {
+    let nodes = ast.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]);
+    let mut h = Header::default();
+    let mut cur_file = String::new();
+    let mut funcs: Vec<&Json> = Vec::new();
+    let mut enums: Vec<&Json> = Vec::new();
+    let header_path = std::fs::canonicalize(header).ok();
+    let mut is_header: HashMap<String, bool> = HashMap::new();
+    for n in nodes {
+        // clang writes a node's file only when it differs from the previous node's
+        if let Some(loc) = n.get("loc") {
+            let file = loc.get("file").or_else(|| loc.get("spellingLoc").and_then(|s| s.get("file"))).or_else(|| loc.get("expansionLoc").and_then(|s| s.get("file")));
+            if let Some(f) = file.and_then(|f| f.as_str()) {
+                cur_file = f.to_string();
+            }
+        }
+        // the header itself, not the headers it includes
+        let in_header = all && !cur_file.is_empty() || *is_header.entry(cur_file.clone()).or_insert_with(|| cur_file == header || (header_path.is_some() && std::fs::canonicalize(&cur_file).ok() == header_path));
+        let kind = n.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        let name = n.get("name").and_then(|k| k.as_str()).unwrap_or("").to_string();
+        let id = n.get("id").and_then(|k| k.as_str()).unwrap_or("").to_string();
+        match kind {
+            "RecordDecl" if n.get("completeDefinition").and_then(|b| b.as_bool()) == Some(true) => {
+                let is_struct = n.get("tagUsed").and_then(|t| t.as_str()) == Some("struct");
+                let mut fields = Vec::new();
+                let mut problem = (!is_struct).then(|| "a union".to_string());
+                for f in n.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]) {
+                    match f.get("kind").and_then(|k| k.as_str()) {
+                        Some("FieldDecl") => {
+                            if f.get("isBitfield").and_then(|b| b.as_bool()) == Some(true) {
+                                problem.get_or_insert("a bit-field".into());
+                            }
+                            let fname = f.get("name").and_then(|k| k.as_str()).unwrap_or("").to_string();
+                            if fname.is_empty() {
+                                problem.get_or_insert("an anonymous member".into());
+                            }
+                            fields.push((fname, f.get("type").cloned().unwrap_or(Json::Null)));
+                        }
+                        Some("RecordDecl") => {
+                            problem.get_or_insert("a nested struct or union".into());
+                        }
+                        _ => {}
+                    }
+                }
+                if !name.is_empty() {
+                    h.tags.insert(name.clone(), id.clone());
+                }
+                h.records.insert(id, Record { tag: (!name.is_empty()).then_some(name), fields, problem });
+            }
+            "TypedefDecl" => {
+                let ty = n.get("type").cloned().unwrap_or(Json::Null);
+                let rec = find_record_ref(n);
+                h.typedefs.insert(name, (ty, rec));
+            }
+            "FunctionDecl" if in_header => funcs.push(n),
+            "EnumDecl" if in_header => enums.push(n),
+            _ => {}
+        }
+    }
+    name_records(&mut h);
+
+    let mut functions = Vec::new();
+    let mut used_structs: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for f in funcs {
+        let name = f.get("name").and_then(|k| k.as_str()).unwrap_or("").to_string();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        let result = function(&h, f, &name, &mut used_structs);
+        functions.push(Function { name, result });
+    }
+
+    // the structs the functions use, fields before the structs that contain them
+    let mut order: Vec<String> = Vec::new();
+    for id in &used_structs {
+        add_struct(&h, id, &mut order);
+    }
+    let structs = order.iter().map(|id| struct_text(&h, id)).collect();
+
+    let mut constants = Vec::new();
+    for e in enums {
+        let ename = e.get("name").and_then(|k| k.as_str()).unwrap_or("(anonymous)").to_string();
+        let mut next = 0i64;
+        for c in e.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]) {
+            if c.get("kind").and_then(|k| k.as_str()) != Some("EnumConstantDecl") {
+                continue;
+            }
+            let cname = c.get("name").and_then(|k| k.as_str()).unwrap_or("").to_string();
+            if let Some(v) = constant_value(c) {
+                next = v;
+            }
+            if !cname.is_empty() && !reserved(&cname) {
+                constants.push((cname, next, ename.clone()));
+            }
+            next += 1;
+        }
+    }
+    Ok(Bindings { header: header.to_string(), structs, functions, constants })
+}
+
+/// The id of the struct definition a typedef names, if it names one.
+fn find_record_ref(n: &Json) -> Option<String> {
+    for key in ["ownedTagDecl", "decl"] {
+        if let Some(d) = n.get(key) {
+            if d.get("kind").and_then(|k| k.as_str()) == Some("RecordDecl") {
+                return d.get("id").and_then(|i| i.as_str()).map(|s| s.to_string());
+            }
+        }
+    }
+    // only through elaborations of the named type, not through pointers or functions
+    for c in n.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]) {
+        if matches!(c.get("kind").and_then(|k| k.as_str()), Some("ElaboratedType") | Some("RecordType")) {
+            if let Some(r) = find_record_ref(c) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+/// An enum constant's explicit value, from the constant expression clang evaluated.
+fn constant_value(c: &Json) -> Option<i64> {
+    for x in c.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]) {
+        if let Some(v) = x.get("value").and_then(|v| v.as_str()) {
+            return v.parse().ok();
+        }
+        if let Some(v) = constant_value(x) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Give each struct definition a Sigra name: its typedef name, else its tag, starting with an
+/// upper-case letter as Sigra requires; clashes get a number.
+fn name_records(h: &mut Header) {
+    let mut by_record: HashMap<String, String> = HashMap::new();
+    let mut typedef_names: Vec<(&String, &(Json, Option<String>))> = h.typedefs.iter().collect();
+    typedef_names.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, (_, rec)) in typedef_names {
+        if let Some(r) = rec {
+            by_record.entry(r.clone()).or_insert_with(|| name.clone());
+        }
+    }
+    let mut ids: Vec<&String> = h.records.keys().collect();
+    ids.sort();
+    let mut taken: HashSet<String> = HashSet::new();
+    for id in ids {
+        let base = by_record.get(id).cloned().or_else(|| h.records[id].tag.clone()).unwrap_or_else(|| "Anonymous".to_string());
+        let mut name = capitalize(&base);
+        if name.is_empty() || matches!(name.as_str(), "String" | "List" | "Map" | "Set" | "Option" | "Result" | "Int" | "Float" | "Bool") {
+            name = format!("C{}", name);
+        }
+        let mut unique = name.clone();
+        let mut k = 2;
+        while !taken.insert(unique.clone()) {
+            unique = format!("{}{}", name, k);
+            k += 1;
+        }
+        h.names.insert(id.clone(), unique);
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let s = s.trim_start_matches('_');
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_ascii_uppercase().to_string() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A C type, from clang's JSON for it.
+fn resolve(h: &Header, ty: &Json, depth: u32) -> Result<CTy, String> {
+    let q = ty.get("qualType").and_then(|q| q.as_str()).unwrap_or("");
+    resolve_text(h, q, depth)
+}
+
+fn resolve_text(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
+    if depth > 32 {
+        return Err(format!("the type `{}` is too deeply nested", q));
+    }
+    // qualifiers of the pointer itself (`char *restrict`, `int *const`) do not change how it passes
+    let mut q = q.trim();
+    loop {
+        let before = q;
+        for qual in ["restrict", "__restrict", "const", "volatile"] {
+            if let Some(rest) = q.strip_suffix(qual) {
+                if rest.ends_with('*') || rest.ends_with(' ') {
+                    q = rest.trim_end();
+                }
+            }
+        }
+        if q == before {
+            break;
+        }
+    }
+    if q.contains('(') {
+        return Err("a function pointer, which needs callbacks (a later Bridge step)".into());
+    }
+    if q.contains('[') {
+        return Err("an array".into());
+    }
+    if let Some(inner) = q.strip_suffix('*') {
+        let inner = inner.trim();
+        let is_const = inner.starts_with("const ") || inner.ends_with(" const");
+        let pointee = resolve_text(h, inner, depth + 1)?;
+        return match pointee {
+            CTy::Ptr(..) => Err("a pointer to a pointer".into()),
+            CTy::Void => Err("`void *`, which needs raw pointers (a later Bridge step)".into()),
+            p => Ok(CTy::Ptr(Box::new(p), is_const)),
+        };
+    }
+    let mut words: Vec<&str> = q.split_whitespace().filter(|w| !matches!(*w, "const" | "volatile" | "restrict" | "__restrict")).collect();
+    if words.first() == Some(&"struct") && words.len() == 2 {
+        let defined = |id: &&String| h.records.contains_key(*id);
+        return match h.tags.get(words[1]).filter(defined).or_else(|| h.typedefs.get(words[1]).and_then(|t| t.1.as_ref()).filter(defined)) {
+            Some(id) => Ok(CTy::Struct(id.clone())),
+            None => Err(format!("`struct {}`, whose fields the header does not show (an opaque type, used through pointers)", words[1])),
+        };
+    }
+    if words.first() == Some(&"union") {
+        return Err("a union".into());
+    }
+    if words.first() == Some(&"enum") {
+        return Ok(CTy::Num("Int32"));
+    }
+    if words.len() > 1 && words.last() == Some(&"int") && words.len() < 4 {
+        // `short int`, `long long int`, `unsigned int`
+        words.pop();
+        if words.is_empty() {
+            words.push("int");
+        }
+    }
+    let text = words.join(" ");
+    let num = match text.as_str() {
+        "char" => return Ok(CTy::Char),
+        "signed char" => "Int8",
+        "unsigned char" => "UInt8",
+        "short" | "signed short" => "Int16",
+        "unsigned short" => "UInt16",
+        "int" | "signed" | "signed int" => "Int32",
+        "unsigned" | "unsigned int" => "UInt32",
+        "long" | "signed long" | "long long" | "signed long long" => "Int",
+        "unsigned long" | "unsigned long long" => "UInt64",
+        "float" => "Float32",
+        "double" => "Float",
+        "_Bool" | "bool" => return Ok(CTy::Bool),
+        "void" => return Ok(CTy::Void),
+        "long double" => return Err("`long double`".into()),
+        _ => {
+            if let Some((ty, rec)) = h.typedefs.get(&text) {
+                match rec {
+                    // a typedef of a struct defined in full
+                    Some(id) if h.records.contains_key(id) => return Ok(CTy::Struct(id.clone())),
+                    // a typedef of a struct declared ahead of its definition, or never defined:
+                    // go by its tag
+                    _ => {
+                        return resolve(h, ty, depth + 1).map_err(|e| {
+                            if rec.is_some() {
+                                format!("`{}`, whose fields the header does not show (an opaque type, used through pointers)", text)
+                            } else {
+                                e
+                            }
+                        })
+                    }
+                }
+            }
+            return Err(format!("`{}`", text));
+        }
+    };
+    Ok(CTy::Num(num))
+}
+
+/// The Sigra type of a C value type (not a pointer).
+fn sigra_value(h: &Header, t: &CTy) -> Option<String> {
+    match t {
+        CTy::Num(n) => Some(n.to_string()),
+        CTy::Char => Some("Int8".into()),
+        CTy::Bool => Some("Bool".into()),
+        CTy::Struct(id) => Some(h.names[id].clone()),
+        _ => None,
+    }
+}
+
+/// Why a struct cannot cross the Bridge, checking its fields and the structs inside it.
+fn struct_problem(h: &Header, id: &str, depth: u32) -> Option<String> {
+    let rec = h.records.get(id)?;
+    let name = &h.names[id];
+    if let Some(p) = &rec.problem {
+        return Some(format!("struct `{}` has {}", name, p));
+    }
+    if rec.fields.is_empty() {
+        return Some(format!("struct `{}` has no fields", name));
+    }
+    if depth > 16 {
+        return Some(format!("struct `{}` nests too deeply", name));
+    }
+    for (fname, fty) in &rec.fields {
+        match resolve(h, fty, 0) {
+            Ok(CTy::Struct(inner)) => {
+                if inner == id {
+                    return Some(format!("struct `{}` contains itself", name));
+                }
+                if let Some(p) = struct_problem(h, &inner, depth + 1) {
+                    return Some(p);
+                }
+            }
+            Ok(CTy::Num(_) | CTy::Char | CTy::Bool) => {}
+            Ok(CTy::Ptr(..)) => return Some(format!("field `{}` of struct `{}` is a pointer, which needs raw pointers (a later Bridge step)", fname, name)),
+            Ok(CTy::Void) => return Some(format!("field `{}` of struct `{}` is `void`", fname, name)),
+            Err(e) => return Some(format!("field `{}` of struct `{}` is {}", fname, name, e)),
+        }
+    }
+    None
+}
+
+fn add_struct(h: &Header, id: &str, order: &mut Vec<String>) {
+    if order.iter().any(|x| x == id) {
+        return;
+    }
+    for (_, fty) in &h.records[id].fields {
+        if let Ok(CTy::Struct(inner)) = resolve(h, fty, 0) {
+            add_struct(h, &inner, order);
+        }
+    }
+    order.push(id.to_string());
+}
+
+fn field_name(name: &str) -> String {
+    if reserved(name) {
+        format!("{}_", name)
+    } else {
+        name.to_string()
+    }
+}
+
+fn struct_text(h: &Header, id: &str) -> String {
+    let rec = &h.records[id];
+    let mut s = format!("    struct {} {{\n", h.names[id]);
+    for (fname, fty) in &rec.fields {
+        let t = resolve(h, fty, 0).ok().and_then(|t| sigra_value(h, &t)).unwrap_or_else(|| "Int".into());
+        s.push_str(&format!("        pub {}: {},\n", field_name(fname), t));
+    }
+    s.push_str("    }");
+    s
+}
+
+/// The declaration of one C function, or why it has none.
+fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<String, String> {
+    if reserved(name) {
+        return Err(format!("`{}` is a Sigra keyword, and a foreign function keeps its C name", name));
+    }
+    if f.get("storageClass").and_then(|s| s.as_str()) == Some("static") || f.get("inline").and_then(|b| b.as_bool()) == Some(true) {
+        return Err("static or inline: there is no symbol to link".into());
+    }
+    if f.get("variadic").and_then(|b| b.as_bool()) == Some(true) {
+        return Err("it takes a variable number of arguments".into());
+    }
+    let fq = f.get("type").and_then(|t| t.get("qualType")).and_then(|q| q.as_str()).unwrap_or("");
+    if fq.contains("...") {
+        return Err("it takes a variable number of arguments".into());
+    }
+    let params: Vec<&Json> = f.get("inner").and_then(|v| v.as_array()).unwrap_or(&[]).iter().filter(|p| p.get("kind").and_then(|k| k.as_str()) == Some("ParmVarDecl")).collect();
+    // the result type is the function type without its parameter list
+    let plist: Vec<String> = params.iter().map(|p| p.get("type").and_then(|t| t.get("qualType")).and_then(|q| q.as_str()).unwrap_or("").to_string()).collect();
+    let suffix = format!("({})", if plist.is_empty() { "void".to_string() } else { plist.join(", ") });
+    let Some(ret_text) = fq.strip_suffix(&suffix) else { return Err(format!("its type `{}` has an unusual form", fq)) };
+    let ret = resolve_text(h, ret_text, 0).map_err(|e| format!("it returns {}", e))?;
+
+    let mut used_here: Vec<String> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut names_seen: HashSet<String> = HashSet::new();
+    let mut i = 0;
+    while i < params.len() {
+        let p = params[i];
+        // parameter names do not matter to the ABI: `__timer` reads better as `timer`
+        let raw = p.get("name").and_then(|k| k.as_str()).unwrap_or("").trim_start_matches('_');
+        let mut pname = if raw.is_empty() || raw.starts_with(|c: char| c.is_ascii_digit()) { format!("a{}", i) } else { field_name(raw) };
+        while !names_seen.insert(pname.clone()) {
+            pname.push('_');
+        }
+        let ty = resolve(h, p.get("type").unwrap_or(&Json::Null), 0).map_err(|e| format!("parameter `{}` is {}", pname, e))?;
+        let next_is_len = params.get(i + 1).and_then(|n| resolve(h, n.get("type").unwrap_or(&Json::Null), 0).ok()).map_or(false, |t| t.is_integer());
+        match ty {
+            CTy::Ptr(inner, is_const) => match *inner {
+                // a pointer to numbers followed by an integer: a list and its length
+                CTy::Num(n) if next_is_len => {
+                    parts.push(format!("{}{}: List<{}>", if is_const { "" } else { "mut " }, pname, n));
+                    i += 2;
+                    continue;
+                }
+                CTy::Char if !is_const && next_is_len => {
+                    parts.push(format!("mut {}: List<UInt8>", pname));
+                    i += 2;
+                    continue;
+                }
+                CTy::Char => parts.push(format!("{}: String", pname)),
+                CTy::Struct(id) => {
+                    if let Some(problem) = struct_problem(h, &id, 0) {
+                        return Err(problem);
+                    }
+                    used_here.push(id.clone());
+                    parts.push(format!("mut {}: {}", pname, h.names[&id]));
+                }
+                CTy::Num(_) | CTy::Bool => return Err(format!("parameter `{}` is a pointer to one number, which needs raw pointers (a later Bridge step)", pname)),
+                _ => return Err(format!("parameter `{}` has a pointer type the Bridge does not pass yet", pname)),
+            },
+            CTy::Struct(id) => {
+                if let Some(problem) = struct_problem(h, &id, 0) {
+                    return Err(problem);
+                }
+                used_here.push(id.clone());
+                parts.push(format!("{}: {}", pname, h.names[&id]));
+            }
+            CTy::Void => return Err(format!("parameter `{}` is `void`", pname)),
+            t => parts.push(format!("{}: {}", pname, sigra_value(h, &t).expect("a value type"))),
+        }
+        i += 1;
+    }
+    let ret_text = match ret {
+        CTy::Void => String::new(),
+        CTy::Ptr(inner, _) if *inner == CTy::Char => " -> Option<String>".into(),
+        CTy::Ptr(..) => return Err("it returns a pointer, which needs raw pointers (a later Bridge step)".into()),
+        CTy::Struct(id) => {
+            if let Some(problem) = struct_problem(h, &id, 0) {
+                return Err(problem);
+            }
+            used_here.push(id.clone());
+            format!(" -> {}", h.names[&id])
+        }
+        t => format!(" -> {}", sigra_value(h, &t).expect("a value type")),
+    };
+    used.extend(used_here);
+    Ok(format!("fn {}({}){}", name, parts.join(", "), ret_text))
+}
+
+/// The bindings as a Sigra module.
+pub fn render(b: &Bindings) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("// Sigra Bridge declarations for `{}`, made by `sigra bind` from clang's reading of it.\n", b.header));
+    s.push_str("//\n// Check them before use. A header does not say what a function does, so none of these declares an\n");
+    s.push_str("// effect: give `uses console`, `uses fs.read`, `uses net` and so on to every function that prints,\n");
+    s.push_str("// reads or writes files, or uses the network. A pointer to numbers followed by an integer became a\n");
+    s.push_str("// `List` (the integer is its length); a pointer to a struct became a `mut` parameter, `const` or not,\n");
+    s.push_str("// because Sigra passes a struct by pointer only to `mut` parameters; returned strings are\n");
+    s.push_str("// `Option<String>` because C may return null.\n");
+    let skipped: Vec<&Function> = b.functions.iter().filter(|f| f.result.is_err()).collect();
+    if !skipped.is_empty() {
+        s.push_str("//\n// Not bound:\n");
+        for f in &skipped {
+            s.push_str(&format!("//   {}: {}\n", f.name, f.result.as_ref().err().map(|e| e.as_str()).unwrap_or("")));
+        }
+    }
+    s.push_str("\npub extern \"C\" {\n");
+    for st in &b.structs {
+        s.push_str(st);
+        s.push('\n');
+    }
+    if !b.structs.is_empty() {
+        s.push('\n');
+    }
+    for f in &b.functions {
+        if let Ok(d) = &f.result {
+            s.push_str(&format!("    {}\n", d));
+        }
+    }
+    s.push_str("}\n");
+    let mut last_enum = String::new();
+    for (name, value, e) in &b.constants {
+        if *e != last_enum {
+            s.push_str(&format!("\n// enum {}\n", e));
+            last_enum = e.clone();
+        }
+        s.push_str(&format!("pub const {}: Int32 = {}\n", name, value));
+    }
+    s
+}

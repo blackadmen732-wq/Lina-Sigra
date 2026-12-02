@@ -201,7 +201,12 @@ pub fn emit(p: &IrProgram) -> String {
         let _ = writeln!(out, "{}", d);
     }
     for x in &p.externs {
-        let _ = writeln!(out, "{}", e.c_declaration(x));
+        // the C library functions the runtime already declares (`pow`, `sin`, ...) keep that
+        // declaration: LLVM allows a function to be declared once
+        let decl = e.c_declaration(x);
+        if !RUNTIME_DECLS.contains(&format!("@{}(", x.symbol)) && !e.decls.iter().any(|d| d.contains(&format!("@{}(", x.symbol))) {
+            let _ = writeln!(out, "{}", decl);
+        }
     }
     out.push_str(&e.globals);
     out.push_str(&e.funcs);

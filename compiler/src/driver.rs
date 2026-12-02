@@ -94,6 +94,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("graph") => cmd_graph(&args[1..]),
         Some("impact") => cmd_impact(&args[1..]),
         Some("deadcode") => cmd_deadcode(&args[1..]),
+        Some("bind") => cmd_bind(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("gate") => cmd_gate(&args[1..]),
         Some("task") => cmd_task(&args[1..]),
@@ -271,6 +272,69 @@ fn cmd_impact(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// `sigra bind HEADER.h [-o OUT.sg] [-I DIR] [-D NAME] [-- CLANG ARGS]`: Sigra Bridge
+/// declarations from a C header.
+fn cmd_bind(args: &[String]) -> i32 {
+    let usage = "usage: sigra bind HEADER.h [-o OUT.sg] [--all] [-I DIR] [-D NAME[=VALUE]] [-- MORE CLANG ARGUMENTS]\n  --all  also bind what the headers it includes declare";
+    let (mut header, mut out, mut clang, mut all) = (None::<PathBuf>, None::<PathBuf>, Vec::<String>::new(), false);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--" => {
+                clang.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "-o" => take_value(args, &mut i, a).map(|v| out = Some(PathBuf::from(v))),
+            "--all" => {
+                all = true;
+                Ok(())
+            }
+            "-I" | "-D" => take_value(args, &mut i, a).map(|v| clang.push(format!("{}{}", a, v))),
+            s if s.starts_with("-I") || s.starts_with("-D") => {
+                clang.push(s.to_string());
+                Ok(())
+            }
+            s if s.starts_with('-') => Err(format!("unknown option `{}`", s)),
+            s if header.is_none() => {
+                header = Some(PathBuf::from(s));
+                Ok(())
+            }
+            s => Err(format!("unexpected argument `{}`", s)),
+        };
+        if let Err(e) = r {
+            eprintln!("sigra: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    let Some(header) = header else {
+        eprintln!("{}", usage);
+        return 2;
+    };
+    let bindings = match crate::bind::read(&header, &clang, all) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("sigra: {}", e);
+            return 1;
+        }
+    };
+    let text = crate::bind::render(&bindings);
+    let bound = bindings.functions.iter().filter(|f| f.result.is_ok()).count();
+    let skipped = bindings.functions.len() - bound;
+    match out {
+        Some(p) => {
+            if let Err(e) = std::fs::write(&p, &text) {
+                eprintln!("sigra: cannot write {}: {}", p.display(), e);
+                return 1;
+            }
+            eprintln!("sigra: wrote {} ({} functions bound, {} skipped, {} structs, {} constants)", p.display(), bound, skipped, bindings.structs.len(), bindings.constants.len());
+        }
+        None => print!("{}", text),
+    }
+    0
 }
 
 fn cmd_deadcode(args: &[String]) -> i32 {

@@ -122,6 +122,7 @@ cd compiler && cargo build --release
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, and which types each function uses |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
 | `sigra deadcode [--json] FILE` | What can be deleted or narrowed (including `uses` clauses broader than needed), with a confidence |
+| `sigra bind [--all] HEADER.h [-o OUT.sg]` | Sigra Bridge declarations from a C header, read by clang; what cannot be bound yet is listed with the reason |
 | `sigra index [--check] FILE` | All of this in one deterministic file (`.sigra/index.json`), and whether it is current |
 | `sigra task init / check` | The stop protocol: a task names the tests that define "done"; `check` says DONE, CONTINUE or STOP |
 | `sigra gate [--test] [--base REV] FILE` | What a change did since a git revision, and a pass or fail verdict: failing tests fail it; new permissions, foreign code, weakened contracts and edited or deleted tests must be approved |

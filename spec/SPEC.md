@@ -915,6 +915,14 @@ eightbyte holding only floats, a general register otherwise), and a larger one i
 test suite compares Sigra's foreign declarations with clang's for hundreds of random structs and
 round-trips values through C.
 
+*(0.4)* `sigra bind HEADER.h` writes these declarations from a C header: clang reads the header,
+so includes, macros and typedefs resolve as in C. Functions, the structs they use and enum
+constants are translated; a pointer to numbers followed by an integer becomes a `List`, a pointer
+to a struct a `mut` parameter, and a returned `char *` an `Option<String>`. What has no Bridge
+shape yet (function pointers, `void *`, opaque structs, unions, arrays, variadic functions) is
+listed with the reason. A header does not say what a function does, so the generated declarations
+state no effects; adding `uses` clauses is the reader's job (§9).
+
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
 **trust boundary**: the compiler cannot check the foreign code, so a declaration must state the
 foreign function's effects truthfully. Every foreign function reachable from `main` is listed by
