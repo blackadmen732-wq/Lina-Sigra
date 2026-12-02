@@ -1,128 +1,200 @@
-# Lina Sigra: the full plan, top to bottom
+# Lina Sigra: the plan
 
-Goal: turn the preview into a complete, trustworthy language with three parts that share one dictionary:
+Goal: make Lina Sigra a compiled, statically typed systems language that is fast and memory-safe,
+whose effects are visible and enforced, and whose compiler is the source of truth for both people
+and AI agents. The reasons behind the design are in [`docs/DESIGN.md`](docs/DESIGN.md). The rules
+of the language are in [`spec/SPEC.md`](spec/SPEC.md).
 
-| Part | Job | Who runs it |
+Three rules apply to every milestone:
+
+1. **Each milestone ends with something that works and is tested.** Nothing moves on with
+   failing tests, and every language rule has conformance cases.
+2. **No claim without a measurement.** Performance, safety and "easier for agents" claims wait
+   for a benchmark that anyone can rerun.
+3. **Core stands on its own.** The language, compiler and runtime never depend on an AI model,
+   on ROS or on any one protocol. Those are tracks built on top of Core.
+
+## Where it stands (2026-12-02)
+
+The 0.3 foundation is built and tested. Python is no longer on the execution path.
+
+| Area | State |
+| --- | --- |
+| Language | Draft 0.3 specification: static types with local inference, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
+| Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
+| Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects` |
+| Sigra Bridge | Step 1: `extern "C"` calls with `Int`, `Float` and `Bool` into C, C++ and Rust, tested |
+| Tests | 16 unit tests, 370 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, and 26 tests of the 0.2 preview |
+| Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
+| License | Apache-2.0, with a DCO sign-off for contributions |
+
+## Track A: Lina Sigra Core
+
+### 0.3 "foundation" (done on this branch)
+
+- Audit of the 0.2 code, design rationale, draft specification.
+- The compiler pipeline and runtime described above, with panics that name the source location
+  and exit with status 101.
+- Conformance suite, fuzzing, benchmark lab, examples.
+- **Still to do before 0.3 is released:** owner review and merge; tests running on every push
+  (blocked on GitHub Actions billing, see Owner actions); a tagged release with prebuilt
+  binaries for Linux x86-64.
+
+### 0.4 "real programs"
+
+Ordered by the owner's priorities: types and compiler first, then interop, then the agent
+interface.
+
+1. **Sized numbers:** `Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, with explicit conversions
+   (spec §15.1).
+2. **Standard library:** files behind `fs.read`/`fs.write`/`fs.delete`, dates and durations,
+   maps and sets, list concatenation (`extend`), a string builder, environment variables.
+3. **Sigra Bridge step 2:** strings and byte buffers across the C ABI, structs with C layout,
+   raw pointers inside `unsafe { }` (every unsafe block states its effects), callbacks, and a
+   binding generator that reads C headers. Rust through `extern "C"`, C++ through C shims.
+   Compatibility tests for every supported shape run in the test suite.
+4. **The costs the benchmarks found:** a specialised sort per element type, formatting
+   straight into the destination string, opt-in wrapping arithmetic for proven-safe hot loops.
+   Each fix ships with before and after numbers.
+5. **Projects and tools:** a project file (`sigra.toml`), `sigra test` (with `--json`),
+   `sigra fmt`, multi-file builds with caching.
+6. **Documentation:** a tutorial built around the Black Fox desk example.
+
+**Done when:** a multi-module program reads a file, calls a C library and a Rust library through
+the Bridge, passes `sigra test`, and the benchmark lab shows no regressions.
+
+### 0.5 "references, regions and concurrency"
+
+- First-class references with lifetimes inferred inside functions and declared only at API
+  boundaries (spec §15.2).
+- Regions (`region r { ... }`), shipped with the allocation benchmark that justifies them.
+- Structured concurrency (`scope { spawn ... }`) on the same ownership rules, with multithreaded
+  benchmarks.
+- A WebAssembly backend and an IR interpreter (for replay and testing), both from Sigra IR.
+
+### Later in Core
+
+Verification of contracts (static proof of simple `requires`/`ensures`), a debugger, debug
+information, incremental compilation, more targets (ARM64, then microcontrollers for Track B).
+
+## Track D: developer platform and agent tools
+
+The compiler is the source of truth: agents read facts from it instead of guessing. The order
+follows the owner's latest direction: understand the code first, then gate changes, then review
+and repair. The principle for every tool: **understand before changing, change only what is
+necessary, verify before declaring success, stop when the objective is achieved.**
+
+| Step | What | State |
 | --- | --- | --- |
-| **Sigra Code** | General programs: learning, scripts, voice coding | People |
-| **Sigra Rules** | Bot decisions: locked box, receipts, replay | Bots and AI agents |
-| **Sigra Wire** | Exact messages between agents | Machines |
+| D1 | Agent interface: JSON diagnostics with fixes, `explain`, `inspect`, `effects`, `fix` | Done (0.3) |
+| D2 | **Sigra Code Intelligence:** `sigra symbols --json`, a call and dependency graph (`inspect` already gives callers, callees and reachability), a persistent project index, dead-code reports with a deletion confidence (W0801 is the start) | Next |
+| D3 | **Quality Gate (Sigra Gate):** one command that runs checks, tests and contracts and reports the change in permissions between two versions ("this change adds `net.connect`"), plus a change budget (files and lines touched against the stated task) | After D2 |
+| D4 | **Stop protocol:** a task carries acceptance tests; the agent loop stops when they pass, and "no change needed" is a valid result. The agent benchmark includes tasks where the right answer is to do nothing | After D3 |
+| D5 | **Repair engine:** locate the fault from the failing test and the graph, propose the smallest patch, verify it with the Gate, stop. The approach of AutoCodeRover and Agentless, with `cargo fix`-style machine-applicable fixes as the first tier | After D4 |
+| D6 | **PR Guardian:** reviews a pull request with the compiler's facts (new effects, changed contracts, ownership errors, test results) and explains bugs. Runs as a GitHub integration; it never merges or pushes without a person's approval | After D5 |
+| D7 | Language server, VS Code extension, package manager, localized diagnostics (Spanish first, keyed by error code) | Alongside |
 
-Each phase ends with something that works and is tested. Nothing moves on with failing tests.
+The **agent benchmark** gives the same coding tasks to agents in Sigra, Rust, C++ and Python and
+measures compile rate, hidden-test pass rate, repair rounds, tokens, and whether the agent stops
+when nothing needs changing. "Easier for agents" is claimed only if it shows that.
 
-## Where it stands (Nov 21, 2026)
+Tools in this track study open projects (SWE-agent, AutoCodeRover, Agentless, Semgrep,
+OpenReviewer and open-weight code models) through their published papers, code and licenses.
+They never use proprietary model weights or private source code without permission.
 
-- 16 tests pass. Coverage: parser 87%, interpreter 80%, wire 76%, packets 95%.
-- Stress test: 6,000 random broken programs and 4,000 random broken messages, with zero raw crashes.
-- Escape attempts (Python, files, internals) are all refused.
-- Licence AGPL-3.0, copyright Jahf Mark Aldonza; trademark notice in the README.
+## Track C: Sigra Intelligence Fabric
 
-## Every known problem
+Models make judgments; code makes decisions. A model call returns a typed value that the program
+checks, and the decision is ordinary, testable, replayable code.
 
-| # | Problem | Part | Phase |
-| ---: | --- | --- | ---: |
-| 1 | Can't join text and a number (`"risk " + 5` is an error) | Code | 1, fixed |
-| 2 | No length of a list or text | Code | 1, fixed |
-| 3 | Lists can't be joined (`[1] + [2]`) | Code | 1, fixed |
-| 4 | Limits are fixed (10,000 steps), too small for real programs, and the host can't set them | Code | 1, fixed |
-| 5 | A user function can take a name the language needs later | Code | 1, fixed |
-| 6 | No version number or `--version` | All | 1, fixed |
-| 7 | The stress test isn't part of the test suite | All | 1, fixed |
-| 8 | No `stop` / `next` inside loops | Code | 2 |
-| 9 | Lists hold only simple values; no records (name → value) | Code | 2 |
-| 10 | No declared input types: a price sent as text reaches a rule expecting a number | Code + Rules | 2 |
-| 11 | No modules: a big project can't be split into files | Code | 2 |
-| 12 | `es` and `o` mean different things in Code and Rules | Code + Rules | 2 |
-| 13 | Error messages are English only | Code | 2 |
-| 14 | `risa` (read) only gives text, so numbers from input need converting | Code | 2 |
-| 15 | No error handling (`try`) | Code | 2 |
-| 16 | The interpreter has never had an outside security review | Code | 3 |
-| 17 | The Rules engine lives in EdgeBot, while Code and Wire live here, with two copies of the codec | Rules + Wire | 3 |
-| 18 | Receipts aren't chained or signed | Rules | 3 |
-| 19 | Replay isn't run daily, and there's no approval step before a rule goes live | Rules | 3 |
-| 20 | Rules can't use time windows ("in the last 30 days"), amounts or lists | Rules | 3 |
-| 21 | Wire checks damage, not who sent a message, whether it's old, or whether it's a repeat | Wire | 4 |
-| 22 | Wire is text, so it isn't actually small | Wire | 4 |
-| 23 | `pesa` builds a packet but can't send or receive one | Wire | 4 |
-| 24 | No shared table and no router choosing 1–2 desks | Wire | 4 |
-| 25 | The decoder lower-cases words and drops punctuation | Wire | 4 |
-| 26 | Can't be installed with `pip`, and there's no `sigra` command | All | 5 |
-| 27 | No written specification of the grammar | All | 5 |
-| 28 | No tutorial and no website | All | 5 |
-| 29 | No editor colours (VS Code) | All | 5 |
-| 30 | No automatic tests on GitHub (GitHub Actions billing is blocked) | All | 5 |
-| 31 | No contributor agreement and no security policy | All | 5 |
-| 32 | Dictionary is 353 words, with no process for adding words | All | 5 |
-| 33 | Voice mode not built | Code | later |
-| 34 | Trademark only claimed, not registered | Owner | owner |
+| Step | What |
+| --- | --- |
+| C1 | **Typed judgments (Sigra Judge):** a model call returns a declared type, such as a choice from an enum, a score in a range or a yes/no, validated before the program sees it. It runs under `uses model`, with existing model providers first |
+| C2 | **Decision records and replay:** effect results, including model outputs, are recorded; replay reruns a decision exactly. Records are hash-chained and signed by the host (old problems #18, #19) |
+| C3 | **Grants and budgets at run time:** limits on tokens, money and time; narrowing a grant, such as `fs.read` for one directory only |
+| C4 | **Model router:** picks a model per judgment by measured accuracy and cost. Its own overhead is measured, not assumed |
+| C5 | **Work graph:** tasks with dependencies, owners and verification steps, built on C1 to C4 |
+| C6 | **Sigra Intelligence models:** an own model family only after C1 to C5 produce verified data. Training data is used only with consent |
 
-## Phase 0: owner actions (blockers)
+**Sigra Rules** (bot decisions with receipts and replay, from the 0.2 plan) become ordinary Sigra
+functions with contracts, running on C1 and C2, instead of a separate engine.
 
-- Fix GitHub Actions billing, so EdgeBot tests and deploys again.
-- Merge EdgeBot PR #35 (Decision Replay onto `main`).
-- Decide whether to register the trademark (USPTO, about $350 per class).
+**Sigra Wire** (the Eldorian message codec) stays a protocol component. It is ported from Python
+to a Sigra library, keeps its format, and uses the registry byte-for-byte as EdgeBot does.
 
-## Phase 1, v0.2 "usable": fix what a first program runs into (DONE Nov 21, 2026)
+## Track B: Sigra Robotics and embedded
 
-- `letra(x)`: a number (or true/false/nothing) as text, so `"risk " + letra(91)` works. The `+` stays strict: text joins only with text.
-- `lorga(x)`: the length of a list or a text.
-- `[1, 2] + [3]` joins lists, under the same size limits.
-- Built-in names can't be redefined by `fora`.
-- `run()` takes `steps`, `output` and `depth` limits from the host. The defaults stay safe.
-- `VERSION` and `python3 sigra.py --version`.
-- The stress test becomes part of the suite (fixed seed, so it's repeatable).
-- **Done when:** all tests pass, the examples print totals on one line, and coverage is at least 85% everywhere.
-- **Result:** 26 tests pass. Coverage: wire 98%, parser 95%, packets 95%, interpreter 91% (94% overall). The stress
-  tests (3,000 broken programs and 3,000 broken messages) are in the suite, and the desk example prints
-  "days paused: 1 of 5".
+Separate packages built on Core. ROS is never a dependency of Core.
 
-## Phase 2, v0.3 "real programs": types, records, modules
+1. `sigra-ros2`: a ROS 2 client library through `rcl`, on Sigra Bridge.
+2. Physical-quantity types (units checked at compile time).
+3. A real-time profile: no allocation in marked functions, bounded loops, deadline monitoring.
+   This gives bounded behaviour, not certification.
+4. Actuator effects (`uses actuator.motor`) so a program's physical authority is visible, and a
+   digital twin that replays recorded runs.
+5. Embedded targets: a runtime without the C library, cross-compiled through LLVM.
 
-- `stop` / `next` in loops, using real dictionary words (proposed, then owner-approved).
-- Records: `desk es {risk: 91, name: "fox"}`, with `desk.risk`.
-- Declared types on function inputs and outputs: `fora decide toma risk: numbra -> letra`. Mismatches are caught before running, pointing at the line.
-- Modules: `uza "risk.sg"` loads another file's functions. No file access beyond the program's own folder.
-- One shared word table for Code and Rules. In Code `es` stays "store"; in Rules the comparison uses `=` the same way, and the old Rules form is still accepted, with a warning.
-- Errors in both languages: `linea 4: falta valor despues de sava` / `line 4: missing a value after sava`.
-- `try`-style error handling, with a dictionary word.
-- **Done when:** a multi-file example with types runs, every type mismatch in the test set is caught before running, and coverage is at least 90%.
+## Every known problem from the 0.2 plan
 
-## Phase 3, v0.4 "safe for agents": one Rules engine, signed receipts
+None is dropped. Status as of 2026-12-02:
 
-- Move the Rules engine into this repo as `sigra.rules`. EdgeBot installs it instead of keeping copies.
-- An outside security review of the interpreter and Rules engine (a person, plus a deeper fuzzing run). The sandbox claim changes only after the review.
-- Receipts: each one carries the hash of the previous one and a host signature. The key lives in host secrets, never in code.
-- Replay before promotion: a rule change can't go live without a replay report and an approval record (who proposed it, who approved it, when).
-- Rules facts: amounts with units, dates, "in the last N days", simple totals.
-- **Done when:** EdgeBot's nightly desk runs on `sigra.rules`, a tampered receipt fails verification, and a rule change without an approval is refused.
+| # | Problem (0.2 plan) | Now |
+| ---: | --- | --- |
+| 1 | Can't join text and a number | Fixed in 0.2; in 0.3, f-strings and `to_string()` (`+` stays strict) |
+| 2 | No length of a list or text | Fixed in 0.2; `len()` in 0.3 |
+| 3 | Lists can't be joined | Fixed in the 0.2 preview; in 0.3, `extend` comes with the 0.4 standard library |
+| 4 | Fixed step limits the host can't set | Fixed in 0.2; native code has no step limits, and host budgets come in C3 |
+| 5 | A user function can take a name the language needs | Fixed; 0.3 reserves planned keywords (E0207) |
+| 6 | No version number | Fixed; `sigra --version` |
+| 7 | Stress test not in the suite | Fixed; fuzzing runs in `cargo test` |
+| 8 | No `stop`/`next` in loops | Fixed; `break`/`continue` |
+| 9 | No records | Fixed; structs and enums |
+| 10 | No declared input types | Fixed; static types |
+| 11 | No modules | Fixed; `import`, `pub` |
+| 12 | `es` and `o` mean different things in Code and Rules | Resolved by design: code uses familiar keywords, Rules become Sigra functions (Track C), Eldorian words stay in Wire and the registry |
+| 13 | Error messages are English only | Open: D7, localized diagnostics keyed by the stable error codes |
+| 14 | Input arrives only as text | Fixed; `parse_int`, `parse_float` |
+| 15 | No error handling | Fixed; `Result`, `Option`, `?` |
+| 16 | No outside security review | Open: owner action before any sandbox claim |
+| 17 | Rules engine lives in EdgeBot, with two copies of the codec | Open: Track C (Rules as Sigra functions, Wire as a Sigra library) |
+| 18 | Receipts not chained or signed | Open: C2 |
+| 19 | Replay not run daily, no approval step | Open: C2 and the D3 Gate |
+| 20 | Rules can't use time windows, amounts or lists | Lists and amounts done in 0.3; dates and durations in the 0.4 standard library |
+| 21 | Wire doesn't check sender, age or repeats | Open: Wire |
+| 22 | Wire is text, so not small | Open: Wire binary form, measured |
+| 23 | `pesa` can't send or receive | Open: Wire transport under the `net` effects |
+| 24 | No shared table or router | Open: C4 router; the shared table on Wire |
+| 25 | Decoder lower-cases words and drops punctuation | Open: Wire |
+| 26 | No install and no `sigra` command | `sigra` command done; prebuilt release binaries with the 0.3 release |
+| 27 | No written specification | Done: `spec/SPEC.md`, draft 0.3 |
+| 28 | No tutorial or website | Open: tutorial in 0.4, website later |
+| 29 | No editor support | Open: D7 |
+| 30 | No automatic tests on GitHub | Open: owner action (Actions billing), then a workflow running `cargo test` |
+| 31 | No contributor agreement or security policy | `CONTRIBUTING.md` (DCO) and `SECURITY.md` done; whether to add a CLA is an owner decision |
+| 32 | Dictionary has no process for new words | Process in `CONTRIBUTING.md`; the registry has 440 entries, and the duplicate `starline` (4045 and 9018) awaits an owner decision |
+| 33 | Voice mode not built | Later, on top of the language server |
+| 34 | Trademark only claimed | Owner action |
 
-## Phase 4, v0.5 "agents talk": authenticated wire, shared table, router
+## Owner actions
 
-- Packets carry the sender, a time, a one-time number and a signature. Old, repeated or unsigned packets are refused.
-- A binary form, measured against plain text and JSON, with honest numbers in the README.
-- Case and punctuation preserved for unknown words.
-- `pesa` gets a pluggable transport (HTTP first). The host decides who may send what.
-- Shared table: desks post Lina sentences; the table combines them, weighted by proven value, and counts copies once.
-- Router: picks the 1–2 desks with the best record for the situation. Its own screening cost is measured, not assumed.
-- **Done when:** two processes exchange signed packets, a replayed or forged packet is refused, and the router's choice is logged as a Lina sentence.
-
-## Phase 5, v1.0 "a real language": spec, install, docs
-
-- A written spec of the grammar, the meaning of every keyword, and the wire format.
-- `pip install lina-sigra`, a `sigra` command, and version compatibility rules.
-- Tutorial and a small website, with the Black Fox desk as the worked example.
-- A VS Code extension with keyword colours and errors shown inline.
-- Tests run on every push (once Actions billing is fixed). Coverage at least 95%.
-- `CONTRIBUTING.md` with a contributor agreement (needed for selling separate licences), and `SECURITY.md`.
-- A dictionary process: new words are proposed, reviewed, approved by the owner, then frozen forever.
-- **Done when:** a stranger can install it, follow the tutorial, and build the desk example without help.
-
-## Later
-
-- Voice mode: speak a program, see what was heard, confirm, run.
-- More dictionary words (banking, time), each through the dictionary process.
+- Review this branch and merge it.
+- Fix GitHub Actions billing, so tests run on every push here and in EdgeBot; merge EdgeBot
+  PR #35 (Decision Replay).
+- Have a lawyer review the relicensing to Apache-2.0 (any past contributor's consent) and decide
+  between the DCO and a CLA.
+- Publish a contact address for the Code of Conduct and for security reports.
+- Decide on trademark registration (USPTO, about $350 per class).
+- Decide on the `starline` duplicate in the registry, together with EdgeBot.
+- Set the consent policy for any data used to train Sigra Intelligence models.
 
 ## Honest limits
 
-- The interpreter is written in Python and walks its own tree, so it's slow next to real languages. That's fine for rules and small programs, not for heavy number crunching.
-- Being correct and safe doesn't make people use it. Adoption depends on the Black Fox proof and the demo.
+- Sigra is young. It has no package ecosystem yet, and models have seen far less Sigra than
+  Rust or Python.
+- Checked arithmetic costs time in tight integer recursion (about 1.9× C++ on `fib`). Sorting
+  and string formatting are slower than C++ and Rust today.
+- Borrows are scoped: references cannot be stored in structs yet, so some data structures need
+  indices instead of pointers until 0.5.
+- No concurrency yet. Tested on Linux x86-64 only; building programs needs clang.
+- Effects make a program's authority visible and enforced by the compiler. They are not a
+  sandbox until the runtime has had an outside review.

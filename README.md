@@ -1,36 +1,158 @@
 # Lina Sigra
 
-Lina Sigra is becoming an independent, compiled, statically typed systems language. This branch
-is the 0.3 foundation work: see `docs/AUDIT.md` for the audit of the existing code.
+Lina Sigra is a compiled, statically typed systems language in which the effects a function can
+have on the world are part of its type. Memory is managed by ownership with scoped borrows: no
+garbage collector, no reference counting, no lifetime annotations. Programs compile through Sigra's
+own intermediate representation and LLVM to native executables.
 
-The original Sigra Code 0.2 preview (Python interpreter, Sigra Wire codec and the word registry)
-now lives, unchanged and runnable, in [`preview/`](preview/README.md):
+The compiler is written for two readers: people and AI agents. Every diagnostic has a stable code,
+a precise location and, where possible, a fix that a tool can apply. `sigra check --json` reports
+them as data, so an agent learns facts from the compiler instead of guessing.
 
-    cd preview
-    python3 sigra.py examples/sela.sg
-    python3 -m unittest discover -s tests
+**Status: 0.3, an early compiler.** The language follows a [draft specification](spec/SPEC.md)
+and may change before 1.0.
+
+```sigra
+struct Account {
+    owner: String,
+    balance: Int,
+}
+
+impl Account {
+    fn withdraw(mut self, amount: Int) -> Result<Int, String>
+        requires amount > 0
+        ensures self.balance >= 0
+    {
+        if amount > self.balance {
+            return Err(f"{self.owner} has only {self.balance}")
+        }
+        self.balance -= amount
+        Ok(self.balance)
+    }
+}
+
+fn main() uses console {
+    var account = Account { owner: "fox", balance: 100 }
+    for amount in [30, 90] {
+        match account.withdraw(amount) {
+            Ok(left) => println(f"withdrew {amount}, {left} left")
+            Err(e) => println(f"refused: {e}")
+        }
+    }
+}
+```
+
+`withdraw` takes `mut self`, so it may change the account, which must therefore be a `var`. It
+states what it requires and guarantees, and those contracts are checked at run time. It has no `uses`
+clause, so it cannot print, read files or touch the network. `main` declares `uses console`, and
+the compiler rejects any function that performs an effect it has not declared.
+
+## What the language gives you
+
+- **Memory safety without a collector.** Every value has one owner. Parameters borrow by default;
+  a parameter that may change its argument is declared `mut` and passed as `mut x`, so the call
+  site shows it. The compiler rejects use after move, aliasing of mutable arguments and changes to
+  a list while it is being iterated over.
+- **Visible authority.** Effects such as `console`, `fs.read`, `fs.delete`, `net.connect` and
+  `model` are declared in signatures and checked through every call. Reading files never implies
+  deleting them. `sigra effects app.sg` prints everything a program can touch, and `sigra run`
+  grants only `console` unless told otherwise.
+- **No undefined behaviour in safe code.** Integer overflow, out-of-bounds indexing and failed
+  contracts stop the program with a message naming the source location. Evaluation order and
+  float printing are defined.
+- **Familiar syntax.** Braces, `fn`, `let`/`var`, `match`, `Option`/`Result` with `?`, generics with
+  bounds, f-strings. No semicolons, no null, no exceptions.
+- **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries (Sigra Bridge,
+  step 1: scalar arguments).
+
+## Quick start
+
+You need Rust (to build the compiler) and clang (the compiler's backend). Sigra is tested on
+Linux x86-64.
+
+```bash
+cd compiler && cargo build --release
+```
+
+```bash
+./target/release/sigra run ../examples/hello.sg
+```
+
+| Command | What it does |
+| --- | --- |
+| `sigra run FILE [ARGS]` | Compile and run. `--allow fs.read,clock` or `--allow-all` grants effects |
+| `sigra build [-o OUT] FILE` | Build an executable. `--emit-ir` and `--emit-llvm` print the intermediate forms; `--link` passes a library to the linker |
+| `sigra check [--json] FILE` | Report errors and warnings, with fixes |
+| `sigra fix FILE` | Apply the machine-applicable fixes |
+| `sigra explain E0501` | Explain an error code (`--list` lists them all) |
+| `sigra inspect [--json] FILE [NAME]` | Signatures, effects, contracts, callers and callees |
+| `sigra effects [--json] FILE` | The program's effect footprint, per function |
+
+Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && cargo test --release`.
+
+## Status in numbers
+
+- **Tests:** 370 conformance programs (valid and invalid, each with its expected output or exact
+  error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
+- **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
+  clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer
+  recursion, sorting and string formatting; [`benchmarks/README.md`](benchmarks/README.md) explains
+  why and what will fix it. We make no claim to be faster than C++ or Rust.
+- **Size:** executables of about 32 KiB; builds of a benchmark take about 0.1 s.
+
+## Repository
+
+| Path | Contents |
+| --- | --- |
+| [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.3) |
+| [`docs/DESIGN.md`](docs/DESIGN.md) | Why the language is designed this way |
+| [`docs/AUDIT.md`](docs/AUDIT.md) | Audit of the 0.2 preview and what was kept |
+| [`PLAN.md`](PLAN.md) | The roadmap: Core, developer tools, Intelligence Fabric, Robotics |
+| `compiler/` | The compiler, in Rust, without third-party dependencies |
+| `runtime/` | The C runtime linked into every program |
+| `stdlib/` | The prelude (`Option`, `Result`), written in Sigra |
+| `tests/conformance/` | The conformance suite |
+| `examples/` | Example programs with their expected output |
+| `interop/` | Sigra Bridge examples in C, C++ and Rust |
+| `benchmarks/` | The benchmark lab: Sigra, Rust, C++, Go and Python |
+| [`preview/`](preview/README.md) | The original 0.2 preview: Python interpreter, Sigra Wire and the word registry |
+
+The 0.2 preview still runs and keeps its tests:
+
+```bash
+cd preview && python3 -m unittest discover -s tests
+```
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions are signed off under the Developer
+Certificate of Origin. Report security problems privately, as described in
+[`SECURITY.md`](SECURITY.md). Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
 Copyright (c) 2026 Jahf Mark Aldonza.
 
-Licensed under the Apache License, Version 2.0; see `LICENSE` and `NOTICE`. In short, you may use, change and
-share this code, including in commercial and closed-source products, provided you keep the copyright and
-license notices and mark files you changed. The license includes an express patent grant. Programs you write in
-Sigra and compile with this compiler are yours, under any license you choose.
+Licensed under the Apache License, Version 2.0; see `LICENSE` and `NOTICE`. In short, you may use,
+change and share this code, including in commercial and closed-source products, provided you keep
+the copyright and license notices and mark files you changed. The license includes an express
+patent grant. Programs you write in Sigra and compile with this compiler are yours, under any
+license you choose.
 
 Contributors keep the copyright in their contributions and license them under the same terms; see
 `CONTRIBUTING.md`.
 
-License history: until 2026-12-01 this repository was published under AGPL-3.0-only (and briefly under MIT).
-Copies obtained under those licenses keep those terms. From 2026-12-01 the repository is licensed under
-Apache-2.0.
+License history: until 2026-12-01 this repository was published under AGPL-3.0-only (and briefly
+under MIT). Copies obtained under those licenses keep those terms. From 2026-12-01 the repository
+is licensed under Apache-2.0.
 
-This covers this repository only (the compiler, runtime, standard library, specification, Sigra Wire, the word
-registry and the preview). EdgeBot, its strategies and its Decision Replay are not part of it.
+This covers this repository only (the compiler, runtime, standard library, specification, Sigra
+Wire, the word registry and the preview). EdgeBot, its strategies and its Decision Replay are not
+part of it.
 
 ## Trademark
 
-"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza. The Apache License does not
-grant permission to use these names (section 6): a changed version must not be presented as the official
-Lina Sigra.
+"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza. The Apache License
+does not grant permission to use these names (section 6): a changed version must not be presented
+as the official Lina Sigra.

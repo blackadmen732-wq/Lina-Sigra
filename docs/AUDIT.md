@@ -130,4 +130,4 @@ The 34 problems listed in the old `PLAN.md` are mapped into the new roadmap. Non
   declared types, #11 modules, #14 typed input parsing (`parse_int`), #15 error handling
   (`Result` and `?`), #27 written grammar spec.
 - **Moved to their component's track in the new PLAN:** Rules #12, #16–#20; Wire #21–#25;
-  ecosystem #26, #28–#32; voice #33; owner #34.
+  ecosystem #13 (translated diagnostics), #26, #28–#32; voice #33; owner #34.

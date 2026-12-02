@@ -16,12 +16,13 @@ Sigra is organised as four tracks around one core:
 
 | Track | What it is | Depends on |
 | --- | --- | --- |
-| **A. Lina Sigra Core** | The language: compiler, type system, memory model, runtime, standard library | Nothing |
-| **B. Sigra Robotics** | ROS 2 client library through `rcl`, physical-quantity types, real-time profile | Core |
-| **C. Sigra Intelligence Fabric** | Capabilities, typed tools, budgets, Code-Mode-style execution, decision replay | Core |
-| **D. Developer ecosystem** | Agent interface, formatter, language server, package manager, debugger, benchmark lab | Core |
+| **A. Lina Sigra Core** | The language: compiler, type system, memory model, runtime, standard library, and Sigra Bridge (interop with C, C++ and Rust through the C ABI) | Nothing |
+| **B. Sigra Robotics** | ROS 2 client library through `rcl`, physical-quantity types, real-time profile, embedded targets | Core |
+| **C. Sigra Intelligence Fabric** | Typed judgments from models, capabilities and budgets, Code-Mode-style execution, decision records and replay | Core |
+| **D. Developer ecosystem** | Agent interface, code intelligence, quality gate, repair and PR review tools, formatter, language server, package manager, debugger, benchmark lab | Core |
 
-**Sigra Wire** (the Eldorian message codec) is a protocol component used by Track C.
+**Sigra Wire** (the Eldorian message codec) is a protocol component used by Track C. The order of
+work in each track is in [`PLAN.md`](../PLAN.md).
 
 Two rules keep the tracks honest:
 
@@ -111,7 +112,7 @@ of learning Rust and of generating correct Rust with a model.
 | --- | --- | --- |
 | **First-class references** (stored in structs, returned from functions) | 0.5: `ref` types with lifetimes inferred inside a function and declared only at API boundaries | Scoped borrows cover the overwhelming majority of code. First-class references are the expensive part of Rust's design, so we add them only where benchmarks or real APIs (iterators, zero-copy parsers) show they are needed. |
 | **Regions** (arena allocation) | 0.5: `region r { ... }` allocates values that are all freed together when the block ends. References into a region use the same scoping rules. | It is not obviously faster, so it ships with the benchmark that justifies it (allocation-heavy workloads in `benchmarks/`). |
-| **`unsafe` and the C ABI** | 0.4: `extern fn` declarations, raw pointers inside `unsafe { }`, layout control (`#[repr(C)]`-style) | This is the escape hatch for hardware, OS interfaces, ROS 2's `rcl` and existing C/C++/Rust libraries. Unsafe code must state its effects; the declaration is the trust boundary. |
+| **`unsafe` and the C ABI** | 0.3 has `extern "C"` blocks for `Int`, `Float` and `Bool` arguments (Sigra Bridge, step 1). 0.4: strings and buffers, raw pointers inside `unsafe { }`, layout control (`#[repr(C)]`-style) | This is the escape hatch for hardware, OS interfaces, ROS 2's `rcl` and existing C/C++/Rust libraries. Unsafe code must state its effects; the declaration is the trust boundary. |
 | **Concurrency** | 0.5: structured concurrency (`scope { spawn ... }`). Tasks receive owned values or read-only borrows that outlive the scope. | Without shared mutable references there are no data races to prevent. Shared mutable state needs explicit synchronisation types. |
 
 ### Alternatives considered
@@ -153,7 +154,8 @@ source (.sg)
                 ownership & borrow checking -> effect checking
   -> ir         lowering to Sigra IR: typed, monomorphic,              compiler/src/ir
                 explicit temporaries, moves and drops
-  -> optimizer  passes on Sigra IR (constant folding, dead code)      compiler/src/optimizer
+  -> optimizer  passes on Sigra IR (constant propagation and          compiler/src/optimizer
+                folding, branch folding, dead code)
   -> backend    Sigra IR -> LLVM IR -> clang/LLVM -> native code       compiler/src/backend
   + runtime     small C runtime: allocation, String/List, panics       runtime
 ```
