@@ -39,11 +39,13 @@ pub struct Options {
     pub max_candidates: usize,
     /// How many of the most suspicious functions to change.
     pub max_functions: usize,
+    /// How long the search may take; it stops with what it has when the time is up.
+    pub time_limit: Option<Duration>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { test: testing::Options::default(), max_candidates: 300, max_functions: 5 }
+        Options { test: testing::Options::default(), max_candidates: 300, max_functions: 5, time_limit: None }
     }
 }
 
@@ -86,15 +88,40 @@ pub enum Outcome {
     DoesNotCompile(Vec<String>),
     /// A verified patch: the changes, the files as they would be, and what was tried.
     Patched { changes: Vec<Change>, files: BTreeMap<String, String>, tried: usize },
-    /// No change within the budget made every test pass.
-    NotFound { tried: usize, compiled: usize },
+    /// No change within the budget made every test pass; `out_of_time` when the time limit
+    /// stopped the search.
+    NotFound { tried: usize, compiled: usize, out_of_time: bool },
+}
+
+/// A test that failed before the repair.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub name: String,
+    pub module: String,
+    pub message: String,
+    pub file: String,
+    pub line: u32,
+}
+
+/// A change that makes some of the failing tests pass, and changes nothing else in the tests'
+/// results: verified on its own.
+#[derive(Clone, Debug)]
+pub struct Partial {
+    pub change: Change,
+    /// The failing tests it makes pass, by name.
+    pub fixes: Vec<String>,
 }
 
 pub struct Report {
     pub outcome: Outcome,
-    /// Tests that failed before (name, message).
-    pub failing: Vec<(String, String)>,
+    /// When no change makes every failing test pass: changes that fix some of them.
+    pub partial: Vec<Partial>,
+    /// Tests that failed before the repair.
+    pub failing: Vec<Failure>,
     pub tests: usize,
+    /// Tests that passed and were skipped before the repair.
+    pub passed: usize,
+    pub skipped: usize,
     pub suspects: Vec<Suspect>,
 }
 
@@ -134,33 +161,35 @@ pub fn repair(entry: &Path, opts: &Options) -> Result<Report, String> {
         let overlay: HashMap<PathBuf, String> = files.iter().map(|(p, t)| (PathBuf::from(p), t.clone())).collect();
         let messages: Vec<String> = diags.list.iter().filter(|d| d.is_error()).map(|d| crate::diag::render(&prog.sources, d)).collect();
         if changes.is_empty() {
-            return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing: Vec::new(), tests: 0, suspects: Vec::new() });
+            return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing: Vec::new(), tests: 0, passed: 0, skipped: 0, suspects: Vec::new(), partial: Vec::new() });
         }
         let (fixed, fdiags) = load(entry, &overlay)?;
         if fdiags.has_errors() {
-            return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing: Vec::new(), tests: 0, suspects: Vec::new() });
+            return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing: Vec::new(), tests: 0, passed: 0, skipped: 0, suspects: Vec::new(), partial: Vec::new() });
         }
         let tests = testing::tests_of(&fixed).len();
         if tests > 0 {
             let report = testing::run(&fixed, entry, &opts.test)?;
             if !report.passed() {
                 let failing = failing_of(&report);
-                return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing, tests, suspects: Vec::new() });
+                let (passed, skipped) = (report.count(Status::Pass), report.count(Status::Skip));
+                return Ok(Report { outcome: Outcome::DoesNotCompile(messages), failing, tests, passed, skipped, suspects: Vec::new(), partial: Vec::new() });
             }
         }
-        return Ok(Report { outcome: Outcome::Patched { changes, files, tried: 1 }, failing: Vec::new(), tests, suspects: Vec::new() });
+        return Ok(Report { outcome: Outcome::Patched { changes, files, tried: 1 }, failing: Vec::new(), tests, passed: tests, skipped: 0, suspects: Vec::new(), partial: Vec::new() });
     }
 
     // 2. run the tests, recording which functions each one runs
     if testing::tests_of(&prog).is_empty() {
-        return Ok(Report { outcome: Outcome::NoTests, failing: Vec::new(), tests: 0, suspects: Vec::new() });
+        return Ok(Report { outcome: Outcome::NoTests, failing: Vec::new(), tests: 0, passed: 0, skipped: 0, suspects: Vec::new(), partial: Vec::new() });
     }
     let mut topts = opts.test.clone();
     topts.coverage = true;
     let before = testing::run(&prog, entry, &topts)?;
     let tests = before.results.len();
+    let (passed, skipped) = (before.count(Status::Pass), before.count(Status::Skip));
     if before.passed() {
-        return Ok(Report { outcome: Outcome::NothingToDo, failing: Vec::new(), tests, suspects: Vec::new() });
+        return Ok(Report { outcome: Outcome::NothingToDo, failing: Vec::new(), tests, passed, skipped, suspects: Vec::new(), partial: Vec::new() });
     }
     let failing = failing_of(&before);
 
@@ -179,8 +208,16 @@ pub fn repair(entry: &Path, opts: &Options) -> Result<Report, String> {
     for s in suspects.iter().filter(|s| s.score > 0.0).take(opts.max_functions) {
         candidates.extend(changes_in(&prog, s.func));
     }
-    let (mut tried, mut compiled) = (0, 0);
+    let (mut tried, mut compiled, mut out_of_time) = (0, 0, false);
+    let was = verdicts(&before);
+    let mut partial: Vec<Partial> = Vec::new();
+    let mut covered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let started = std::time::Instant::now();
     for c in candidates.into_iter().take(opts.max_candidates) {
+        if opts.time_limit.map_or(false, |limit| started.elapsed() >= limit) {
+            out_of_time = true;
+            break;
+        }
         tried += 1;
         let Some(sf) = prog.sources.files.iter().find(|f| f.path == c.path) else { continue };
         let mut text = sf.text.clone();
@@ -198,14 +235,91 @@ pub fn repair(entry: &Path, opts: &Options) -> Result<Report, String> {
         let Ok(after) = testing::run(&patched, entry, &sopts) else { continue };
         if verdicts(&after) == want {
             let files: BTreeMap<String, String> = [(c.path.clone(), text)].into_iter().collect();
-            return Ok(Report { outcome: Outcome::Patched { changes: vec![c], files, tried }, failing, tests, suspects });
+            return Ok(Report { outcome: Outcome::Patched { changes: vec![c], files, tried }, failing, tests, passed, skipped, suspects, partial: Vec::new() });
+        }
+        // a partial fix: some failing tests pass now, and every other test does what it did
+        if let Some(fixes) = partial_fix(&was, &after) {
+            if fixes.iter().any(|f| !covered.contains(f)) {
+                covered.extend(fixes.iter().cloned());
+                partial.push(Partial { change: c, fixes });
+                if covered.len() == failing.len() {
+                    break;
+                }
+            }
         }
     }
-    Ok(Report { outcome: Outcome::NotFound { tried, compiled }, failing, tests, suspects })
+    // independent faults: the partial fixes together, when they cover every failing test
+    if partial.len() > 1 && covered.len() == failing.len() {
+        if let Some((changes, files)) = combine(&prog, &partial) {
+            let overlay: HashMap<PathBuf, String> = files.iter().map(|(p, t)| (PathBuf::from(p), t.clone())).collect();
+            if let Ok((patched, pdiags)) = load(entry, &overlay) {
+                let same_reach = || {
+                    let fp = crate::driver::footprint(&patched);
+                    fp.0 == footprint.0 && fp.1.len() == footprint.1.len()
+                };
+                if !pdiags.has_errors() && same_reach() {
+                    if let Ok(after) = testing::run(&patched, entry, &sopts) {
+                        if verdicts(&after) == want {
+                            return Ok(Report { outcome: Outcome::Patched { changes, files, tried }, failing, tests, passed, skipped, suspects, partial: Vec::new() });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Report { outcome: Outcome::NotFound { tried, compiled, out_of_time }, failing, tests, passed, skipped, suspects, partial })
 }
 
-fn failing_of(r: &TestReport) -> Vec<(String, String)> {
-    r.results.iter().filter(|t| t.status == Status::Fail).map(|t| (t.name.clone(), t.message.clone().unwrap_or_default())).collect()
+/// The failing tests that pass after a change, when every other test does what it did before.
+fn partial_fix(was: &[(String, Status)], after: &TestReport) -> Option<Vec<String>> {
+    let now: HashMap<String, Status> = verdicts(after).into_iter().collect();
+    let mut fixes = Vec::new();
+    for (name, before) in was {
+        let after = *now.get(name)?;
+        match (before, after) {
+            (Status::Fail, Status::Pass) => fixes.push(name.split_once("::").map_or(name.as_str(), |(_, n)| n).to_string()),
+            (Status::Fail, _) => {}
+            (b, a) if *b == a => {}
+            _ => return None,
+        }
+    }
+    if fixes.is_empty() {
+        None
+    } else {
+        Some(fixes)
+    }
+}
+
+/// The partial fixes applied together, when no two are on the same line: the changes and the
+/// changed files.
+fn combine(prog: &Program, partial: &[Partial]) -> Option<(Vec<Change>, BTreeMap<String, String>)> {
+    let mut by_path: BTreeMap<&str, Vec<&Change>> = BTreeMap::new();
+    for p in partial {
+        by_path.entry(p.change.path.as_str()).or_default().push(&p.change);
+    }
+    let mut files = BTreeMap::new();
+    for (path, mut cs) in by_path {
+        let text = &prog.sources.files.iter().find(|f| f.path == path)?.text;
+        let line = |at: usize| text[..at].matches('\n').count();
+        cs.sort_by_key(|c| c.lo);
+        if cs.windows(2).any(|w| line(w[0].hi) >= line(w[1].lo)) {
+            return None;
+        }
+        let mut new = text.clone();
+        for c in cs.iter().rev() {
+            new.replace_range(c.lo..c.hi, &c.replacement);
+        }
+        files.insert(path.to_string(), new);
+    }
+    Some((partial.iter().map(|p| p.change.clone()).collect(), files))
+}
+
+fn failing_of(r: &TestReport) -> Vec<Failure> {
+    r.results
+        .iter()
+        .filter(|t| t.status == Status::Fail)
+        .map(|t| Failure { name: t.name.clone(), module: t.module.clone(), message: t.message.clone().unwrap_or_default(), file: t.file.clone(), line: t.line })
+        .collect()
 }
 
 /// The machine-applicable fixes of the compile errors, as whole files, and the changes.
@@ -487,9 +601,16 @@ fn walk(x: &Expr, e: &mut dyn FnMut(&Expr), s: &mut dyn FnMut(&StmtKind)) {
     }
 }
 
-/// A unified diff of the changes, line by line.
+/// A unified diff of the verified patch, line by line.
 pub fn diff(report: &Report) -> String {
-    let Outcome::Patched { changes, .. } = &report.outcome else { return String::new() };
+    let Outcome::Patched { changes, .. } = &report.outcome else {
+        return String::new();
+    };
+    diff_changes(changes)
+}
+
+/// A unified diff of changes to the files on disk, one hunk per change.
+pub fn diff_changes(changes: &[Change]) -> String {
     let mut out = String::new();
     let mut by_path: BTreeMap<&str, Vec<&Change>> = BTreeMap::new();
     for c in changes {
@@ -523,8 +644,8 @@ impl Report {
         let mut out = String::new();
         if !self.failing.is_empty() {
             out.push_str(&format!("{} of {} tests fail:\n", self.failing.len(), self.tests));
-            for (name, msg) in &self.failing {
-                out.push_str(&format!("  {:?}: {}\n", name, msg));
+            for f in &self.failing {
+                out.push_str(&format!("  {:?}: {}\n", f.name, f.message));
             }
         }
         if !self.suspects.is_empty() {
@@ -553,11 +674,20 @@ impl Report {
                 out.push_str(&diff(self));
                 out.push_str("verified: it compiles, every test passes, and the program's effects and trusted foreign code are unchanged\n");
             }
-            Outcome::NotFound { tried, compiled } => {
+            Outcome::NotFound { tried, compiled, out_of_time } => {
+                let stopped = if *out_of_time { ", when the time limit stopped the search" } else { "" };
                 out.push_str(&format!(
-                    "no single-token change in the most suspicious functions makes every test pass ({} tried, {} compiled); the fault needs a person or an agent, starting with the functions above\n",
-                    tried, compiled
+                    "no single-token change in the most suspicious functions makes every test pass ({} tried, {} compiled{}); the fault needs a person or an agent, starting with the functions above\n",
+                    tried, compiled, stopped
                 ));
+                if !self.partial.is_empty() {
+                    out.push_str("these changes each make some of the failing tests pass, and change no other test's result (verified one at a time):\n");
+                    for p in &self.partial {
+                        let names: Vec<String> = p.fixes.iter().map(|n| format!("{:?}", n)).collect();
+                        out.push_str(&format!("  {}{}: {}; fixes {}\n", p.change.path, p.change.func.as_ref().map(|f| format!(" in {}", f)).unwrap_or_default(), p.change.kind, names.join(", ")));
+                        out.push_str(&diff_changes(std::slice::from_ref(&p.change)));
+                    }
+                }
             }
         }
         out
@@ -575,7 +705,15 @@ impl Report {
             ("format", Json::Int(crate::intel::FORMAT_VERSION as i64)),
             ("outcome", Json::str(outcome)),
             ("tests", Json::Int(self.tests as i64)),
-            ("failing", Json::Arr(self.failing.iter().map(|(n, m)| Json::obj(vec![("name", Json::str(n)), ("message", Json::str(m))])).collect())),
+            (
+                "failing",
+                Json::Arr(
+                    self.failing
+                        .iter()
+                        .map(|f| Json::obj(vec![("name", Json::str(&f.name)), ("message", Json::str(&f.message)), ("file", Json::str(&f.file)), ("line", Json::Int(f.line as i64))]))
+                        .collect(),
+                ),
+            ),
             (
                 "suspects",
                 Json::Arr(
@@ -619,9 +757,30 @@ impl Report {
                 ));
                 fields.push(("diff", Json::str(&diff(self))));
             }
-            Outcome::NotFound { tried, compiled } => {
+            Outcome::NotFound { tried, compiled, out_of_time } => {
                 fields.push(("tried", Json::Int(*tried as i64)));
                 fields.push(("compiled", Json::Int(*compiled as i64)));
+                fields.push(("out_of_time", Json::Bool(*out_of_time)));
+                fields.push((
+                    "partial",
+                    Json::Arr(
+                        self.partial
+                            .iter()
+                            .map(|p| {
+                                Json::obj(vec![
+                                    ("file", Json::str(&p.change.path)),
+                                    ("start", Json::Int(p.change.lo as i64)),
+                                    ("end", Json::Int(p.change.hi as i64)),
+                                    ("original", Json::str(&p.change.original)),
+                                    ("replacement", Json::str(&p.change.replacement)),
+                                    ("kind", Json::str(&p.change.kind)),
+                                    ("fixes", Json::strs(p.fixes.iter().cloned())),
+                                    ("diff", Json::str(diff_changes(std::slice::from_ref(&p.change)))),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ));
             }
             Outcome::DoesNotCompile(m) => fields.push(("errors", Json::Arr(m.iter().map(|x| Json::str(x)).collect()))),
             _ => {}

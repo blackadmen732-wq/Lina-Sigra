@@ -179,3 +179,23 @@ fn compile_errors_with_a_certain_fix_are_repaired_first() {
     let (code, _, err) = sigra(&d, &["check", "main.sg"]);
     assert_eq!(code, 0, "{}", err);
 }
+
+#[test]
+fn independent_faults_get_one_fix_each_verified_together() {
+    if !have_clang() {
+        eprintln!("skipping: clang is needed");
+        return;
+    }
+    let src = "fn fee(amount: Int) -> Int {\n    if amount > 100 {\n        0\n    } else {\n        5\n    }\n}\n\nfn last_index(xs: List<Int>) -> Int {\n    xs.len() - 2\n}\n\nfn main() uses console {\n    println(fee(120))\n    println(last_index([1, 2]))\n}\n\ntest \"large orders ship free\" {\n    assert(fee(100) == 0)\n}\n\ntest \"small orders pay\" {\n    assert(fee(20) == 5)\n}\n\ntest \"last of three\" {\n    assert(last_index([7, 8, 9]) == 2)\n}\n\ntest \"last of one\" {\n    assert(last_index([7]) == 0)\n}\n";
+    let d = case("two_faults", src);
+    let (code, out, err) = sigra(&d, &["repair", "--json", "main.sg"]);
+    assert_eq!((code, field(&out, "outcome").as_deref()), (0, Some("patched")), "{}{}", out, err);
+    assert_eq!(out.matches("\"replacement\"").count(), 2, "one change per fault: {}", out);
+    let (code, out, _) = sigra(&d, &["repair", "--apply", "main.sg"]);
+    assert_eq!(code, 0, "{}", out);
+    let fixed = std::fs::read_to_string(d.join("main.sg")).unwrap();
+    assert!(fixed.contains("if amount >= 100") && fixed.contains("xs.len() - 1"), "{}", fixed);
+    let (code, out, _) = sigra(&d, &["test", "main.sg"]);
+    assert_eq!(code, 0, "{}", out);
+    let _ = std::fs::remove_dir_all(&d);
+}

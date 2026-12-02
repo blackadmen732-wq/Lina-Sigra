@@ -26,4 +26,5 @@ pub mod json;
 pub mod optimizer;
 pub mod project;
 pub mod repair;
+pub mod review;
 pub mod backend;

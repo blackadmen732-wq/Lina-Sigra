@@ -1017,6 +1017,33 @@ impl Report {
             let _ = writeln!(out, "  (the baseline has errors, so its description may be incomplete)");
         }
         out.push('\n');
+        self.write_facts(&mut out);
+        if let Some(run) = &self.test_run {
+            match &run.not_run {
+                Some(why) => out.push_str(&format!("\nTests: not run ({})\n", why)),
+                None => out.push_str(&format!("\nTests: {} passed, {} failed, {} skipped\n", run.passed, run.failed, run.skipped)),
+            }
+        }
+        out.push('\n');
+        if self.passed() {
+            out.push_str("Verdict: PASS\n");
+        } else {
+            out.push_str("Verdict: FAIL\n");
+            for r in &self.reasons {
+                let _ = writeln!(out, "  - {}", r);
+            }
+        }
+        out
+    }
+
+    /// What the change did, without the verdict: the facts of `text`.
+    pub fn facts_text(&self) -> String {
+        let mut out = String::new();
+        self.write_facts(&mut out);
+        out
+    }
+
+    fn write_facts(&self, out: &mut String) {
         if self.unchanged() {
             out.push_str("No changes to the program.\n");
         } else {
@@ -1027,7 +1054,7 @@ impl Report {
                 }
             };
             row(
-                &mut out,
+                out,
                 "files",
                 vec![self
                     .files
@@ -1050,7 +1077,7 @@ impl Report {
             if !self.fns_changed.is_empty() {
                 fns.push(format!("changed {}", self.fns_changed.iter().map(|c| format!("{} ({})", c.name, c.what().join(", "))).collect::<Vec<_>>().join(", ")));
             }
-            row(&mut out, "functions", fns);
+            row(out, "functions", fns);
             let mut tests = Vec::new();
             if !self.tests_added.is_empty() {
                 tests.push(format!("added {}", self.tests_added.join(", ")));
@@ -1061,7 +1088,7 @@ impl Report {
             if !self.tests_changed.is_empty() {
                 tests.push(format!("changed {}", self.tests_changed.iter().map(|(t, w)| format!("{} ({})", t, w.join(", "))).collect::<Vec<_>>().join(", ")));
             }
-            row(&mut out, "tests", tests);
+            row(out, "tests", tests);
             for c in self.fns_changed.iter().filter(|c| c.signature.is_some()) {
                 let (a, b) = c.signature.as_ref().unwrap();
                 let _ = writeln!(out, "  {:<10} {}: `{}` -> `{}`", "", c.name, a, b);
@@ -1092,12 +1119,12 @@ impl Report {
                 }
                 types.push(format!("changed {} ({})", c.name, parts.join(", ")));
             }
-            row(&mut out, "types", types);
+            row(out, "types", types);
             let mut consts = Vec::new();
             consts.extend(self.consts_added.iter().map(|c| format!("added {}", c)));
             consts.extend(self.consts_removed.iter().map(|c| format!("removed {}", c)));
             consts.extend(self.consts_changed.iter().map(|(c, _, _)| format!("changed {}", c)));
-            row(&mut out, "constants", consts);
+            row(out, "constants", consts);
             let mut effects = Vec::new();
             for (e, path) in &self.effects_added {
                 effects.push(if path.is_empty() { format!("new {}", e) } else { format!("new {} ({})", e, path.join(" -> ")) });
@@ -1105,7 +1132,7 @@ impl Report {
             if !self.effects_removed.is_empty() {
                 effects.push(format!("no longer {}", self.effects_removed.join(", ")));
             }
-            row(&mut out, "effects", effects);
+            row(out, "effects", effects);
             let mut foreign = Vec::new();
             if !self.foreign_added.is_empty() {
                 foreign.push(format!("now trusts {}", self.foreign_added.join(", ")));
@@ -1113,9 +1140,9 @@ impl Report {
             if !self.foreign_removed.is_empty() {
                 foreign.push(format!("no longer trusts {}", self.foreign_removed.join(", ")));
             }
-            row(&mut out, "foreign", foreign);
+            row(out, "foreign", foreign);
             if !self.unsafe_added.is_empty() {
-                row(&mut out, "unsafe", vec![format!("new unsafe code in {}", self.unsafe_added.join(", "))]);
+                row(out, "unsafe", vec![format!("new unsafe code in {}", self.unsafe_added.join(", "))]);
             }
             let mut contracts = Vec::new();
             for c in &self.fns_changed {
@@ -1128,7 +1155,7 @@ impl Report {
                     contracts.push(format!("{} {}", c.name, parts.join(", ")));
                 }
             }
-            row(&mut out, "contracts", contracts);
+            row(out, "contracts", contracts);
             if !self.calls_added.is_empty() || !self.calls_removed.is_empty() {
                 let _ = writeln!(out, "  {:<10} {} added, {} removed", "calls", self.calls_added.len(), self.calls_removed.len());
             }
@@ -1140,24 +1167,8 @@ impl Report {
             if !self.fixed.is_empty() {
                 diags.push(format!("fixed {}", self.fixed.iter().map(|d| d.code).collect::<Vec<_>>().join(", ")));
             }
-            row(&mut out, "warnings", diags);
+            row(out, "warnings", diags);
         }
-        if let Some(run) = &self.test_run {
-            match &run.not_run {
-                Some(why) => out.push_str(&format!("\nTests: not run ({})\n", why)),
-                None => out.push_str(&format!("\nTests: {} passed, {} failed, {} skipped\n", run.passed, run.failed, run.skipped)),
-            }
-        }
-        out.push('\n');
-        if self.passed() {
-            out.push_str("Verdict: PASS\n");
-        } else {
-            out.push_str("Verdict: FAIL\n");
-            for r in &self.reasons {
-                let _ = writeln!(out, "  - {}", r);
-            }
-        }
-        out
     }
 }
 

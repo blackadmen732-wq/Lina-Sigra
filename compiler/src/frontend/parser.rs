@@ -323,6 +323,11 @@ impl<'a> Parser<'a> {
                     self.braces = 0;
                     return;
                 }
+                // `test "name"`: `test` is a name everywhere else
+                Tok::Ident(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) && self.braces <= 0 && matches!(self.toks[self.pos.saturating_sub(1)].tok, Tok::Newline | Tok::RBrace) => {
+                    self.braces = 0;
+                    return;
+                }
                 _ => {
                     self.bump();
                 }
@@ -1536,6 +1541,16 @@ fn main() uses console, fs.read {
         assert_eq!(parse_codes("struct point { x: Int }"), vec!["E0206"]);
         assert_eq!(parse_codes("fn f() { x++ }"), vec!["E0202"]);
         assert_eq!(parse_codes("fn f(x) {}"), vec!["E0203"]);
+    }
+
+    #[test]
+    fn tests_after_a_syntax_error_are_still_parsed() {
+        let mut id = 0;
+        let src = "fn main() {\n    f(1 ?? 2)\n}\n\ntest \"one\" {\n    assert(true)\n}\n\ntest \"two\" {\n    assert(true)\n}\n";
+        let (m, d) = parse_module(src, FileId(0), &mut id);
+        assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), vec!["E0201"]);
+        let tests = m.items.iter().filter(|i| matches!(i.kind, ItemKind::Test(_))).count();
+        assert_eq!(tests, 2, "both tests survive the error in `main`");
     }
 
     #[test]

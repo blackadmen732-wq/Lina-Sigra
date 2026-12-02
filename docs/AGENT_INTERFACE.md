@@ -28,6 +28,7 @@ necessary, verify before declaring success.**
 | `sigra fix FILE` | Applies the fixes the compiler is sure of, then checks again |
 | `sigra fmt [--check] PATH...` | Lays files out the one canonical way, so an edit's diff shows only what changed in meaning; `--check` changes nothing and exits 1 if a file would change |
 | `sigra repair [--apply] [--json] FILE` | The smallest verified change that makes the failing tests pass, or where the fault probably is when there is none |
+| `sigra review [--base REV] [--all] [--json \| --markdown \| --annotations]` | A review of a change: errors explained, new effects with their call paths, contract and test changes, failing tests marked as regressions or not, the likely fault and a verified fix; it never edits, commits or pushes |
 | `sigra explain CODE` | What an error code means, with examples (`--list` for all codes) |
 | `sigra inspect [--json] FILE [NAME]` | Functions and types with parameter modes, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | Everything the program can touch, and the foreign functions it trusts |
@@ -491,6 +492,11 @@ necessary, verify, stop. It never edits a test or a contract, and it writes noth
    now passes, every test that passed still passes, and the program's effects and trusted foreign
    code are unchanged. The first accepted change is printed as a diff (exit 0); when none is
    found, the ranked functions are the hand-over to a person or an agent (exit 1).
+6. **Independent faults.** When no single change fixes every failing test, a change that makes
+   some of them pass, and changes no other test's result, is kept as a partial fix. When the
+   partial fixes together cover every failing test and sit on different lines, they are applied
+   together and verified like a single change; otherwise they are reported (`partial` in the
+   JSON), and `--apply` writes nothing.
 
 ```text
 1 of 3 tests fail:
@@ -519,6 +525,57 @@ nor by editing it. The test suite runs the engine on a corpus of seven kinds of 
 programs where the right result is to stop: no tests, a fault no single change fixes, a wrong
 test, a contract the tests contradict, and a program that already works.
 
+## `sigra review`
+
+The PR Guardian. `sigra review` reviews a change the way the gate measures it, then explains
+what is wrong with it. It reads, builds and tests; it never edits a file, commits, pushes or
+merges, and a fix it finds is a suggestion that a person applies.
+
+```bash
+sigra review                                   # the project here, against HEAD
+sigra review --all --base $(git merge-base origin/main HEAD)   # every project a branch touches
+```
+
+For each program, with files and lines from the top of the repository:
+
+- **Errors**, each with the compiler's whole diagnostic (where a value moved, the help) and the
+  first paragraph of the error index's explanation; ownership and borrowing errors included. When
+  the compiler's machine-applicable fixes make the program compile and pass its tests, they are
+  the suggested fix.
+- **Authority**: effects the program gains, each with the call path from `main` and reported at
+  the function the change added or changed on that path; foreign functions it starts to trust;
+  new `unsafe` code.
+- **Contracts and tests**: clauses removed (an error unless approved) or added (a notice); tests
+  removed or edited.
+- **Tests.** The tests run once, with coverage. Each failing test is checked against the base: it
+  *passed* (a regression), is *new*, or *failed* already. A test that failed before the change is
+  reported as a notice and is not the change's doing; the base's tests run only when a test fails.
+- **The fault**: the repair engine's ranked functions, each marked when the change touched it,
+  and a verified fix or partial fixes as diffs (`--max N` candidates, 100 by default, `--fix-time
+  SECS`, 120 by default).
+- **What the change does**: the gate's facts.
+
+The verdict is `looks good` (exit 0) or `needs attention` (exit 1), with the gate's reasons and
+the review's own (`regression`, `test-failure`, `tests-not-run`); 2 is an error. The gate's
+policy flags approve what the review flags. Formats:
+
+| Flag | Output |
+| --- | --- |
+| (none) | text for a terminal |
+| `--json` | `verdict`, and per program `reasons` (kind, text), `tests` (with `failing`, each with `before`), `suspects`, `fixes` (with `complete`, `fixes`, `diff`), `findings` (level, kind, file, line, title, message, detail) and `facts` (the gate's report) |
+| `--markdown` | a pull request comment, under 60,000 characters, starting with `<!-- sigra-review -->`; text from the program appears as inline code, so it cannot mention people or add HTML |
+| `--annotations` | GitHub workflow commands: in a GitHub Actions job, the findings appear on the lines of the pull request |
+| `--markdown-file PATH` | also writes the comment to PATH |
+
+`--all` reviews every project (a directory with a `sigra.toml` that git tracks) below the current
+directory that the change touches, and names the others. Each project's tests run with the
+effects, link arguments and time limit in its `sigra.toml`.
+
+[`integrations/github`](../integrations/github/README.md) has a GitHub Actions workflow that
+runs the review on every pull request and keeps one comment up to date. It is a template that
+does nothing until a person turns it on. It runs the pull request's code with a read-only token,
+and posts from a separate job that never runs it.
+
 ## What comes next
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
@@ -527,4 +584,3 @@ The plan (Track D in [`PLAN.md`](../PLAN.md)):
   where the right result is to change nothing.
 - A tier of the repair engine where a model proposes larger patches from the same localization,
   checked by the same verification.
-- A PR reviewer that uses these facts.

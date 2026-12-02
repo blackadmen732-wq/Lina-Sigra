@@ -88,6 +88,26 @@ usage:
       --json           the report as JSON
       --max N          try at most N candidate changes (default 300)
       --allow EFFECTS, --link ARG, --timeout SECS   as for `test`
+  sigra review [options] [PATH...]        review a change with the compiler's facts: errors
+                                          explained, new effects with their call paths,
+                                          contracts and tests changed, tests that fail and
+                                          whether they passed before, where the fault is and
+                                          a verified fix (exit 0 looks good, 1 needs
+                                          attention). It never edits, commits or pushes.
+                                          PATH is a project directory or a FILE.sg
+      --base REV       the revision to compare with (default: HEAD); for a pull request,
+                       its merge base: --base $(git merge-base origin/main HEAD)
+      --all            every project (sigra.toml) below the current directory that the
+                       change touches
+      --markdown       a pull request comment; --json for agents; --annotations for
+                       GitHub Actions (the findings on the lines of the pull request)
+      --markdown-file PATH   also write the Markdown report to PATH
+      --max N          candidate fixes to try per program (default 100; 0 only localizes)
+      --fix-time SECS  how long the search for a fix may take per program (default 120)
+      --timeout SECS   stop a test that runs longer (default: the project's, or 10)
+      --allow-effect E, --allow-foreign, --allow-unsafe, --allow-contract-changes,
+      --allow-test-changes, --test-allow E, --no-api-changes, --no-new-warnings,
+      --max-files N, --max-lines N, --max-functions N   as for `gate`
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
 
@@ -117,6 +137,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("new") => cmd_new(&args[1..]),
         Some("repair") => cmd_repair(&args[1..]),
+        Some("review") => cmd_review(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
@@ -338,6 +359,141 @@ fn cmd_repair(args: &[String]) -> i32 {
         }
         crate::repair::Outcome::NothingToDo => 0,
         _ => 1,
+    }
+}
+
+/// `sigra review`: see `review.rs`.
+fn cmd_review(args: &[String]) -> i32 {
+    use crate::review::{Options, Summary, Target};
+    let usage =
+        "usage: sigra review [--base REV] [--markdown | --json | --annotations] [--markdown-file PATH] [--all] [--max N] [--fix-time SECS] [--timeout SECS] [policy flags as for `gate`] [PATH...]";
+    let mut opts = Options::default();
+    let (mut format, mut markdown_file, mut all, mut timeout) = ("text", None::<PathBuf>, false, None::<f64>);
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--json" | "--markdown" | "--annotations" => {
+                format = &a[2..];
+                Ok(())
+            }
+            "--markdown-file" => take_value(args, &mut i, a).map(|v| markdown_file = Some(PathBuf::from(v))),
+            "--all" => {
+                all = true;
+                Ok(())
+            }
+            "--base" => take_value(args, &mut i, a).map(|v| opts.base = v),
+            "--max" => take_value(args, &mut i, a).and_then(|v| v.parse().map(|n| opts.max_candidates = n).map_err(|_| format!("`--max` takes a number, not `{}`", v))),
+            "--fix-time" => take_value(args, &mut i, a).and_then(|v| seconds(a, &v)).map(|s| opts.fix_time = std::time::Duration::from_secs_f64(s)),
+            "--timeout" => take_value(args, &mut i, a).and_then(|v| seconds(a, &v)).map(|s| timeout = Some(s)),
+            s if s.starts_with('-') => policy_option(args, &mut i, s, &mut opts.policy).unwrap_or_else(|| Err(format!("unknown option `{}`", s))),
+            s => {
+                paths.push(PathBuf::from(s));
+                Ok(())
+            }
+        };
+        if let Err(e) = r {
+            eprintln!("sigra review: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    if let Err(e) = known_effects(&opts.policy) {
+        eprintln!("sigra review: {}", e);
+        return 2;
+    }
+    if all && !paths.is_empty() {
+        eprintln!("sigra review: give either --all or paths, not both\n{}", usage);
+        return 2;
+    }
+    let mut tests = crate::testing::Options::default();
+    tests.allow.extend(opts.policy.test_allow.iter().cloned());
+    if let Some(s) = timeout {
+        tests.timeout = std::time::Duration::from_secs_f64(s);
+    }
+    // a project's tests run as `sigra test` runs them there
+    let of_project = |p: &crate::project::Project| {
+        let mut t = tests.clone();
+        t.allow.extend(p.test_allow.iter().cloned());
+        t.link.splice(0..0, p.link.iter().cloned());
+        if let (None, Some(s)) = (timeout, p.test_timeout) {
+            t.timeout = std::time::Duration::from_secs_f64(s);
+        }
+        Target { name: p.name.clone(), entry: p.main.clone(), test: t }
+    };
+    let load = |toml: &Path| crate::project::load(toml).map(|p| of_project(&p));
+    let mut targets: Vec<(String, Result<Target, String>)> = Vec::new();
+    let mut unchanged = Vec::new();
+    if all {
+        match crate::review::projects(&opts.base) {
+            Ok((touched, untouched)) => {
+                for f in touched {
+                    let dir = f.parent().map(|d| d.display().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into());
+                    targets.push((dir, load(&f)));
+                }
+                unchanged = untouched.iter().map(|f| f.parent().map(|d| d.display().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into())).collect();
+            }
+            Err(e) => {
+                eprintln!("sigra review: {}", e);
+                return 2;
+            }
+        }
+    } else if paths.is_empty() {
+        match entry_file("review", None) {
+            Ok((_, Some(p))) => targets.push((p.name.clone(), Ok(of_project(&p)))),
+            Ok((f, None)) => targets.push((f.display().to_string(), Ok(Target { name: f.display().to_string(), entry: f, test: tests.clone() }))),
+            Err(c) => return c,
+        }
+    } else {
+        for p in paths {
+            let shown = p.display().to_string();
+            if p.is_dir() || p.file_name().map_or(false, |n| n == crate::project::FILE) {
+                let toml = if p.is_dir() { p.join(crate::project::FILE) } else { p.clone() };
+                let t = if toml.is_file() { load(&toml) } else { Err(format!("{} has no {}", shown, crate::project::FILE)) };
+                targets.push((shown, t));
+            } else {
+                // a source file; in a project, its tests run with the project's settings
+                let mut t = Target { name: shown.clone(), entry: p.clone(), test: tests.clone() };
+                if let Some(Ok(proj)) = crate::project::find(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).map(|f| crate::project::load(&f)) {
+                    let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).map_or(false, |(a, b)| a == b);
+                    let name = if same(&proj.main, &p) { proj.name.clone() } else { shown.clone() };
+                    t = Target { name, ..of_project(&proj) };
+                    t.entry = p.clone();
+                }
+                let t = if p.is_file() { Ok(t) } else { Err(format!("cannot read {}", shown)) };
+                targets.push((shown, t));
+            }
+        }
+    }
+    let mut items = Vec::new();
+    for (name, target) in targets {
+        let item = target.and_then(|t| {
+            eprintln!("sigra review: reviewing {} ({})", t.name, t.entry.display());
+            crate::review::review(&t, &opts)
+        });
+        let name = item.as_ref().map(|rv| rv.name.clone()).unwrap_or(name);
+        items.push((name, item));
+    }
+    // a full commit id is shown short, as git shows it
+    let base = if opts.base.len() == 40 && opts.base.chars().all(|c| c.is_ascii_hexdigit()) { opts.base[..12].to_string() } else { opts.base.clone() };
+    let summary = Summary { base, items, unchanged };
+    if let Some(path) = &markdown_file {
+        if let Err(e) = std::fs::write(path, summary.markdown()) {
+            eprintln!("sigra review: cannot write {}: {}", path.display(), e);
+            return 2;
+        }
+    }
+    match format {
+        "json" => print!("{}", summary.json().to_pretty()),
+        "markdown" => print!("{}", summary.markdown()),
+        "annotations" => print!("{}", summary.annotations()),
+        _ => print!("{}", summary.text()),
+    }
+    if summary.looks_good() {
+        0
+    } else {
+        1
     }
 }
 
@@ -1001,46 +1157,11 @@ fn cmd_gate(args: &[String]) -> i32 {
             }
             "--base" => take_value(args, &mut i, a).map(|v| base = Some(v)),
             "--base-file" => take_value(args, &mut i, a).map(|v| base_file = Some(PathBuf::from(v))),
-            "--allow-effect" => take_value(args, &mut i, a).map(|v| policy.allow_effects.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
-            "--allow-foreign" => {
-                policy.allow_foreign = true;
-                Ok(())
-            }
-            "--allow-unsafe" => {
-                policy.allow_unsafe = true;
-                Ok(())
-            }
-            "--allow-contract-changes" => {
-                policy.allow_contract_changes = true;
-                Ok(())
-            }
-            "--allow-test-changes" => {
-                policy.allow_test_changes = true;
-                Ok(())
-            }
             "--test" => {
                 policy.run_tests = true;
                 Ok(())
             }
-            "--test-allow" => take_value(args, &mut i, a).map(|v| policy.test_allow.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
-            "--no-api-changes" => {
-                policy.no_api_changes = true;
-                Ok(())
-            }
-            "--no-new-warnings" => {
-                policy.no_new_warnings = true;
-                Ok(())
-            }
-            "--max-files" | "--max-lines" | "--max-functions" => take_value(args, &mut i, a).and_then(|v| {
-                let n: usize = v.parse().map_err(|_| format!("`{}` needs a number, not `{}`", a, v))?;
-                match a {
-                    "--max-files" => policy.max_files = Some(n),
-                    "--max-lines" => policy.max_lines = Some(n),
-                    _ => policy.max_functions = Some(n),
-                }
-                Ok(())
-            }),
-            s if s.starts_with("--") => Err(format!("unknown option `{}`", s)),
+            s if s.starts_with("--") => policy_option(args, &mut i, s, &mut policy).unwrap_or_else(|| Err(format!("unknown option `{}`", s))),
             s => {
                 if file.is_some() {
                     Err("only one source file can be given".into())
@@ -1064,13 +1185,9 @@ fn cmd_gate(args: &[String]) -> i32 {
         eprintln!("sigra gate: give either --base or --base-file, not both");
         return 2;
     }
-    for (flag, list) in [("--allow-effect", &policy.allow_effects), ("--test-allow", &policy.test_allow)] {
-        for e in list {
-            if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
-                eprintln!("sigra gate: unknown effect `{}` in {}", e, flag);
-                return 2;
-            }
-        }
+    if let Err(e) = known_effects(&policy) {
+        eprintln!("sigra gate: {}", e);
+        return 2;
     }
     match crate::gate::run(&file, base.as_deref(), base_file.as_deref(), &policy) {
         Ok(report) => {
@@ -1162,6 +1279,52 @@ pub fn footprint(prog: &Program) -> (BTreeSet<String>, Vec<FnId>) {
         }
     }
     (effects, foreign)
+}
+
+/// The gate's policy flags, shared by `gate` and `review`: `None` when `flag` is not one.
+fn policy_option(args: &[String], i: &mut usize, flag: &str, policy: &mut crate::gate::Policy) -> Option<Result<(), String>> {
+    let effects = |v: String| v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect::<Vec<String>>();
+    let on = |b: &mut bool| {
+        *b = true;
+        Ok(())
+    };
+    Some(match flag {
+        "--allow-effect" => take_value(args, i, flag).map(|v| policy.allow_effects.extend(effects(v))),
+        "--test-allow" => take_value(args, i, flag).map(|v| policy.test_allow.extend(effects(v))),
+        "--allow-foreign" => on(&mut policy.allow_foreign),
+        "--allow-unsafe" => on(&mut policy.allow_unsafe),
+        "--allow-contract-changes" => on(&mut policy.allow_contract_changes),
+        "--allow-test-changes" => on(&mut policy.allow_test_changes),
+        "--no-api-changes" => on(&mut policy.no_api_changes),
+        "--no-new-warnings" => on(&mut policy.no_new_warnings),
+        "--max-files" | "--max-lines" | "--max-functions" => take_value(args, i, flag).and_then(|v| {
+            let n: usize = v.parse().map_err(|_| format!("`{}` needs a number, not `{}`", flag, v))?;
+            match flag {
+                "--max-files" => policy.max_files = Some(n),
+                "--max-lines" => policy.max_lines = Some(n),
+                _ => policy.max_functions = Some(n),
+            }
+            Ok(())
+        }),
+        _ => return None,
+    })
+}
+
+/// Every effect a policy names is a known effect.
+fn known_effects(policy: &crate::gate::Policy) -> Result<(), String> {
+    for (flag, list) in [("--allow-effect", &policy.allow_effects), ("--test-allow", &policy.test_allow)] {
+        for e in list {
+            if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
+                return Err(format!("unknown effect `{}` in {}", e, flag));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A number of seconds given to `flag`.
+fn seconds(flag: &str, v: &str) -> Result<f64, String> {
+    v.parse().ok().filter(|s: &f64| *s > 0.0 && s.is_finite()).ok_or_else(|| format!("`{}` needs a positive number of seconds, not `{}`", flag, v))
 }
 
 fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {

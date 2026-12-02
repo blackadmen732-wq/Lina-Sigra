@@ -1,0 +1,139 @@
+# Sigra review: a review of each pull request with the compiler's facts.
+#
+# This file is a template and does nothing where it is. To use it, a person with admin rights
+# copies it to .github/workflows/sigra-review.yml and makes sure GitHub Actions is enabled for
+# the repository. See integrations/github/README.md.
+#
+# On each pull request it builds the Sigra compiler and runs `sigra review` on every Sigra
+# project (a directory with a sigra.toml) that the pull request touches. The review:
+#   - puts its findings on the lines of the pull request (annotations),
+#   - writes the whole review to the job summary,
+#   - keeps one comment on the pull request up to date.
+# It never merges, pushes or changes code. A fix in the review is a suggestion that a person
+# applies.
+#
+# Security: the review builds and runs the pull request's code and tests. The trigger is
+# `pull_request` and must stay so (never `pull_request_target`): for a pull request from a fork,
+# GitHub then gives the jobs a read-only token and no secrets. The job that runs the code has
+# only read access; the job that comments never runs the code. Values from the pull request
+# reach the scripts through environment variables, never by expansion inside a script.
+
+name: Sigra review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# each job asks for what it needs
+permissions: {}
+
+concurrency:
+  group: sigra-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.review.outputs.status }}
+      made: ${{ steps.review.outputs.made }}
+    steps:
+      - name: Check out the pull request with its history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install clang
+        run: command -v clang || (sudo apt-get update && sudo apt-get install -y clang)
+
+      - name: Build the Sigra compiler
+        env:
+          # where the compiler comes from when this repository is not Lina Sigra itself; pin
+          # SIGRA_REF to a release tag or a commit
+          SIGRA_REPO: https://github.com/blackadmen732-wq/lina-sigra.git
+          SIGRA_REF: main
+        run: |
+          if [ -f compiler/Cargo.toml ] && grep -q '^name = "sigra"' compiler/Cargo.toml; then
+            src="$PWD/compiler"
+          else
+            src="$RUNNER_TEMP/lina-sigra"
+            git init -q "$src"
+            git -C "$src" fetch -q --depth 1 "$SIGRA_REPO" "$SIGRA_REF"
+            git -C "$src" checkout -q FETCH_HEAD
+            src="$src/compiler"
+          fi
+          cargo build --release --manifest-path "$src/Cargo.toml"
+          echo "$src/target/release" >> "$GITHUB_PATH"
+
+      - name: Review the pull request
+        id: review
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          # the findings go to standard output as annotations; the report to review.md
+          status=0
+          sigra review --all --base "$base" --annotations --markdown-file "$RUNNER_TEMP/review.md" || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ -f "$RUNNER_TEMP/review.md" ]; then
+            cat "$RUNNER_TEMP/review.md" >> "$GITHUB_STEP_SUMMARY"
+            # comment only when the pull request touches a Sigra program
+            if grep -q '^### ' "$RUNNER_TEMP/review.md"; then
+              echo "made=yes" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Keep the report for the comment
+        if: steps.review.outputs.made == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigra-review
+          path: ${{ runner.temp }}/review.md
+          retention-days: 7
+
+      - name: Verdict
+        env:
+          STATUS: ${{ steps.review.outputs.status }}
+        run: |
+          case "$STATUS" in
+            0) echo "Sigra review: looks good." ;;
+            1) echo "Sigra review: needs attention; see the comment or the job summary."; exit 1 ;;
+            *) echo "Sigra review could not run; see the log above."; exit 1 ;;
+          esac
+
+  comment:
+    needs: review
+    if: ${{ !cancelled() && needs.review.outputs.made == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Fetch the report
+        uses: actions/download-artifact@v4
+        with:
+          name: sigra-review
+          path: ${{ runner.temp }}/sigra-review
+
+      - name: Post the review, or update the earlier one
+        # a pull request from a fork gets a read-only token: the summary and the annotations
+        # still show the review
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY: ${{ runner.temp }}/sigra-review/review.md
+        run: |
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- sigra-review -->"))) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F "body=@$BODY" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$BODY" > /dev/null
+          fi
