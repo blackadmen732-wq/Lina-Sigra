@@ -1,0 +1,203 @@
+=== arguments are evaluated left to right
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn three(a: Int, b: Int, c: Int) -> Int {
+    a * 100 + b * 10 + c
+}
+
+fn main() uses console {
+    println(three(t("first", 1), t("second", 2), t("third", 3)))
+}
+--- stdout
+first
+second
+third
+123
+
+=== operands are evaluated left to right
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    println(t("left", 1) - t("right", 2))
+    println(t("a", 2) * t("b", 3) + t("c", 4))
+    println(t("x", 1) < t("y", 2))
+}
+--- stdout
+left
+right
+-1
+a
+b
+c
+10
+x
+y
+true
+
+=== the receiver is evaluated before the arguments
+struct W {
+    v: Int,
+}
+
+impl W {
+    fn add(self, x: Int) -> Int {
+        self.v + x
+    }
+}
+
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn w(v: Int) -> W uses console {
+    println("receiver")
+    W { v: v }
+}
+
+fn main() uses console {
+    println(w(5).add(t("argument", 1)))
+}
+--- stdout
+receiver
+argument
+6
+
+=== struct fields are evaluated in the order written
+struct P {
+    a: Int,
+    b: Int,
+}
+
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    let p = P { b: t("b", 2), a: t("a", 1) }
+    println(p.a * 10 + p.b)
+}
+--- stdout
+b
+a
+12
+
+=== list elements and f-string parts are evaluated in order
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    let xs = [t("x0", 0), t("x1", 1), t("x2", 2)]
+    println(xs)
+    println(f"{t("f1", 1)}-{t("f2", 2)}")
+}
+--- stdout
+x0
+x1
+x2
+[0, 1, 2]
+f1
+f2
+1-2
+
+=== an assignment evaluates the value before the target
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    var ys = [0, 0, 0]
+    ys[t("index", 1)] = t("value", 7)
+    ys[t("index", 2)] += t("value", 5)
+    println(ys)
+}
+--- stdout
+value
+index
+value
+index
+[0, 7, 5]
+
+=== a while condition is evaluated before every iteration
+fn check(mut count: Int) -> Bool {
+    count += 1
+    true
+}
+
+fn main() uses console {
+    var n = 0
+    var checks = 0
+    while check(mut checks) && n < 3 {
+        n += 1
+    }
+    println(f"{n} {checks}")
+}
+--- stdout
+3 4
+
+=== a for range is evaluated once
+fn t(name: String, v: Int) -> Int uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    var sum = 0
+    for i in t("start", 1)..t("end", 4) {
+        sum += i
+    }
+    println(sum)
+}
+--- stdout
+start
+end
+6
+
+=== a panicking argument stops the call before it starts
+fn loud(x: Int) -> Int uses console {
+    println(f"called with {x}")
+    x
+}
+
+fn add(a: Int, b: Int) -> Int uses console {
+    println("add runs")
+    a + b
+}
+
+fn main() uses console {
+    let xs = [1, 2]
+    println(add(loud(xs[0]), loud(xs[5])))
+}
+--- stdout
+called with 1
+--- panic index 5 is out of range
+
+=== short-circuit operators skip side effects
+fn t(name: String, v: Bool) -> Bool uses console {
+    println(name)
+    v
+}
+
+fn main() uses console {
+    let a = t("a", false) && t("b", true)
+    let c = t("c", true) || t("d", false)
+    let e = t("e", true) && t("f", false) || t("g", true)
+    println(f"{a} {c} {e}")
+}
+--- stdout
+a
+c
+e
+f
+g
+false true true

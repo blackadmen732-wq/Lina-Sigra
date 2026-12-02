@@ -1,0 +1,335 @@
+=== Int.pow edge cases
+fn main() uses console {
+    println((-2).pow(63))
+    println(2.pow(62))
+    println(0.pow(0))
+    println((-3).pow(3))
+    println(10.pow(18))
+}
+--- stdout
+-9223372036854775808
+4611686018427387904
+1
+-27
+1000000000000000000
+
+=== Int.pow overflow panics
+fn main() uses console {
+    println(2.pow(63))
+}
+--- panic integer overflow in Int.pow
+
+=== Int.pow with a negative exponent panics
+fn main() uses console {
+    let e = -1
+    println(2.pow(e))
+}
+--- panic negative exponent -1 in Int.pow
+
+=== abs of the smallest Int overflows
+fn main() uses console {
+    let min = -9223372036854775807 - 1
+    println(min.abs())
+}
+--- panic integer overflow: abs of the smallest Int
+
+=== dividing the smallest Int by -1 overflows
+fn main() uses console {
+    let min = -9223372036854775807 - 1
+    let d = -1
+    println(min / d)
+}
+--- panic integer overflow in division
+
+=== the remainder of the smallest Int by -1 overflows
+fn main() uses console {
+    let min = -9223372036854775807 - 1
+    let d = -1
+    println(min % d)
+}
+--- panic integer overflow in remainder
+
+=== remainder takes the sign of the dividend
+fn main() uses console {
+    println(-7 % 3)
+    println(7 % -3)
+    println(-7 % -3)
+    println(-7 / -2)
+}
+--- stdout
+-1
+1
+-1
+3
+
+=== the extreme Int values
+fn main() uses console {
+    println(9223372036854775807)
+    println(-9223372036854775808)
+    println(0x7fff_ffff_ffff_ffff)
+    println(-9223372036854775807 - 1 == -9223372036854775808)
+}
+--- stdout
+9223372036854775807
+-9223372036854775808
+9223372036854775807
+true
+
+=== shifting into the sign bit is not an overflow
+fn main() uses console {
+    println(1 << 63)
+    println(-1 >> 63)
+    println(3 << 62)
+}
+--- stdout
+-9223372036854775808
+-1
+-4611686018427387904
+
+=== negative shift amounts panic
+fn main() uses console {
+    let n = -1
+    println(1 << n)
+}
+--- panic shift amount must be between 0 and 63
+
+=== Float trigonometry and logarithms
+fn main() uses console {
+    println(0.0.sin())
+    println(0.0.cos())
+    println(0.0.tan())
+    println(1.0.atan() * 4.0)
+    println(1.0.atan2(-1.0))
+    println(1.0.exp())
+    println(1.0.ln())
+    println(1000.0.log10())
+    println((-1.0).sqrt().is_nan())
+    println(0.0.ln())
+}
+--- stdout
+0.0
+1.0
+0.0
+3.141592653589793
+2.356194490192345
+2.718281828459045
+0.0
+3.0
+true
+-inf
+
+=== round sends halves away from zero
+fn main() uses console {
+    println(0.5.round())
+    println((-0.5).round())
+    println(1.5.round())
+    println(2.5.round())
+    println((-2.5).round())
+    println(2.4999.round())
+}
+--- stdout
+1.0
+-1.0
+2.0
+3.0
+-3.0
+2.0
+
+=== min and max ignore NaN
+fn main() uses console {
+    let nan = 0.0 / 0.0
+    println(nan.min(1.0))
+    println(1.0.max(nan))
+    println(nan.max(nan).is_nan())
+}
+--- stdout
+1.0
+1.0
+true
+
+=== Float to Int truncates toward zero
+fn main() uses console {
+    println(3.99.to_int())
+    println((-3.99).to_int())
+    println(1e18.to_int())
+    println((-9223372036854775808.0).to_int())
+}
+--- stdout
+3
+-3
+1000000000000000000
+-9223372036854775808
+
+=== converting NaN to Int panics
+fn main() uses console {
+    let nan = 0.0 / 0.0
+    println(nan.to_int())
+}
+--- panic Float NaN does not fit in an Int
+
+=== display forms of Float
+fn main() uses console {
+    println(1e15)
+    println(0.0001)
+    println(0.00001)
+    println(1.5e300)
+    println(5e-324)
+    println(1.7976931348623157e308)
+    println(-1.25)
+    println(2.0e-3)
+}
+--- stdout
+1000000000000000.0
+0.0001
+1e-05
+1.5e+300
+5e-324
+1.7976931348623157e+308
+-1.25
+0.002
+
+=== fixed decimals round to nearest, ties to even
+fn main() uses console {
+    println(f"{2.675:.2}")
+    println(f"{0.5:.0}")
+    println(f"{1.5:.0}")
+    println(f"{2.5:.0}")
+    println(f"{-0.0:.1}")
+    println(f"{1e20:.1}")
+    println(f"{3.14159:.3}")
+}
+--- stdout
+2.67
+0
+2
+2
+-0.0
+100000000000000000000.0
+3.142
+
+=== NaN and infinity in every text form
+fn main() uses console {
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    println(f"{nan} {inf} {-inf}")
+    println(f"{nan:?} {inf:.2} {nan:.1}")
+    println([nan, inf])
+    println(nan.to_string())
+}
+--- stdout
+NaN inf -inf
+NaN inf NaN
+[NaN, inf]
+NaN
+
+=== parse_int accepts a sign and grouped digits
+fn main() uses console {
+    println("+5".parse_int())
+    println("1_000".parse_int())
+    println("-9223372036854775808".parse_int())
+    println("9223372036854775807".parse_int())
+    println("007".parse_int())
+}
+--- stdout
+Some(5)
+Some(1000)
+Some(-9223372036854775808)
+Some(9223372036854775807)
+Some(7)
+
+=== parse_int rejects everything else
+fn main() uses console {
+    let inputs = ["", "-", "+", " 5", "5 ", "_1", "1_", "1__0", "+_1", "0x10", "1.0", "9223372036854775808", "-9223372036854775809", "12a"]
+    for s in inputs {
+        println(f"{s:?} {s.parse_int().is_none()}")
+    }
+}
+--- stdout
+"" true
+"-" true
+"+" true
+" 5" true
+"5 " true
+"_1" true
+"1_" true
+"1__0" true
+"+_1" true
+"0x10" true
+"1.0" true
+"9223372036854775808" true
+"-9223372036854775809" true
+"12a" true
+
+=== parse_float accepts decimal and scientific forms
+fn main() uses console {
+    let inputs = ["2.5", "-0.5", "+3", "7", ".5", "1.", "1e3", "2.5E-3", "1e400", "inf", "-Infinity", "nan"]
+    for s in inputs {
+        println(s.parse_float())
+    }
+}
+--- stdout
+Some(2.5)
+Some(-0.5)
+Some(3.0)
+Some(7.0)
+Some(0.5)
+Some(1.0)
+Some(1000.0)
+Some(0.0025)
+Some(inf)
+Some(inf)
+Some(-inf)
+Some(NaN)
+
+=== parse_float rejects everything else
+fn main() uses console {
+    let inputs = ["", ".", "e5", "1e", "1e+", " 2.5", "2.5 ", "1_000.5", "0x1p3", "2.5x", "--1", "infinite"]
+    for s in inputs {
+        println(f"{s:?} {s.parse_float().is_none()}")
+    }
+}
+--- stdout
+"" true
+"." true
+"e5" true
+"1e" true
+"1e+" true
+" 2.5" true
+"2.5 " true
+"1_000.5" true
+"0x1p3" true
+"2.5x" true
+"--1" true
+"infinite" true
+
+=== sort keeps equal elements in their original order
+fn main() uses console {
+    println(0.0 == -0.0)
+    println(-0.0 < 0.0)
+    var xs = [1.0, 0.0, -0.0, -1.0]
+    xs.sort()
+    println(xs)
+    var ys = [-0.0, 2.0, 0.0]
+    ys.sort()
+    println(ys)
+}
+--- stdout
+true
+false
+[-1.0, 0.0, -0.0, 1.0]
+[-0.0, 0.0, 2.0]
+
+=== conversions between Int and Float are explicit
+fn main() uses console {
+    let n = 3
+    let x = 1.5
+    println(n.to_float() * x)
+    println((x * 2.0).to_int() + n)
+    println(7.to_float() / 2.0)
+    println(7 / 2)
+}
+--- stdout
+4.5
+6
+3.5
+3

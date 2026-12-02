@@ -969,7 +969,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     self.line(format!("{} = icmp eq i64 {}, -9223372036854775808", m, x));
                     self.line(format!("{} = icmp eq i64 {}, -1", n1, y));
                     self.line(format!("{} = and i1 {}, {}", both, m, n1));
-                    self.check(&both, "integer overflow in division", loc);
+                    self.check(&both, if op == BinOp::Div { "integer overflow in division" } else { "integer overflow in remainder" }, loc);
                     self.line(format!("{} = {} i64 {}, {}", r, if op == BinOp::Div { "sdiv" } else { "srem" }, x, y));
                 }
                 BinOp::Shl | BinOp::Shr => {

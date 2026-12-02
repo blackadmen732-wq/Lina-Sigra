@@ -377,3 +377,80 @@ fn main() -> Result<(), String> uses console {
 }
 --- stdout
 fine
+
+=== block comments nest
+/* outer /* inner */ still a comment */
+fn main() uses console {
+    /* a comment /* with a nested one */ inside a function */
+    println("ok")
+}
+--- stdout
+ok
+
+=== an empty main does nothing
+fn main() {
+}
+--- stdout
+
+=== deep recursion
+fn depth(n: Int) -> Int {
+    if n == 0 { 0 } else { 1 + depth(n - 1) }
+}
+
+fn main() uses console {
+    println(depth(100000))
+}
+--- stdout
+100000
+
+=== return from main ends the program
+fn main() uses console {
+    println("before")
+    if true {
+        return
+    }
+    println("after")
+}
+--- stdout
+before
+
+=== match on an enum with payloads and a catch-all
+enum Event {
+    Start,
+    Tick(Int),
+    Stop(String),
+}
+
+fn describe(e: Event) -> String {
+    match e {
+        Tick(n) if n > 10 => "late tick"
+        Tick(n) => f"tick {n}"
+        _ => "other"
+    }
+}
+
+fn main() uses console {
+    println(describe(Event.Tick(3)))
+    println(describe(Event.Tick(30)))
+    println(describe(Event.Stop("x")))
+    println(describe(Event.Start))
+}
+--- stdout
+tick 3
+late tick
+other
+other
+
+=== while let pops until empty
+fn main() uses console {
+    var stack = [1, 2, 3]
+    var total = 0
+    while let Some(x) = stack.pop() {
+        total = total * 10 + x
+    }
+    println(total)
+    println(stack.is_empty())
+}
+--- stdout
+321
+true

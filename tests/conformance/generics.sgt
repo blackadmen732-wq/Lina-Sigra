@@ -1,0 +1,265 @@
+=== one generic function used at several types
+struct P {
+    x: Int,
+}
+
+fn same<T>(own v: T) -> T {
+    v
+}
+
+fn main() uses console {
+    println(same(1))
+    println(same("text"))
+    println(same([1, 2]))
+    println(same(P { x: 3 }).x)
+    println(same(Some(2.5)))
+}
+--- stdout
+1
+text
+[1, 2]
+3
+Some(2.5)
+
+=== two type parameters
+fn pair_up<A: Show, B: Show>(a: A, b: B) -> String {
+    f"({a}, {b})"
+}
+
+fn main() uses console {
+    println(pair_up(1, "one"))
+    println(pair_up([true], 2.5))
+}
+--- stdout
+(1, one)
+([true], 2.5)
+
+=== a generic recursive enum
+enum Tree<T> {
+    Leaf,
+    Node(Tree<T>, T, Tree<T>),
+}
+
+fn insert<T: Ord>(own t: Tree<T>, own v: T) -> Tree<T> {
+    match t {
+        Leaf => Tree.Node(Tree.Leaf, v, Tree.Leaf)
+        Node(l, x, r) => {
+            if v < x {
+                Tree.Node(insert(l, v), x, r)
+            } else {
+                Tree.Node(l, x, insert(r, v))
+            }
+        }
+    }
+}
+
+fn walk<T: Show>(t: Tree<T>, mut out: List<String>) {
+    match t {
+        Leaf => {}
+        Node(l, x, r) => {
+            walk(l, mut out)
+            out.push(f"{x}")
+            walk(r, mut out)
+        }
+    }
+}
+
+fn main() uses console {
+    var t: Tree<Int> = Tree.Leaf
+    for v in [5, 2, 8, 1, 9, 3] {
+        t = insert(t, v)
+    }
+    var out: List<String> = []
+    walk(t, mut out)
+    println(out.join(" "))
+    var s: Tree<String> = Tree.Leaf
+    for w in ["pear", "fig", "apple"] {
+        s = insert(s, w.clone())
+    }
+    var words: List<String> = []
+    walk(s, mut words)
+    println(words.join(" "))
+}
+--- stdout
+1 2 3 5 8 9
+apple fig pear
+
+=== methods of a generic struct
+struct Stack<T> {
+    items: List<T>,
+}
+
+impl<T> Stack<T> {
+    fn new() -> Stack<T> {
+        Stack { items: [] }
+    }
+
+    fn push(mut self, own x: T) {
+        self.items.push(x)
+    }
+
+    fn pop(mut self) -> Option<T> {
+        self.items.pop()
+    }
+
+    fn size(self) -> Int {
+        self.items.len()
+    }
+}
+
+fn main() uses console {
+    var s: Stack<String> = Stack.new()
+    s.push("a")
+    s.push("b")
+    println(s.size())
+    println(s.pop())
+    println(s.pop())
+    println(s.pop())
+}
+--- stdout
+2
+Some("b")
+Some("a")
+None
+
+=== a type argument is inferred from the expected type
+fn empty<T>() -> List<T> {
+    []
+}
+
+fn main() uses console {
+    let xs: List<Int> = empty()
+    var ys: List<String> = empty()
+    ys.push("z")
+    println(xs.len())
+    println(ys)
+}
+--- stdout
+0
+["z"]
+
+=== generic code over Option and Result
+fn first_or<T: Clone>(xs: List<T>, own fallback: T) -> T {
+    if xs.is_empty() {
+        fallback
+    } else {
+        xs[0].clone()
+    }
+}
+
+fn check<T: Show>(r: Result<T, String>) -> String {
+    match r {
+        Ok(v) => f"ok {v}"
+        Err(e) => f"error {e}"
+    }
+}
+
+fn main() uses console {
+    println(first_or(["a", "b"], "none"))
+    let empty: List<String> = []
+    println(first_or(empty, "none"))
+    let good: Result<Int, String> = Ok(3)
+    let bad: Result<Float, String> = Err("too high")
+    println(check(good))
+    println(check(bad))
+}
+--- stdout
+a
+none
+ok 3
+error too high
+
+=== bounds are checked at every call
+fn biggest<T: Ord + Copy>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+
+fn main() uses console {
+    println(biggest(2, 3))
+    println(biggest([1], [2]))
+}
+--- error E0409
+
+=== generic code cannot use arithmetic on a type parameter
+fn add<T>(a: T, b: T) -> T {
+    a + b
+}
+
+fn main() {
+}
+--- error E0403
+
+=== generic code needs Eq to compare
+fn same<T>(a: T, b: T) -> Bool {
+    a == b
+}
+
+fn main() {
+}
+--- error E0409
+
+=== type arguments of a call must agree
+fn pick<T>(flag: Bool, own a: T, own b: T) -> T {
+    if flag { a } else { b }
+}
+
+fn main() uses console {
+    println(pick(true, 1, "one"))
+}
+--- error E0401
+
+=== an unconstrained type parameter needs an annotation
+fn nothing<T>() -> Option<T> {
+    None
+}
+
+fn main() uses console {
+    let x = nothing()
+    println(x.is_none())
+}
+--- error E0404
+
+=== a generic struct needs all its type arguments
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn main() uses console {
+    let p: Pair<Int> = Pair { first: 1, second: 2 }
+    println(p.first)
+}
+--- error E0310
+
+=== a value of a type parameter cannot be moved out of a borrow
+fn take<T>(xs: List<T>) -> T {
+    xs[0]
+}
+
+fn main() {
+}
+--- error E0502
+
+=== types can refer to generic types declared later
+struct Inventory {
+    items: Bag<String>,
+    counts: Pair<Int, Bool>,
+}
+
+struct Bag<T> {
+    things: List<T>,
+}
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn main() uses console {
+    let inv = Inventory { items: Bag { things: ["rope"] }, counts: Pair { first: 1, second: true } }
+    println(inv.items.things)
+    println(inv.counts.first)
+}
+--- stdout
+["rope"]
+1

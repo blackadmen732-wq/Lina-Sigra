@@ -290,6 +290,24 @@ impl<'a> Collector<'a> {
 
     pub fn resolve_signatures(&mut self) {
         builtins::register(&mut self.prog);
+        // Type parameters first, so that types can refer to each other, and to themselves, in any
+        // order.
+        for m in 0..self.prog.modules.len() as ModId {
+            let items = self.prog.modules[m as usize].ast.items.clone();
+            for item in &items {
+                let (name, gs) = match &item.kind {
+                    ItemKind::Struct(s) => (&s.name, &s.generics),
+                    ItemKind::Enum(e) => (&e.name, &e.generics),
+                    _ => continue,
+                };
+                if let Some(ItemRef::Adt(id)) = self.prog.modules[m as usize].items.get(&name.name).copied() {
+                    if self.prog.adts[id as usize].span == name.span {
+                        let generics = self.resolve_generics(m, gs, &[]);
+                        self.prog.adts[id as usize].generics = generics;
+                    }
+                }
+            }
+        }
         for m in 0..self.prog.modules.len() as ModId {
             let items = self.prog.modules[m as usize].ast.items.clone();
             for (i, item) in items.iter().enumerate() {
@@ -360,7 +378,7 @@ impl<'a> Collector<'a> {
         if self.prog.adts[id as usize].span != s.name.span {
             return;
         }
-        let generics = self.resolve_generics(m, &s.generics, &[]);
+        let generics = self.prog.adts[id as usize].generics.clone();
         let mut fields: Vec<FieldDef> = Vec::new();
         for f in &s.fields {
             if fields.iter().any(|x| x.name == f.name.name) {
@@ -370,9 +388,7 @@ impl<'a> Collector<'a> {
             let ty = self.resolve_type(&f.ty, m, &generics, None);
             fields.push(FieldDef { name: f.name.name.clone(), ty, is_pub: f.is_pub, span: f.name.span });
         }
-        let adt = &mut self.prog.adts[id as usize];
-        adt.generics = generics;
-        adt.kind = AdtKind::Struct(fields);
+        self.prog.adts[id as usize].kind = AdtKind::Struct(fields);
     }
 
     fn resolve_enum(&mut self, m: ModId, e: &ast::EnumDecl) {
@@ -380,7 +396,7 @@ impl<'a> Collector<'a> {
         if self.prog.adts[id as usize].span != e.name.span {
             return;
         }
-        let generics = self.resolve_generics(m, &e.generics, &[]);
+        let generics = self.prog.adts[id as usize].generics.clone();
         let mut variants: Vec<VariantDef> = Vec::new();
         for v in &e.variants {
             if variants.iter().any(|x| x.name == v.name.name) {
@@ -393,9 +409,7 @@ impl<'a> Collector<'a> {
         if variants.is_empty() {
             self.err(Diagnostic::error("E0201", e.name.span, format!("enum `{}` has no variants", e.name.name)).help("an enum needs at least one variant"));
         }
-        let adt = &mut self.prog.adts[id as usize];
-        adt.generics = generics;
-        adt.kind = AdtKind::Enum(variants);
+        self.prog.adts[id as usize].kind = AdtKind::Enum(variants);
     }
 
     fn resolve_fn(&mut self, id: FnId, m: ModId, f: &ast::FnDecl, outer: &[GenericDef], self_ty: Option<&Ty>, owner: Option<Owner>) {
@@ -437,9 +451,11 @@ impl<'a> Collector<'a> {
                 self.err(d);
                 continue;
             }
-            if !effects.contains(&name) {
-                effects.push(name);
+            if effects.contains(&name) {
+                self.err(Diagnostic::error("E0303", e.span, format!("effect `{}` is listed twice", name)).label("listed again here").help("remove the repeated name from the `uses` clause"));
+                continue;
             }
+            effects.push(name);
         }
         let fd = &mut self.prog.fns[id as usize];
         fd.impl_generics = outer.len();

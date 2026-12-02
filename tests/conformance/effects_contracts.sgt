@@ -195,3 +195,224 @@ fn f(own s: String) -> Int
 
 fn main() {}
 --- error E0501
+
+=== reading files does not grant deleting them
+fn remove_file(path: String) uses fs.delete {
+}
+
+fn reader(path: String) uses fs.read {
+    remove_file(path)
+}
+
+fn main() uses fs {
+    reader("notes.txt")
+}
+--- error E0601
+
+=== the parent effect covers every child
+fn remove_file(path: String) uses fs.delete {
+}
+
+fn write_file(path: String) uses fs.write {
+}
+
+fn tidy(path: String) uses fs {
+    write_file(path)
+    remove_file(path)
+}
+
+fn main() uses fs, console {
+    tidy("notes.txt")
+    println("done")
+}
+--- stdout
+done
+
+=== a child effect does not cover its parent
+fn everything() uses net {
+}
+
+fn main() uses net.connect {
+    everything()
+}
+--- error E0601
+
+=== methods declare their effects
+struct Logger {
+    prefix: String,
+}
+
+impl Logger {
+    fn log(self, msg: String) uses console {
+        println(f"{self.prefix}{msg}")
+    }
+}
+
+fn work(l: Logger) {
+    l.log("working")
+}
+
+fn main() uses console {
+    work(Logger { prefix: "> " })
+}
+--- error E0601
+
+=== effects of a method are allowed when the caller declares them
+struct Logger {
+    prefix: String,
+}
+
+impl Logger {
+    fn log(self, msg: String) uses console {
+        println(f"{self.prefix}{msg}")
+    }
+}
+
+fn work(l: Logger) uses console {
+    l.log("working")
+}
+
+fn main() uses console {
+    work(Logger { prefix: "> " })
+}
+--- stdout
+> working
+
+=== calling a model is an effect
+fn ask(question: String) -> String uses model {
+    question.clone()
+}
+
+fn main() uses console {
+    println(ask("risk?"))
+}
+--- error E0601
+
+=== reading the clock is an effect
+fn main() uses console {
+    println(clock_ns() >= 0)
+}
+--- error E0601
+
+=== an effect listed twice is rejected
+fn main() uses console, console {
+}
+--- error E0303
+
+=== preconditions on methods can read self
+struct Account {
+    balance: Int,
+}
+
+impl Account {
+    fn withdraw(mut self, amount: Int)
+        requires amount > 0
+        requires amount <= self.balance
+        ensures self.balance >= 0
+    {
+        self.balance -= amount
+    }
+}
+
+fn main() uses console {
+    var a = Account { balance: 10 }
+    a.withdraw(4)
+    println(a.balance)
+    a.withdraw(7)
+    println(a.balance)
+}
+--- stdout
+6
+--- panic precondition failed in `Account.withdraw`: requires amount <= self.balance
+
+=== several preconditions are checked in order
+fn f(x: Int) -> Int
+    requires x > 0
+    requires x < 10
+{
+    x
+}
+
+fn main() uses console {
+    println(f(5))
+    println(f(-1))
+}
+--- stdout
+5
+--- panic requires x > 0
+
+=== postconditions can describe a struct result
+struct Range {
+    lo: Int,
+    hi: Int,
+}
+
+fn ordered(a: Int, b: Int) -> Range
+    ensures result.lo <= result.hi
+{
+    if a <= b { Range { lo: a, hi: b } } else { Range { lo: b, hi: a } }
+}
+
+fn main() uses console {
+    let r = ordered(9, 2)
+    println(f"{r.lo}..{r.hi}")
+}
+--- stdout
+2..9
+
+=== contracts can call pure functions
+fn is_even(n: Int) -> Bool {
+    n % 2 == 0
+}
+
+fn half(n: Int) -> Int
+    requires is_even(n)
+    ensures result * 2 == n
+{
+    n / 2
+}
+
+fn main() uses console {
+    println(half(10))
+    println(half(7))
+}
+--- stdout
+5
+--- panic precondition failed in `half`
+
+=== contracts on generic functions
+fn first<T: Clone>(xs: List<T>) -> T
+    requires !xs.is_empty()
+{
+    xs[0].clone()
+}
+
+fn main() uses console {
+    println(first(["a"]))
+    let none: List<Int> = []
+    println(first(none))
+}
+--- stdout
+a
+--- panic requires !xs.is_empty()
+
+=== result is only available in postconditions
+fn f(x: Int) -> Int
+    requires result > 0
+{
+    x
+}
+
+fn main() {
+}
+--- error E0301
+
+=== a postcondition on a function without a result cannot use result
+fn f(x: Int)
+    ensures result > 0
+{
+}
+
+fn main() {
+}
+--- error E0403

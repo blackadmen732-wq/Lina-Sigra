@@ -436,3 +436,323 @@ fn main() uses console {
 }
 --- stdout
 v=k
+
+=== a value pushed onto a list is moved
+fn main() uses console {
+    var xs: List<String> = []
+    let s = "a"
+    xs.push(s)
+    println(s)
+}
+--- error E0501
+
+=== a value put into a struct is moved
+struct Message {
+    text: String,
+}
+
+fn main() uses console {
+    let s = "a"
+    let m = Message { text: s }
+    println(s)
+    println(m.text)
+}
+--- error E0501
+
+=== a mut parameter cannot be moved out
+fn f(mut s: String) -> String {
+    let t = s
+    t
+}
+
+fn main() uses console {
+    var a = "x"
+    println(f(mut a))
+}
+--- error E0502
+
+=== a borrowing method cannot move out of self
+struct Message {
+    text: String,
+}
+
+impl Message {
+    fn take(self) -> String {
+        self.text
+    }
+}
+
+fn main() uses console {
+    let m = Message { text: "a" }
+    println(m.take())
+}
+--- error E0502
+
+=== an own self method cannot consume a borrowed value
+struct Message {
+    text: String,
+}
+
+impl Message {
+    fn take(own self) -> String {
+        self.text
+    }
+}
+
+fn read(m: Message) -> String {
+    m.take()
+}
+
+fn main() uses console {
+    let m = Message { text: "a" }
+    println(read(m))
+}
+--- error E0502
+
+=== an own self method consumes its receiver
+struct Message {
+    text: String,
+}
+
+impl Message {
+    fn take(own self) -> String {
+        self.text
+    }
+}
+
+fn main() uses console {
+    let m = Message { text: "a" }
+    println(m.take())
+    println(m.take())
+}
+--- error E0501
+
+=== moving inside a loop and then breaking is fine
+fn take(own s: String) uses console {
+    println(s)
+}
+
+fn main() uses console {
+    let s = "moved once"
+    var i = 0
+    while i < 3 {
+        if i == 1 {
+            take(s)
+            break
+        }
+        i += 1
+    }
+    println(i)
+}
+--- stdout
+moved once
+1
+
+=== moving inside a loop and then returning is fine
+fn take(own s: String) uses console {
+    println(s)
+}
+
+fn main() uses console {
+    let s = "moved once"
+    for i in 0..3 {
+        if i == 1 {
+            take(s)
+            return
+        }
+    }
+}
+--- stdout
+moved once
+
+=== a moved variable can be shadowed
+fn take(own s: String) uses console {
+    println(s)
+}
+
+fn main() uses console {
+    let s = "a"
+    take(s)
+    let s = "b"
+    println(s)
+}
+--- stdout
+a
+b
+
+=== iterating over a clone allows changing the original
+fn main() uses console {
+    var xs = [1, 2]
+    for x in xs.clone() {
+        xs.push(x * 10)
+    }
+    println(xs)
+}
+--- stdout
+[1, 2, 10, 20]
+
+=== one value can be borrowed by several arguments
+fn total(a: String, b: String) -> Int {
+    a.len() + b.len()
+}
+
+fn main() uses console {
+    let s = "ab"
+    println(total(s, s))
+}
+--- stdout
+4
+
+=== a borrowed Copy argument is a copy taken before the call
+struct P {
+    a: Int,
+    b: Int,
+}
+
+fn f(mut x: Int, p: P) {
+    x = p.a + p.b
+    x += p.a
+}
+
+fn main() uses console {
+    var p = P { a: 1, b: 2 }
+    f(mut p.a, p)
+    println(p.a)
+}
+--- stdout
+4
+
+=== a match on a borrowed parameter cannot move a binding out
+fn unwrap_text(o: Option<String>) -> String {
+    match o {
+        Some(s) => s
+        None => ""
+    }
+}
+
+fn main() uses console {
+    println(unwrap_text(Some("a")))
+}
+--- error E0502
+
+=== moving in both branches leaves the value moved
+fn take(own s: String) uses console {
+    println(s)
+}
+
+fn main() uses console {
+    let s = "a"
+    if s.len() > 0 {
+        take(s)
+    } else {
+        take(s)
+    }
+    println(s)
+}
+--- error E0501
+
+=== an own parameter can only be passed once
+fn take(own s: String) uses console {
+    println(s)
+}
+
+fn main() uses console {
+    let s = "a"
+    take(s)
+    take(s)
+}
+--- error E0501
+
+=== a loop variable cannot be assigned
+fn main() uses console {
+    for x in [1, 2] {
+        x = 3
+        println(x)
+    }
+}
+--- error E0503
+
+=== a field of a let variable cannot be assigned
+struct P {
+    a: Int,
+}
+
+fn main() uses console {
+    let p = P { a: 1 }
+    p.a = 2
+    println(p.a)
+}
+--- error E0503
+
+=== a list element of a borrowed parameter cannot be assigned
+fn reset(xs: List<Int>) {
+    xs[0] = 0
+}
+
+fn main() {
+}
+--- error E0503
+
+=== an element can be changed through a mut parameter
+fn reset(mut xs: List<Int>) {
+    xs[0] = 0
+}
+
+fn main() uses console {
+    var xs = [5, 6]
+    reset(mut xs)
+    println(xs)
+}
+--- stdout
+[0, 6]
+
+=== nested fields change through a mut parameter
+struct Inner {
+    n: Int,
+}
+
+struct Outer {
+    inner: Inner,
+    tags: List<String>,
+}
+
+fn bump(mut o: Outer) {
+    o.inner.n += 1
+    o.tags.push("bumped")
+}
+
+fn main() uses console {
+    var o = Outer { inner: Inner { n: 1 }, tags: [] }
+    bump(mut o)
+    bump(mut o)
+    println(o.inner.n)
+    println(o.tags)
+}
+--- stdout
+3
+["bumped", "bumped"]
+
+=== returning a value moves it to the caller
+fn make() -> List<String> {
+    let xs = ["a", "b"]
+    xs
+}
+
+fn main() uses console {
+    let ys = make()
+    let zs = ys
+    println(zs)
+}
+--- stdout
+["a", "b"]
+
+=== a moved value cannot be borrowed by a later argument
+fn both(own a: String, b: String) -> Int {
+    a.len() + b.len()
+}
+
+fn main() uses console {
+    let s = "ab"
+    println(both(s, s))
+}
+--- error E0506

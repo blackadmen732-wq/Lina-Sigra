@@ -102,10 +102,13 @@ int64_t sg_int_pow(int64_t base, int64_t exp, const char *file, int32_t line, in
     return result;
 }
 
+static int float_repr(char *out, size_t cap, double v);
+
 int64_t sg_float_to_int(double x, const char *file, int32_t line, int32_t col) {
     if (isnan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
-        char text[128];
-        int n = snprintf(text, sizeof text, "Float %g does not fit in an Int", x);
+        char num[64], text[128];
+        float_repr(num, sizeof num, x);
+        int n = snprintf(text, sizeof text, "Float %s does not fit in an Int", num);
         sg_panic(text, n, file, line, col);
     }
     return (int64_t)x;
@@ -288,6 +291,8 @@ void sg_str_to_lower(sg_str *out, const sg_str *s) {
     for (int64_t i = 0; i < out->len; i++) if (out->ptr[i] >= 'A' && out->ptr[i] <= 'Z') out->ptr[i] += 32;
 }
 
+static int is_digit(uint8_t c) { return c >= '0' && c <= '9'; }
+
 int8_t sg_str_parse_int(const sg_str *s, int64_t *out) {
     int64_t i = 0, n = s->len;
     int neg = 0;
@@ -300,7 +305,7 @@ int8_t sg_str_parse_int(const sg_str *s, int64_t *out) {
     int64_t v = 0;
     for (; i < n; i++) {
         uint8_t c = s->ptr[i];
-        if (c == '_' && i > 0 && i + 1 < n) continue;
+        if (c == '_' && i > 0 && i + 1 < n && is_digit((uint8_t)s->ptr[i - 1]) && is_digit((uint8_t)s->ptr[i + 1])) continue;
         if (c < '0' || c > '9') return 0;
         if (__builtin_mul_overflow(v, 10, &v)) return 0;
         if (neg ? __builtin_sub_overflow(v, (int64_t)(c - '0'), &v) : __builtin_add_overflow(v, (int64_t)(c - '0'), &v)) return 0;
@@ -309,17 +314,57 @@ int8_t sg_str_parse_int(const sg_str *s, int64_t *out) {
     return 1;
 }
 
+static int ascii_ieq(const char *a, int64_t n, const char *b) {
+    if (n != (int64_t)strlen(b)) return 0;
+    for (int64_t i = 0; i < n; i++) {
+        char c = a[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != b[i]) return 0;
+    }
+    return 1;
+}
+
+// Decimal syntax only: [+-] (digits [. [digits]] | . digits) [(e|E) [+-] digits], or inf,
+// infinity, nan in any letter case. No spaces, no `_`, no hexadecimal. The result is the nearest
+// Float (strtod rounds correctly); out-of-range magnitudes become inf or 0.0.
 int8_t sg_str_parse_float(const sg_str *s, double *out) {
-    if (s->len == 0 || s->len > 400) return 0;
-    char tmp[401];
-    memcpy(tmp, s->ptr, (size_t)s->len);
-    tmp[s->len] = 0;
-    if (is_space((uint8_t)tmp[0])) return 0;
-    char *end = NULL;
-    errno = 0;
-    double v = strtod(tmp, &end);
-    if (end != tmp + s->len) return 0;
-    *out = v;
+    const char *p = s->ptr;
+    int64_t n = s->len, i = 0;
+    if (n == 0) return 0;
+    int neg = 0;
+    if (p[0] == '+' || p[0] == '-') {
+        neg = p[0] == '-';
+        i = 1;
+    }
+    if (ascii_ieq(p + i, n - i, "inf") || ascii_ieq(p + i, n - i, "infinity")) {
+        *out = neg ? -INFINITY : INFINITY;
+        return 1;
+    }
+    if (ascii_ieq(p + i, n - i, "nan")) {
+        *out = NAN;
+        return 1;
+    }
+    int64_t digits = 0;
+    while (i < n && is_digit((uint8_t)p[i])) i++, digits++;
+    if (i < n && p[i] == '.') {
+        i++;
+        while (i < n && is_digit((uint8_t)p[i])) i++, digits++;
+    }
+    if (digits == 0) return 0;
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+        int64_t exp_digits = 0;
+        while (i < n && is_digit((uint8_t)p[i])) i++, exp_digits++;
+        if (exp_digits == 0) return 0;
+    }
+    if (i != n) return 0;
+    char small[128];
+    char *tmp = n < (int64_t)sizeof small ? small : (char *)sg_alloc(n + 1);
+    memcpy(tmp, p, (size_t)n);
+    tmp[n] = 0;
+    *out = strtod(tmp, NULL);
+    if (tmp != small) free(tmp);
     return 1;
 }
 

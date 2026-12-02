@@ -668,6 +668,15 @@ impl<'a> Parser<'a> {
     fn stmt(&mut self) -> PResult<Stmt> {
         let lo = self.span();
         let kind = match self.peek() {
+            Tok::Fn | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Import | Tok::Const | Tok::Extern | Tok::Pub => {
+                let found = describe(self.peek());
+                self.err(
+                    Diagnostic::error("E0201", self.span(), format!("items cannot be declared inside a function (found {})", found))
+                        .label("not allowed here")
+                        .help("move it to the top level of the file: functions, types and constants are visible in the whole file"),
+                );
+                return Err(());
+            }
             Tok::Let | Tok::Var => {
                 let mutable = matches!(self.bump().tok, Tok::Var);
                 let name = self.ident()?;

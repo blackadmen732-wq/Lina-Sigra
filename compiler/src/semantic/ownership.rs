@@ -572,6 +572,7 @@ impl<'a> Checker<'a> {
             }
         };
         let fd = self.prog.func(fid);
+        let before = self.diags.list.len();
         // (place, kind: 0 read / 1 mutate / 2 move, span)
         let mut accesses: Vec<(PlaceInfo, u8, Span)> = Vec::new();
         if let (Some(r), Some(mode)) = (receiver, fd.self_mode) {
@@ -601,6 +602,7 @@ impl<'a> Checker<'a> {
         }
         let _ = Builtin::Assert;
         // exclusivity
+        let mut conflicts: Vec<Span> = Vec::new();
         for i in 0..accesses.len() {
             for j in i + 1..accesses.len() {
                 let (a, ka, sa) = &accesses[i];
@@ -620,6 +622,20 @@ impl<'a> Checker<'a> {
                         .secondary(*sa, format!("{} here", what(*ka)))
                         .help(format!("pass a copy instead (`{}.clone()`), or split the call so the accesses do not overlap", name)),
                 );
+                conflicts.push(*sb);
+            }
+        }
+        // A conflict explains a use of the moved value by a later argument: report it once.
+        if !conflicts.is_empty() && self.probe.is_none() {
+            let list = &mut self.diags.list;
+            let mut i = before;
+            while i < list.len() {
+                let sp = list[i].span;
+                if list[i].code == "E0501" && conflicts.iter().any(|c| c.file == sp.file && c.lo <= sp.lo && sp.hi <= c.hi) {
+                    list.remove(i);
+                } else {
+                    i += 1;
+                }
             }
         }
     }

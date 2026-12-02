@@ -807,7 +807,16 @@ impl<'a> FnChecker<'a> {
                     Some(x) => {
                         let hint = if self.shallow(&t1) == Ty::Never { expected.cloned() } else { Some(t1.clone()) };
                         let t2 = self.check_expr(x, hint.as_ref().or(expected));
-                        self.join(t1, t2, x.span)
+                        if hint.is_some() {
+                            // `x` was checked against `hint`, which already reported any mismatch
+                            if self.shallow(&t1) == Ty::Never {
+                                t2
+                            } else {
+                                t1
+                            }
+                        } else {
+                            self.join(t1, t2, x.span)
+                        }
                     }
                 }
             }
@@ -828,7 +837,16 @@ impl<'a> FnChecker<'a> {
                     Some(x) => {
                         let hint = if self.shallow(&t1) == Ty::Never { expected.cloned() } else { Some(t1.clone()) };
                         let t2 = self.check_expr(x, hint.as_ref().or(expected));
-                        self.join(t1, t2, x.span)
+                        if hint.is_some() {
+                            // `x` was checked against `hint`, which already reported any mismatch
+                            if self.shallow(&t1) == Ty::Never {
+                                t2
+                            } else {
+                                t1
+                            }
+                        } else {
+                            self.join(t1, t2, x.span)
+                        }
                     }
                 }
             }
@@ -848,7 +866,10 @@ impl<'a> FnChecker<'a> {
                         if result.is_none() {
                             result = Some(t.clone());
                         }
-                        out = self.join(out, t, arm.body.span);
+                        // later arms are checked against `result`, which reports any mismatch
+                        if self.shallow(&out) == Ty::Never {
+                            out = t;
+                        }
                     }
                     self.scopes.pop();
                 }
@@ -901,7 +922,9 @@ impl<'a> FnChecker<'a> {
         cands.extend(self.prog.module(self.module).items.keys().cloned());
         cands.extend(self.prog.builtin_fns.keys().cloned());
         let mut d = Diagnostic::error("E0301", span, format!("unknown name `{}`", name)).label("not found in this scope");
-        if let Some(s) = suggest_name(name, cands.iter().map(|s| s.as_str())) {
+        if name == "result" && self.in_contract {
+            d = d.help("`result` names the return value, so it is only available in `ensures` clauses");
+        } else if let Some(s) = suggest_name(name, cands.iter().map(|s| s.as_str())) {
             d = d.help(format!("did you mean `{}`?", s)).fix(span, s, "use the similar name");
         } else if matches!(name, "null" | "nil" | "None_" | "undefined") {
             d = d.help("Sigra has no null; use `Option`: `None` or `Some(value)`");
@@ -1389,6 +1412,13 @@ impl<'a> FnChecker<'a> {
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let lt = self.check_expr(lhs, None);
                 let ls = self.shallow(&lt);
+                if matches!(op, Lt | Le | Gt | Ge) && !matches!(ls, Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Error | Ty::Never | Ty::Var(_) | Ty::Param(_)) {
+                    // report the operator once, without also comparing the right operand's type
+                    let shown = self.prog.display(&ls, &self.generics);
+                    self.err(Diagnostic::error("E0403", e.span, format!("`{}` values cannot be ordered with `{}`", shown, op.symbol())).help("ordering works on Int, Float, String and Bool; compare a field instead"));
+                    self.check_expr(rhs, None);
+                    return Ty::Bool;
+                }
                 let hint = if matches!(ls, Ty::Var(_)) { None } else { Some(lt.clone()) };
                 let rt = self.check_expr(rhs, hint.as_ref());
                 if hint.is_none() {

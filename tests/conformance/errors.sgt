@@ -441,3 +441,157 @@ fn main() {
     let c = 1 + 2.0
 }
 --- error E0401 E0301 E0403
+
+=== functions cannot be nested
+fn main() {
+    fn inner() {}
+}
+--- error E0201
+
+=== a block left open at the end of the file
+fn main() {
+    let x = 1
+--- error E0201
+
+=== main cannot return an Int
+fn main() -> Int {
+    0
+}
+--- error E0312
+
+=== duplicate parameter
+fn f(a: Int, a: Int) -> Int {
+    a
+}
+
+fn main() {
+}
+--- error E0303
+
+=== duplicate variant
+enum Level {
+    Low,
+    Low,
+}
+
+fn main() {
+}
+--- error E0303
+
+=== duplicate method
+struct S {
+    x: Int,
+}
+
+impl S {
+    fn m(self) -> Int {
+        1
+    }
+
+    fn m(self) -> Int {
+        2
+    }
+}
+
+fn main() {
+}
+--- error E0303
+
+=== unknown type in a field
+struct S {
+    x: Integer,
+}
+
+fn main() {
+}
+--- error E0302
+
+=== branches of an if must agree, reported once
+fn main() uses console {
+    let x = if true { 1 } else { "one" }
+    println(x)
+}
+--- error E0401
+
+=== arms of a match must agree
+fn main() uses console {
+    let n = 3
+    let x = match n {
+        1 => 1
+        _ => 2.0
+    }
+    println(x)
+}
+--- error E0401
+
+=== wrong number of arguments to a method
+fn main() uses console {
+    println("abc".contains("a", "b"))
+}
+--- error E0402
+
+=== wrong number of values for a variant
+enum Shape {
+    Circle(Float),
+}
+
+fn main() uses console {
+    let s = Shape.Circle(1.0, 2.0)
+    println(s)
+}
+--- error E0402
+
+=== a body that ends with a loop has no value
+fn f(n: Int) -> Int {
+    var i = 0
+    while i < n {
+        i += 1
+    }
+}
+
+fn main() {
+}
+--- error E0410
+
+=== question mark on a value that is not a Result or Option
+fn f() -> Result<Int, String> {
+    let x = 3?
+    Ok(x)
+}
+
+fn main() {
+}
+--- error E0406
+
+=== for cannot iterate over a String
+fn main() uses console {
+    for c in "abc" {
+        println(c)
+    }
+}
+--- error E0412
+
+=== list indexes are Ints
+fn main() uses console {
+    let xs = [1, 2]
+    println(xs[1.0])
+}
+--- error E0401
+
+=== None without a type
+fn main() uses console {
+    let n = None
+    println(n.is_none())
+}
+--- error E0404
+
+=== comparing a struct is reported once
+struct P {
+    x: Int,
+}
+
+fn main() uses console {
+    let a = P { x: 1 }
+    println(a < 2)
+}
+--- error E0403

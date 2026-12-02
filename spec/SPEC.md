@@ -145,11 +145,13 @@ another module need every field to be `pub`.
 
 ### 2.4 Names
 
-Within a module, item names are unique (E0303). The built-in type names `Int Float Bool String
-List Option Result` cannot be redefined. Name lookup in expressions searches, in order: local
-variables (innermost first), the module's items, the prelude (`Option`, `Result`, `Some`, `None`,
-`Ok`, `Err`), then built-in functions. Unknown names are E0301; the compiler suggests similar
-names.
+Items exist only at the top level of a module; declaring one inside a function body is E0201.
+Items are visible in the whole module, so functions and types can refer to each other, and to
+themselves, in any order. Within a module, item names are unique (E0303). The built-in type
+names `Int Float Bool String List Option Result` cannot be redefined. Name lookup in expressions
+searches, in order: local variables (innermost first), the module's items, the prelude (`Option`,
+`Result`, `Some`, `None`, `Ok`, `Err`), then built-in functions. Unknown names are E0301; the
+compiler suggests similar names.
 
 ### 2.5 The prelude
 
@@ -344,7 +346,8 @@ there is no truthiness.
 
 - `+`, `-`, `*` and unary `-` that overflow the 64-bit range **panic** (§12.3).
 - `/` truncates toward zero: `-7 / 2 == -3`. `%` has the sign of the dividend: `-7 % 2 == -1`.
-- Division or remainder by zero panics; `-9223372036854775808 / -1` panics (overflow).
+- Division or remainder by zero panics; `-9223372036854775808 / -1` and
+  `-9223372036854775808 % -1` panic (overflow).
 - `<<` and `>>` panic unless the shift amount is between 0 and 63; `>>` is arithmetic.
 - `&`, `|`, `^` are bitwise on the two's-complement representation.
 
@@ -482,8 +485,9 @@ other fields are dropped at that point.
 argument (including the receiver), and a value moved into the call must not also be borrowed by
 it (E0506). Two accesses conflict when they start from the same variable and one path is a prefix
 of the other; different fields of a struct do not conflict (`f(mut p.a, p.b)` is valid); list
-elements always conflict with each other. Arguments of Copy type are evaluated to values first and
-never conflict.
+elements always conflict with each other. A Copy argument passed to a plain or `own` parameter is
+copied when it is evaluated, so it never conflicts: in `f(mut p.a, p)` with a Copy `p`, the callee
+sees the value `p` had before the call.
 
 **O10. Frozen owners.** While a `for` loop iterates over a variable's list, and while a match
 arm holds borrowing bindings into a variable, that variable cannot be moved, assigned or passed as
@@ -516,8 +520,9 @@ An effect names a kind of access to the world outside the program. The effects o
 | `net`, `net.connect`, `net.listen` | network | (none yet) |
 | `model` | calls to AI models | (none yet; see §15.6) |
 
-Names are hierarchical: `fs` covers `fs.read`, `fs.write` and `fs.delete`. Unknown names are
-E0602 (with a fix when a similar name exists).
+Names are hierarchical: `fs` covers `fs.read`, `fs.write` and `fs.delete`, but a child never
+covers its parent or its siblings: `fs.read` does not grant `fs.delete`. Unknown names are E0602
+(with a fix when a similar name exists); a name listed twice in one `uses` clause is E0303.
 
 ### 9.2 Checking
 
@@ -589,8 +594,12 @@ A `String` is a sequence of bytes. String literals are UTF-8; methods work on by
 `starts_with(s)`, `ends_with(s)`, `find(s) -> Option<Int>`, `split(sep) -> List<String>` (an empty
 separator splits into single bytes), `lines() -> List<String>` (splits on `\n`, drops a trailing
 `\r`, no final empty line), `trim()`, `to_upper()`, `to_lower()`, `repeat(n)`,
-`parse_int() -> Option<Int>` (optional sign, digits, `_` between digits; no spaces; `None` on
-overflow), `parse_float() -> Option<Float>`, `push(s)` (`mut self`, appends; also `s += t`).
+`parse_int() -> Option<Int>` (an optional sign, then digits, with a single `_` allowed between
+two digits; no spaces; `None` on overflow), `parse_float() -> Option<Float>` (an optional sign,
+then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `.5`, `1.` or
+`1e-3`, or `inf`, `infinity` or `nan` in any letter case; no spaces, `_` or hexadecimal; the
+result is the nearest Float, so magnitudes beyond the Float range give `inf` or `0.0`),
+`push(s)` (`mut self`, appends; also `s += t`).
 Associated functions: `String.new()`, `String.from_byte(b)` (0..=255).
 
 ### 11.4 List<T>
@@ -656,7 +665,10 @@ The **display** form (`println(x)`, `f"{x}"`, `x.to_string()`):
   use the debug form.
 
 The **debug** form (`f"{x:?}"`, and nested values) is the same except that strings are quoted and
-escaped (`"a\nb"`). `f"{x:.N}"` prints a `Float` with exactly N decimals, rounded to nearest.
+escaped (`"a\nb"`). `f"{x:.N}"` prints a `Float` with exactly N decimals: the exact value of the
+Float rounded to the nearest such decimal, ties to even (`f"{2.5:.0}"` is `2`; `f"{2.675:.2}"` is
+`2.67`, because the Float nearest to 2.675 is slightly below it). `NaN` and the infinities print
+as in the display form.
 
 ### 12.5 Program exit
 

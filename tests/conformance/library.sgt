@@ -383,3 +383,214 @@ fn main() uses console, env {
 --- stdout
 2
 alpha+beta
+
+=== List.filled makes independent copies
+fn main() uses console {
+    var xs = List.filled(3, "ab")
+    xs[1].push("!")
+    println(xs)
+    let zeros = List.filled(4, 0)
+    println(zeros)
+}
+--- stdout
+["ab", "ab!", "ab"]
+[0, 0, 0, 0]
+
+=== List.with_capacity starts empty
+fn main() uses console {
+    var xs: List<Int> = List.with_capacity(100)
+    println(xs.len())
+    println(xs.is_empty())
+    xs.push(4)
+    println(xs)
+}
+--- stdout
+0
+true
+[4]
+
+=== index_of and contains compare values
+fn main() uses console {
+    let words = ["risk", "is", "high"]
+    println(words.index_of("is"))
+    println(words.index_of("low"))
+    println(words.contains("high"))
+    println([[1], [2, 3]].contains([2, 3]))
+}
+--- stdout
+Some(1)
+None
+true
+true
+
+=== split edge cases
+fn main() uses console {
+    println("".split(","))
+    println("abc".split(""))
+    println("a--b--c".split("--"))
+    println(",a,".split(","))
+}
+--- stdout
+[""]
+["a", "b", "c"]
+["a", "b", "c"]
+["", "a", ""]
+
+=== lines edge cases
+fn main() uses console {
+    println("".lines())
+    println("a\n\nb".lines())
+    println("\n".lines())
+    println("no newline".lines())
+}
+--- stdout
+[]
+["a", "", "b"]
+[""]
+["no newline"]
+
+=== small string edge cases
+fn main() uses console {
+    println(f"[{"   ".trim()}]")
+    println(f"[{"ab".repeat(0)}]")
+    println(f"[{"abc".slice(1, 1)}]")
+    println("ABC def".to_lower())
+    println("x".repeat(3).len())
+}
+--- stdout
+[]
+[]
+[]
+abc def
+3
+
+=== strings are bytes of UTF-8
+fn main() uses console {
+    let city = "Zürich"
+    println(city)
+    println(city.len())
+    println("\u{1F600}".len())
+    println(city.slice(0, 1))
+    println(city.to_upper())
+}
+--- stdout
+Zürich
+7
+4
+Z
+ZüRICH
+
+=== strings compare byte by byte
+fn main() uses console {
+    println("Z" < "a")
+    println("é" > "z")
+    println("abc" < "abcd")
+    println("" < "a")
+}
+--- stdout
+true
+true
+true
+true
+
+=== inserting at the end is allowed
+fn main() uses console {
+    var xs = [1, 2]
+    xs.insert(2, 3)
+    xs.insert(0, 0)
+    println(xs)
+}
+--- stdout
+[0, 1, 2, 3]
+
+=== inserting past the end panics
+fn main() uses console {
+    var xs = [1, 2]
+    xs.insert(3, 9)
+}
+--- panic out of range
+
+=== swapping out of range panics
+fn main() uses console {
+    var xs = [1, 2]
+    xs.swap(0, 2)
+}
+--- panic index 2 is out of range for a list of length 2
+
+=== a byte outside 0..=255 panics
+fn main() uses console {
+    println(String.from_byte(256))
+}
+--- panic byte value 256 is out of range 0..=255
+
+=== repeating a negative number of times panics
+fn main() uses console {
+    println("ab".repeat(-1))
+}
+--- panic cannot repeat a string -1 times
+
+=== reading past the end of input gives None
+fn main() uses console {
+    println(read_line())
+    println(read_line())
+    println(read_line())
+}
+--- stdin
+only line
+--- stdout
+Some("only line")
+None
+None
+
+=== no arguments gives an empty list
+fn main() uses console, env {
+    println(args())
+    println(args().len())
+}
+--- stdout
+[]
+0
+
+=== Option and Result helpers
+fn fail() -> Result<Int, String> {
+    Err("no")
+}
+
+fn main() uses console {
+    let some: Option<Int> = Some(2)
+    let none: Option<Int> = None
+    println(some.unwrap_or(0) + none.unwrap_or(10))
+    println(none.ok_or("missing"))
+    let good: Result<Int, String> = Ok(1)
+    println(good.ok())
+    println(fail().ok())
+    println(fail().err())
+    println(fail().unwrap_or(7))
+}
+--- stdout
+12
+Err("missing")
+Some(1)
+None
+Some("no")
+7
+
+=== consuming helpers take the value
+fn main() uses console {
+    let bad: Result<Int, String> = Err("no")
+    println(bad.ok())
+    println(bad.err())
+}
+--- error E0501
+
+=== Option of a Copy type is Copy
+fn main() uses console {
+    let none: Option<Int> = None
+    println(none.unwrap_or(1))
+    println(none.unwrap_or(2))
+    println(none.is_none())
+}
+--- stdout
+1
+2
+true
