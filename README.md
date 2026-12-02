@@ -189,7 +189,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 | Path | Contents |
 | --- | --- |
 | [`docs/TUTORIAL.md`](docs/TUTORIAL.md) | A tutorial: the Black Fox desk, from a first line to a tested project (every example in it is run by the tests) |
-| [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.4, in progress) |
+| [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.4) |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Why the language is designed this way |
 | [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md) | The commands for agents and tools, and their JSON formats |
 | [`docs/AUDIT.md`](docs/AUDIT.md) | Audit of the 0.2 preview and what was kept |
@@ -198,7 +198,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 | `runtime/` | The C runtime linked into every program |
 | `stdlib/` | The prelude (`Option`, `Result`) and the standard modules (`std/time.sg`), written in Sigra |
 | `tests/conformance/` | The conformance suite |
-| `examples/` | Example programs with their expected output |
+| `examples/` | Example programs with their expected output, and `examples/desk`, a project that reads a file and calls C and Rust |
 | `interop/` | Sigra Bridge examples in C, C++ and Rust |
 | `benchmarks/` | The benchmark lab: Sigra, Rust, C++, Go and Python |
 | [`preview/`](preview/README.md) | The original 0.2 preview: Python interpreter, Sigra Wire and the word registry |

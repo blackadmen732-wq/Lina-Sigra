@@ -1,0 +1,17 @@
+# The Black Fox desk as a project: two Sigra modules, a C library and a Rust library.
+# Build the libraries first with ./build.sh, then `sigra run` and `sigra test`.
+
+[package]
+name = "desk"
+version = "0.4.0"
+main = "src/main.sg"
+
+[build]
+output = "build/desk"
+link = ["build/stats.o", "build/libtrend.a", "-lm"]
+
+[run]
+allow = ["fs.read"]
+
+[test]
+allow = ["fs.read"]

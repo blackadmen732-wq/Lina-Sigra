@@ -1,10 +1,10 @@
 # Lina Sigra Language Specification
 
-**Draft 0.4, in progress** (2026-12-02). Copyright (c) 2026 Jahf Mark Aldonza. Licensed under
+**Draft 0.4** (2026-12-02). Copyright (c) 2026 Jahf Mark Aldonza. Licensed under
 Apache-2.0.
 
 This document defines the Lina Sigra programming language as implemented by the compiler in
-`compiler/`: the 0.3 language and the parts of 0.4 done so far, which are marked *(0.4)*. Sections marked **Normative** are rules a conforming implementation must follow;
+`compiler/`: the 0.3 language and the additions of 0.4, which are marked *(0.4)*. Sections marked **Normative** are rules a conforming implementation must follow;
 the conformance suite in `tests/conformance/` checks them, and every rule below is covered by at
 least one case there. Section 15 describes **planned** features and is not normative. The design
 reasons behind these rules are in `docs/DESIGN.md`.

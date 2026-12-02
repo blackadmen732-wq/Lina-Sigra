@@ -16,8 +16,9 @@ Three rules apply to every milestone:
 
 ## Where it stands (2026-12-02)
 
-The 0.3 foundation is built and tested. Python is no longer on the execution path. Work on 0.4
-has started: sized numbers, the standard library and Sigra Bridge step 2 are done.
+The 0.3 foundation is built and tested. Python is no longer on the execution path. The work of
+0.4 is done on this branch, and its exit criterion is met (see below); it is released when the
+owner has reviewed and merged it.
 
 | Area | State |
 | --- | --- |
@@ -108,7 +109,13 @@ interface.
    compares every output, error and test result it shows).
 
 **Done when:** a multi-module program reads a file, calls a C library and a Rust library through
-the Bridge, passes `sigra test`, and the benchmark lab shows no regressions.
+the Bridge, passes `sigra test`, and the benchmark lab shows no regressions. **Met on
+2026-12-02:** [`examples/desk`](examples/desk) is a project of two modules that reads its week
+from a file and calls a C library (statistics) and a Rust library (a trend); it passes its seven
+tests, and `compiler/tests/acceptance.rs` builds it from a clean copy and checks its tests, its
+output and its effects. In the benchmark lab, no workload is slower than on 2026-12-01 beyond
+the run-to-run noise, and `sort`, `strings` and `sieve` are faster by measured fixes
+([`benchmarks/README.md`](benchmarks/README.md)).
 
 ### 0.5 "references, regions and concurrency"
 

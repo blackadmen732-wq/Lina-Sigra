@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// The desk's rules: a day's risk, a percentage, decides whether to run, watch or pause.
+
+pub enum Decision {
+    Pause,
+    Watch,
+    Run,
+}
+
+pub fn decide(risk: Int) -> Decision
+    requires 0 <= risk && risk <= 100
+{
+    if risk >= 80 {
+        Decision.Pause
+    } else if risk >= 50 {
+        Decision.Watch
+    } else {
+        Decision.Run
+    }
+}
+
+pub fn label(d: Decision) -> String {
+    match d {
+        Pause => "PAUSE",
+        Watch => "WATCH",
+        Run => "RUN",
+    }
+}
+
+test "each band starts where it should" {
+    assert(decide(0) == Decision.Run)
+    assert(decide(49) == Decision.Run)
+    assert(decide(50) == Decision.Watch)
+    assert(decide(79) == Decision.Watch)
+    assert(decide(80) == Decision.Pause)
+    assert(decide(100) == Decision.Pause)
+}
+
+test "a risk above 100 is refused" panics "precondition failed" {
+    decide(101)
+}

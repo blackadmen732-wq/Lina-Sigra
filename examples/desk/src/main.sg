@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Black Fox desk: read a week of risk readings from a file, decide each day, and sum up
+// the week with statistics computed in C and a trend computed in Rust. Build the libraries with
+// ./build.sh; sigra.toml links them and grants the program `fs.read`.
+
+import risk
+
+extern "C" {
+    // c/stats.c
+    fn stats_mean(xs: List<Int>) -> Float
+    fn stats_stddev(xs: List<Int>) -> Float
+    // rust/lib.rs: the least-squares slope, in hundredths of a point per day
+    fn trend_slope_x100(xs: List<Int>) -> Int
+}
+
+struct Reading {
+    day: String,
+    risk: Int,
+}
+
+fn parse_reading(line: String) -> Result<Reading, String> {
+    let parts = line.split(" ")
+    if parts.len() != 2 {
+        return Err(f"expected `day risk`, found `{line}`")
+    }
+    let risk = match parts[1].parse_int() {
+        Some(r) if 0 <= r && r <= 100 => r,
+        Some(r) => return Err(f"a risk is between 0 and 100, not {r}"),
+        None => return Err(f"`{parts[1]}` is not a number"),
+    }
+    Ok(Reading { day: parts[0].clone(), risk: risk })
+}
+
+fn parse_week(text: String) -> Result<List<Reading>, String> {
+    var week: List<Reading> = []
+    for line in text.split("\n") {
+        let line = line.trim()
+        if !line.is_empty() {
+            week.push(parse_reading(line)?)
+        }
+    }
+    Ok(week)
+}
+
+fn main() -> Result<(), String> uses console, fs.read {
+    let week = parse_week(read_file("week.txt")?)?
+    var risks: List<Int> = []
+    for r in week {
+        println(f"{r.day}  {r.risk}  {risk.label(risk.decide(r.risk))}")
+        risks.push(r.risk)
+    }
+    let mean = stats_mean(risks)
+    let trend = trend_slope_x100(risks).to_float() / 100.0
+    println(f"mean {mean:.1}, spread {stats_stddev(risks):.1}, trend {trend:.2} points a day")
+    println(f"decision for the week: {risk.label(risk.decide(mean.round().to_int()))}")
+    Ok(())
+}
+
+test "a line is read" {
+    let r = parse_reading("wed 91").unwrap()
+    assert(r.day == "wed" && r.risk == 91)
+}
+
+test "bad lines are reported" {
+    assert(parse_reading("wed") == Err("expected `day risk`, found `wed`"))
+    assert(parse_reading("wed high") == Err("`high` is not a number"))
+    assert(parse_reading("wed 120") == Err("a risk is between 0 and 100, not 120"))
+}
+
+test "the C statistics" {
+    assert(stats_mean([1, 2, 3]) == 2.0)
+    assert(stats_stddev([2, 4, 4, 4, 5, 5, 7, 9]) > 2.13 && stats_stddev([2, 4, 4, 4, 5, 5, 7, 9]) < 2.14)
+}
+
+test "the Rust trend" {
+    assert(trend_slope_x100([10, 20, 30]) == 1000)
+    assert(trend_slope_x100([30, 20, 10]) == -1000)
+    assert(trend_slope_x100([5]) == 0)
+}
+
+test "the week file is read whole" uses fs.read {
+    let week = parse_week(read_file("week.txt").unwrap()).unwrap()
+    assert(week.len() == 5)
+}
