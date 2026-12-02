@@ -102,7 +102,10 @@ interface.
    that goes into it, the LLVM IR of all modules, the runtime, flags, C compiler, link
    arguments and the files they name; an unchanged program builds in about 5 ms instead of about
    110 ms, and a change to any module or linked file rebuilds it). **Done.** (`sigra test` is done: `test` items, each run in its own process, with `--json`.)
-6. **Documentation:** a tutorial built around the Black Fox desk example.
+6. **Documentation:** a tutorial built around the Black Fox desk example (done:
+   [`docs/TUTORIAL.md`](docs/TUTORIAL.md), thirteen chapters from a first line to a tested,
+   multi-module project that reads a file and calls C; a test runs every program in it and
+   compares every output, error and test result it shows).
 
 **Done when:** a multi-module program reads a file, calls a C library and a Rust library through
 the Bridge, passes `sigra test`, and the benchmark lab shows no regressions.

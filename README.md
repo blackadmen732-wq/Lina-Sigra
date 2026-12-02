@@ -112,6 +112,8 @@ cd compiler && cargo build --release
 ./target/release/sigra run ../examples/hello.sg
 ```
 
+New to Sigra? The [tutorial](docs/TUTORIAL.md) builds a small project step by step.
+
 A project is a directory with a `sigra.toml`. Inside one, commands need no file name:
 
 ```bash
@@ -186,6 +188,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 | Path | Contents |
 | --- | --- |
+| [`docs/TUTORIAL.md`](docs/TUTORIAL.md) | A tutorial: the Black Fox desk, from a first line to a tested project (every example in it is run by the tests) |
 | [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.4, in progress) |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Why the language is designed this way |
 | [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md) | The commands for agents and tools, and their JSON formats |
