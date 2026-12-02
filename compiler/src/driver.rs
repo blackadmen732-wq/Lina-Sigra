@@ -80,6 +80,14 @@ usage:
                                           directory means every .sg file in it); --check
                                           changes nothing and exits 1 if a file would change
   sigra fix FILE.sg                       apply the compiler's machine-applicable fixes
+  sigra repair [options] FILE.sg          find the smallest change that makes the failing tests
+                                          pass, verified; prints it, or stops with where the
+                                          fault probably is (exit 0 repaired or nothing to do,
+                                          1 no repair found)
+      --apply          write the change
+      --json           the report as JSON
+      --max N          try at most N candidate changes (default 300)
+      --allow EFFECTS, --link ARG, --timeout SECS   as for `test`
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
 
@@ -108,6 +116,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("fix") => cmd_fix(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("new") => cmd_new(&args[1..]),
+        Some("repair") => cmd_repair(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
@@ -242,6 +251,93 @@ fn file_first(pos: &[String]) -> (Option<PathBuf>, Vec<String>) {
     match pos.first() {
         Some(f) if f.ends_with(".sg") || Path::new(f).is_file() => (Some(PathBuf::from(f)), pos[1..].to_vec()),
         _ => (None, pos.to_vec()),
+    }
+}
+
+/// `sigra repair`: see `repair.rs`.
+fn cmd_repair(args: &[String]) -> i32 {
+    let usage = "usage: sigra repair [--apply] [--json] [--max N] [--allow EFFECTS] [--link ARG] [--timeout SECS] [FILE.sg]";
+    let mut opts = crate::repair::Options::default();
+    let (mut apply, mut json, mut file) = (false, false, None::<PathBuf>);
+    let mut timeout_given = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--apply" => {
+                apply = true;
+                Ok(())
+            }
+            "--json" => {
+                json = true;
+                Ok(())
+            }
+            "--max" => take_value(args, &mut i, a).and_then(|v| v.parse().map(|n| opts.max_candidates = n).map_err(|_| format!("`--max` takes a number, not `{}`", v))),
+            "--allow" => take_value(args, &mut i, a).map(|v| opts.test.allow.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
+            "--link" => take_value(args, &mut i, a).map(|v| opts.test.link.push(v)),
+            "--timeout" => take_value(args, &mut i, a).and_then(|v| {
+                let secs: f64 = v.parse().ok().filter(|s: &f64| *s > 0.0 && s.is_finite()).ok_or_else(|| format!("`--timeout` needs a positive number of seconds, not `{}`", v))?;
+                opts.test.timeout = std::time::Duration::from_secs_f64(secs);
+                timeout_given = true;
+                Ok(())
+            }),
+            s if s.starts_with('-') => Err(format!("unknown option `{}`", s)),
+            s if file.is_none() => {
+                file = Some(PathBuf::from(s));
+                Ok(())
+            }
+            s => Err(format!("unexpected argument `{}`", s)),
+        };
+        if let Err(e) = r {
+            eprintln!("sigra repair: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    let (file, project) = match entry_file("repair", file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    if let Some(p) = &project {
+        opts.test.allow.extend(p.test_allow.iter().cloned());
+        opts.test.link.splice(0..0, p.link.iter().cloned());
+        if !timeout_given {
+            if let Some(t) = p.test_timeout {
+                opts.test.timeout = std::time::Duration::from_secs_f64(t);
+            }
+        }
+    }
+    let report = match crate::repair::repair(&file, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("sigra repair: {}", e);
+            return 2;
+        }
+    };
+    if json {
+        print!("{}", report.json().to_pretty());
+    } else {
+        print!("{}", report.text());
+    }
+    match &report.outcome {
+        crate::repair::Outcome::Patched { files, .. } => {
+            if apply {
+                for (path, text) in files {
+                    if let Err(e) = std::fs::write(path, text) {
+                        eprintln!("sigra repair: cannot write {}: {}", path, e);
+                        return 2;
+                    }
+                }
+                if !json {
+                    println!("applied to {}", files.keys().cloned().collect::<Vec<_>>().join(", "));
+                }
+            } else if !json {
+                println!("run again with --apply to write it");
+            }
+            0
+        }
+        crate::repair::Outcome::NothingToDo => 0,
+        _ => 1,
     }
 }
 

@@ -38,11 +38,13 @@ pub struct Options {
     pub timeout: Duration,
     /// Extra linker arguments, for tests that call foreign functions.
     pub link: Vec<String>,
+    /// Record which functions each test runs (`TestResult::covered`), for fault localization.
+    pub coverage: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { filter: None, allow: Vec::new(), allow_all: false, timeout: Duration::from_secs(10), link: Vec::new() }
+        Options { filter: None, allow: Vec::new(), allow_all: false, timeout: Duration::from_secs(10), link: Vec::new(), coverage: false }
     }
 }
 
@@ -79,6 +81,9 @@ pub struct TestResult {
     pub expected_panic: Option<String>,
     pub stdout: String,
     pub stderr: String,
+    /// With `Options::coverage`: the functions of the program the test ran (empty when it was
+    /// stopped before it could say).
+    pub covered: Vec<FnId>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,9 +139,15 @@ fn parse_panic(stderr: &str) -> Option<(String, String)> {
     Some((rest.to_string(), String::new()))
 }
 
-/// Run one test of the executable: (exit status, stdout, stderr, timed out).
-fn run_one(exe: &Path, index: usize, timeout: Duration) -> Result<(Option<i32>, String, String, bool), String> {
-    let mut child = crate::backend::toolchain::spawn_fresh(Command::new(exe).arg(index.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| format!("cannot start the test executable: {}", e))?;
+/// Run one test of the executable: (exit status, stdout, stderr, timed out). With `coverage`,
+/// the test writes the functions it ran to that file.
+fn run_one(exe: &Path, index: usize, timeout: Duration, coverage: Option<&Path>) -> Result<(Option<i32>, String, String, bool), String> {
+    let mut cmd = Command::new(exe);
+    cmd.arg(index.to_string()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(c) = coverage {
+        cmd.env("SIGRA_COVERAGE", c);
+    }
+    let mut child = crate::backend::toolchain::spawn_fresh(&mut cmd).map_err(|e| format!("cannot start the test executable: {}", e))?;
     let mut out = child.stdout.take().expect("piped");
     let mut err = child.stderr.take().expect("piped");
     // read both pipes while waiting, so that a test that prints a lot cannot block
@@ -204,6 +215,7 @@ pub fn run(prog: &Program, entry: &Path, opts: &Options) -> Result<TestReport, S
             expected_panic,
             stdout: String::new(),
             stderr: String::new(),
+            covered: Vec::new(),
         };
         let missing: Vec<&String> = fd.effects.iter().filter(|e| !granted(e)).collect();
         if !missing.is_empty() {
@@ -224,7 +236,7 @@ pub fn run(prog: &Program, entry: &Path, opts: &Options) -> Result<TestReport, S
         let ids: Vec<FnId> = runnable.iter().map(|(_, t)| *t).collect();
         let mut ir = crate::ir::lower::lower_tests(prog, &ids);
         crate::optimizer::optimize(&mut ir);
-        let ll = llvm::emit(&ir);
+        let ll = if opts.coverage { llvm::emit_coverage(&ir) } else { llvm::emit(&ir) };
         let built = toolchain::link(&ll, &exe, toolchain::OptLevel::Debug, &opts.link);
         if let Err(e) = built {
             let _ = std::fs::remove_dir_all(&dir);
@@ -242,11 +254,23 @@ pub fn run(prog: &Program, entry: &Path, opts: &Options) -> Result<TestReport, S
                         break;
                     }
                     let t0 = Instant::now();
-                    let r = run_one(&exe, k, opts.timeout).map(|(c, o, e, to)| (c, o, e, to, t0.elapsed()));
+                    let cov = dir.join(format!("coverage-{}", k));
+                    let r = run_one(&exe, k, opts.timeout, opts.coverage.then_some(cov.as_path())).map(|(c, o, e, to)| (c, o, e, to, t0.elapsed()));
                     slots.lock().unwrap()[k] = Some(r);
                 });
             }
         });
+        for (k, (slot, _)) in runnable.iter().enumerate() {
+            if opts.coverage {
+                // one byte per function of the IR program, set when the function ran
+                if let Ok(bytes) = std::fs::read(dir.join(format!("coverage-{}", k))) {
+                    let mut covered: Vec<FnId> = bytes.iter().enumerate().filter(|(_, b)| **b != 0).filter_map(|(i, _)| ir.funcs.get(i).map(|f| f.source)).collect();
+                    covered.sort();
+                    covered.dedup();
+                    results[*slot].covered = covered;
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
         for (k, (slot, _)) in runnable.iter().enumerate() {
             let outcome = slots.lock().unwrap()[k].take().expect("every test ran");

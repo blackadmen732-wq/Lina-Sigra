@@ -44,6 +44,8 @@ pub struct Emitter<'a> {
     thunks: BTreeSet<FuncId>,
     /// Constant arrays made so far (list literals).
     arrays: usize,
+    /// Record which functions run (`emit_coverage`).
+    coverage: bool,
 }
 
 /// How one parameter of a foreign function crosses the C ABI.
@@ -172,7 +174,23 @@ fn llvm_str_bytes(s: &[u8]) -> String {
 
 /// Emit a complete LLVM module for the program.
 pub fn emit(p: &IrProgram) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), arrays: 0 };
+    emit_with(p, false)
+}
+
+/// The LLVM IR of a program whose functions record that they ran: each marks its byte in a map
+/// at entry, and the runtime writes the map, one byte per function of `p.funcs`, to the file
+/// named by `SIGRA_COVERAGE` when the program exits (also after a panic). For fault localization
+/// (`sigra repair`).
+pub fn emit_coverage(p: &IrProgram) -> String {
+    emit_with(p, true)
+}
+
+fn emit_with(p: &IrProgram, coverage: bool) -> String {
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), arrays: 0, coverage };
+    if coverage {
+        let _ = writeln!(e.globals, "@sg_cov = internal global [{} x i8] zeroinitializer", p.funcs.len().max(1));
+        e.decls.insert("declare void @sg_cov_init(ptr, i64)".into());
+    }
     for i in 0..p.funcs.len() {
         e.function(i as FuncId);
     }
@@ -579,8 +597,14 @@ impl<'a> Emitter<'a> {
 
     fn function(&mut self, id: FuncId) {
         let f = &self.p.funcs[id as usize];
+        let coverage = self.coverage;
+        let n = self.p.funcs.len().max(1);
         let mut c = FnCx::new(self, f);
         c.prologue();
+        if coverage {
+            // this function ran
+            c.entry.push(format!("  store i8 1, ptr getelementptr inbounds ([{} x i8], ptr @sg_cov, i64 0, i64 {})", n, id));
+        }
         c.stmts(&f.body);
         if !c.terminated {
             let z = c.e.zero(f.ret);
@@ -690,7 +714,11 @@ impl<'a> Emitter<'a> {
     /// (exit status 0 when it returns; a panic exits with 101 as usual; 2 for a bad index).
     fn test_dispatcher(&mut self) {
         let mut s = String::new();
-        let _ = writeln!(s, "\ndefine i32 @sigra_main() {{\nentry:\n  %i = call i64 @sg_test_index()");
+        let _ = writeln!(s, "\ndefine i32 @sigra_main() {{\nentry:");
+        if self.coverage {
+            let _ = writeln!(s, "  call void @sg_cov_init(ptr @sg_cov, i64 {})", self.p.funcs.len().max(1));
+        }
+        let _ = writeln!(s, "  %i = call i64 @sg_test_index()");
         let cases: Vec<String> = (0..self.p.tests.len()).map(|k| format!("i64 {}, label %t{}", k, k)).collect();
         let _ = writeln!(s, "  switch i64 %i, label %bad [ {} ]", cases.join(" "));
         for (k, f) in self.p.tests.iter().enumerate() {
@@ -987,6 +1015,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
             ps.push(format!("{} %p{}", ty, k));
             self.entry.push(format!("  store {} %p{}, ptr %l{}", ty, k, ix));
         }
+
         let rt = self.e.lty(f.ret);
         self.header = format!("define internal {} @{}({}) {{", rt, f.symbol, ps.join(", "));
     }

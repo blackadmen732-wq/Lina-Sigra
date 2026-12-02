@@ -153,6 +153,7 @@ Unknown tables and keys are errors, with a suggestion for a misspelt one.
 | `sigra check [--json] FILE` | Report errors and warnings, with fixes |
 | `sigra fix FILE` | Apply the machine-applicable fixes |
 | `sigra fmt [--check] PATH...` | Lay out source files the one canonical way (`--check` reports instead of writing) |
+| `sigra repair [--apply] FILE` | The smallest change that makes the failing tests pass, found by fault localization and verified by the tests; or where the fault probably is |
 | `sigra explain E0501` | Explain an error code (`--list` lists them all) |
 | `sigra inspect [--json] FILE [NAME]` | Signatures, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | The program's effect footprint, per function |

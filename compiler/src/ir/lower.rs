@@ -450,7 +450,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             name.push_str(&format!("<{}>", self.targs.iter().map(|t| self.prog.display(t, &[])).collect::<Vec<_>>().join(", ")));
         }
         let id = self.l.fn_map[&(self.fid, self.targs.clone())];
-        IrFunc { symbol: format!("sg_{}_{}", sanitize(&f.name), id), name, params, ret: self.ret, locals: self.locals, body: out }
+        IrFunc { symbol: format!("sg_{}_{}", sanitize(&f.name), id), name, source: self.fid, params, ret: self.ret, locals: self.locals, body: out }
     }
 
     fn do_return(&mut self, op: Operand) {

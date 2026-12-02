@@ -1359,6 +1359,27 @@ void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
     }
 }
 
+// Coverage, for fault localization (`sigra repair`): a program built with coverage marks a byte
+// per function when the function runs, and this writes the bytes to the file named by
+// SIGRA_COVERAGE when the program exits, also after a panic (which exits through `exit`).
+static uint8_t *cov_map;
+static int64_t cov_len;
+
+static void cov_dump(void) {
+    const char *path = getenv("SIGRA_COVERAGE");
+    if (!path || !cov_map) return;
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(cov_map, 1, (size_t)cov_len, f);
+    fclose(f);
+}
+
+void sg_cov_init(uint8_t *map, int64_t n) {
+    cov_map = map;
+    cov_len = n;
+    atexit(cov_dump);
+}
+
 // One stable sort per element type, with the comparison inlined. `List.sort()` needs `Ord`, which
 // only numbers, `Bool` and `String` have, so every sortable element type has its own sort here
 // (`sg_list_sort` above remains for any other). An element moves before another only when it is

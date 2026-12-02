@@ -27,6 +27,7 @@ necessary, verify before declaring success.**
 | `sigra check [--json] FILE` | Which errors and warnings exist, where, and how to fix them |
 | `sigra fix FILE` | Applies the fixes the compiler is sure of, then checks again |
 | `sigra fmt [--check] PATH...` | Lays files out the one canonical way, so an edit's diff shows only what changed in meaning; `--check` changes nothing and exits 1 if a file would change |
+| `sigra repair [--apply] [--json] FILE` | The smallest verified change that makes the failing tests pass, or where the fault probably is when there is none |
 | `sigra explain CODE` | What an error code means, with examples (`--list` for all codes) |
 | `sigra inspect [--json] FILE [NAME]` | Functions and types with parameter modes, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | Everything the program can touch, and the foreign functions it trusts |
@@ -467,11 +468,63 @@ none at the start or end of a block) and trailing space. Comments stay where the
 An agent formats the files it edited before `sigra gate`, so the gate's line counts measure the
 change itself.
 
+## `sigra repair`
+
+The repair engine follows the rule of this interface: understand, change only what is
+necessary, verify, stop. It never edits a test or a contract, and it writes nothing without
+`--apply`.
+
+1. **Certain fixes first.** A program that does not compile is repaired with the compiler's
+   machine-applicable fixes for its errors, if they make it compile and pass its tests.
+2. **Nothing to do** is an answer: when every test passes, it says so and changes nothing (exit 0).
+   A program without tests is not repaired, since nothing says what "working" means (exit 1).
+3. **Fault localization.** The tests run with coverage: each test records which functions it ran.
+   Every function gets its Ochiai suspiciousness, `failing(f) / sqrt(failing * (failing(f) +
+   passing(f)))`, so functions that the failing tests run and the passing tests do not come first;
+   among equals, the function where a failing test panicked comes first.
+4. **Search.** In the five most suspicious functions, single-token changes are tried, the most
+   common kinds of mistake first: a comparison operator (`>` and `>=`), an integer one up or down,
+   a range with or without its end (`..` and `..=`), `&&` and `||`, a negated condition, `min` and
+   `max`, `+` and `-`. At most 300 changes (`--max`), each with a short time limit per test, since a
+   changed loop condition can loop forever.
+5. **Verification.** A change is accepted only if the program compiles, every test that failed
+   now passes, every test that passed still passes, and the program's effects and trusted foreign
+   code are unchanged. The first accepted change is printed as a diff (exit 0); when none is
+   found, the ranked functions are the hand-over to a person or an agent (exit 1).
+
+```text
+1 of 3 tests fail:
+  "the middle band is watched": panicked at main.sg:37:5: assertion failed: decide(50) == Decision.Watch
+where the fault probably is (Ochiai suspiciousness from the tests' coverage):
+  0.58  decide  main.sg:7
+  0.00  label  main.sg:19
+this change makes every test pass (candidates tried: 2):
+  main.sg in decide: `>` -> `>=`
+--- a/main.sg
++++ b/main.sg
+@@ -12,1 +12,1 @@
+-    } else if risk > 50 {
++    } else if risk >= 50 {
+verified: it compiles, every test passes, and the program's effects and trusted foreign code are unchanged
+```
+
+With `--json` the report has `outcome` (`patched`, `nothing_to_do`, `no_tests`,
+`does_not_compile` or `not_found`), the failing tests, the ranked `suspects` (function, file, line,
+score, failing and passing tests that ran it, and whether a failing test panicked in it), and for
+a patch the `changes` (file, byte range, original and replacement text, kind) and the `diff`.
+
+A test that passes only after a change is evidence, not proof: the patch is shown for review,
+and a wrong test is never "fixed" by bending the code to it when no single change does that,
+nor by editing it. The test suite runs the engine on a corpus of seven kinds of bug, and on
+programs where the right result is to stop: no tests, a fault no single change fixes, a wrong
+test, a contract the tests contradict, and a program that already works.
+
 ## What comes next
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
 - The agent benchmark: the same tasks for agents in Sigra, Rust, C++ and Python, including tasks
   where the right result is to change nothing.
-- A repair engine.
+- A tier of the repair engine where a model proposes larger patches from the same localization,
+  checked by the same verification.
 - A PR reviewer that uses these facts.

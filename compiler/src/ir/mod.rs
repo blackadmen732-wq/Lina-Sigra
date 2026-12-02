@@ -259,6 +259,9 @@ pub enum PassMode {
 pub struct IrFunc {
     pub name: String,
     pub symbol: String,
+    /// The function of the program this one was made from (one source function can have several
+    /// instances, one per list of type arguments).
+    pub source: u32,
     pub params: Vec<(LocalIx, PassMode)>,
     pub ret: TyId,
     pub locals: Vec<IrLocal>,
