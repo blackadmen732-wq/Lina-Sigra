@@ -125,7 +125,9 @@ def main():
             else:
                 out = str(BUILD / f"{b}-{lang}")
                 t0 = time.perf_counter()
-                p = subprocess.run(build(str(src), out), capture_output=True, text=True)
+                # build time means a real compile: Sigra's build cache would skip clang
+                env = dict(os.environ, SIGRA_NO_CACHE="1")
+                p = subprocess.run(build(str(src), out), capture_output=True, text=True, env=env)
                 row["compile"] = time.perf_counter() - t0
                 if p.returncode != 0:
                     row["error"] = "build failed: " + (p.stderr.strip().splitlines() or ["?"])[-1]

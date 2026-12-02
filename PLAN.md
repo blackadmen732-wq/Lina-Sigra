@@ -98,7 +98,10 @@ interface.
    `sigra fmt` (done: one canonical
    layout that keeps lines and comments; it never changes the tokens or where statements end,
    which the tests check on every conformance program and on 1,500 scrambled layouts of them),
-   multi-file builds with caching. (`sigra test` is done: `test` items, each run in its own process, with `--json`.)
+   multi-file builds with caching (done: an executable is cached by the SHA-256 of everything
+   that goes into it, the LLVM IR of all modules, the runtime, flags, C compiler, link
+   arguments and the files they name; an unchanged program builds in about 5 ms instead of about
+   110 ms, and a change to any module or linked file rebuilds it). **Done.** (`sigra test` is done: `test` items, each run in its own process, with `--json`.)
 6. **Documentation:** a tutorial built around the Black Fox desk example.
 
 **Done when:** a multi-module program reads a file, calls a C library and a Rust library through

@@ -4,6 +4,13 @@
 //!
 //! The runtime object is compiled once per (runtime source, compiler, flags) and cached in
 //! `$SIGRA_CACHE_DIR`, `$XDG_CACHE_HOME/sigra` or `~/.cache/sigra`.
+//!
+//! Executables are cached there too, under `builds/`, by the SHA-256 of everything that goes into
+//! them: the LLVM IR (which reflects every module of the program), the runtime, the optimisation
+//! level and flags, the C compiler, and the link arguments with the contents of the files they
+//! name. A build with the same inputs copies the cached executable instead of running clang.
+//! Libraries named with `-l` are found by the linker, so the cache does not see them change;
+//! `SIGRA_NO_CACHE=1` turns the cache off. The newest 1,024 executables are kept.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,9 +79,86 @@ pub fn runtime_object() -> Result<PathBuf, String> {
     Ok(obj)
 }
 
-/// Compile `ll` (LLVM IR text) into an executable at `exe`, plus extra link arguments.
+/// The flags every program is compiled with, besides the optimisation level.
+const PROGRAM_FLAGS: [&str; 3] = ["-Wno-override-module", "-ffunction-sections", "-fdata-sections"];
+
+/// How many cached executables are kept.
+const CACHED_BUILDS: usize = 1024;
+
+/// The cache key of a build: the SHA-256 of all its inputs, or `None` when caching is off.
+fn build_key(ll: &str, rt: &Path, opt: OptLevel, extra: &[String]) -> Option<String> {
+    if std::env::var("SIGRA_NO_CACHE").map_or(false, |v| !v.is_empty() && v != "0") {
+        return None;
+    }
+    let mut h = crate::hash::Sha256::default();
+    h.field(b"sigra build 1");
+    h.field(env!("CARGO_PKG_VERSION").as_bytes());
+    h.field(ll.as_bytes());
+    h.field(rt.file_name().and_then(|n| n.to_str()).unwrap_or("").as_bytes());
+    h.field(format!("{:?} {}", opt, PROGRAM_FLAGS.join(" ")).as_bytes());
+    // the C compiler: its name, and the size and date of the binary it resolves to
+    let cc = cc();
+    h.field(cc.as_bytes());
+    let resolved = if cc.contains('/') {
+        Some(PathBuf::from(&cc))
+    } else {
+        std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(&cc)).find(|f| f.is_file()))
+    };
+    if let Some(meta) = resolved.and_then(|f| std::fs::metadata(f).ok()) {
+        h.field(format!("{} {:?}", meta.len(), meta.modified().ok()).as_bytes());
+    }
+    // link arguments, and the contents of the files they name
+    for a in extra {
+        h.field(a.as_bytes());
+        if !a.starts_with('-') {
+            match std::fs::read(a) {
+                Ok(bytes) => h.field(&bytes),
+                Err(_) => h.field(b"(missing)"),
+            }
+        }
+    }
+    Some(h.hex())
+}
+
+/// Keep a copy of a fresh build, and drop the oldest ones beyond the limit.
+fn store_build(exe: &Path, cached: &Path) {
+    let Some(dir) = cached.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    // copy under a temporary name, then rename, so that no reader sees a partial file
+    let tmp = dir.join(format!(".{}.{}", cached.file_name().and_then(|n| n.to_str()).unwrap_or("build"), std::process::id()));
+    if std::fs::copy(exe, &tmp).is_ok() && std::fs::rename(&tmp, cached).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut builds: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if builds.len() > CACHED_BUILDS {
+        builds.sort();
+        for (_, p) in &builds[..builds.len() - CACHED_BUILDS] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Compile `ll` (LLVM IR text) into an executable at `exe`, plus extra link arguments. A build
+/// with the same inputs as a cached one copies it instead.
 pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(), String> {
     let rt = runtime_object()?;
+    let cached = build_key(ll, &rt, opt, extra).map(|k| cache_dir().join("builds").join(k));
+    if let Some(c) = &cached {
+        if c.is_file() && std::fs::copy(c, exe).is_ok() {
+            // a hit counts as recent use, so the pruning keeps it
+            if let Ok(f) = std::fs::File::options().append(true).open(c) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+            return Ok(());
+        }
+    }
     let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let ll_path = dir.join(format!(".{}.{}.ll", exe.file_name().and_then(|s| s.to_str()).unwrap_or("out"), std::process::id()));
     std::fs::write(&ll_path, ll).map_err(|e| format!("cannot write {}: {}", ll_path.display(), e))?;
@@ -86,9 +170,7 @@ pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(),
     let gc = if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };
     let out = Command::new(cc())
         .arg(level)
-        .arg("-Wno-override-module")
-        .arg("-ffunction-sections")
-        .arg("-fdata-sections")
+        .args(PROGRAM_FLAGS)
         .arg(&ll_path)
         .arg(&rt)
         .arg("-o")
@@ -101,6 +183,9 @@ pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(),
     let _ = std::fs::remove_file(&ll_path);
     if !out.status.success() {
         return Err(format!("the native toolchain failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
+    if let Some(c) = &cached {
+        store_build(exe, c);
     }
     Ok(())
 }

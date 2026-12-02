@@ -179,7 +179,8 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
   `wrapping_add` makes it as fast as C++; [`benchmarks/README.md`](benchmarks/README.md) explains
   why. We make no claim to be faster than C++ or Rust.
 - **Size:** executables of about 17 KiB (unused runtime code is left out); builds of a benchmark take
-  about 0.1 s.
+  about 0.1 s, and about 5 ms when nothing has changed (builds are cached by the SHA-256 of
+  everything that goes into them; `SIGRA_NO_CACHE=1` turns that off).
 
 ## Repository
 

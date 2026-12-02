@@ -24,6 +24,9 @@ python3 benchmarks/run.py --runs 1 --only fib,sort --langs sigra,cpp
 
 ## Comparable settings
 
+Build times are measured with Sigra's build cache off (`SIGRA_NO_CACHE=1`), so they are real
+compiles; with the cache, an unchanged program builds in about 5 ms.
+
 Sigra always checks integer overflow and list bounds. Rust in release mode checks bounds but not
 overflow, so the lab also runs **`rust-checked`** (`-C overflow-checks=on`), the closest match to
 Sigra's guarantees. C++ checks neither. Sigra and C++ both go through clang 18 at `-O2`;

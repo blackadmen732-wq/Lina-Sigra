@@ -16,6 +16,7 @@ pub mod diag;
 pub mod fmt;
 pub mod frontend;
 pub mod gate;
+pub mod hash;
 pub mod intel;
 pub mod semantic;
 pub mod task;
