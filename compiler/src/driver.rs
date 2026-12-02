@@ -73,6 +73,9 @@ usage:
   sigra task check [--json] [--task PATH] DONE (exit 0), CONTINUE (1) or STOP (3), with the
                                           reasons; each check with new code is an attempt
   sigra task show [--json] [--task PATH]  the task and its attempts
+  sigra fmt [--check | --stdout] PATH...   lay out source files the one canonical way (a
+                                          directory means every .sg file in it); --check
+                                          changes nothing and exits 1 if a file would change
   sigra fix FILE.sg                       apply the compiler's machine-applicable fixes
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
@@ -100,6 +103,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("gate") => cmd_gate(&args[1..]),
         Some("task") => cmd_task(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
+        Some("fmt") => cmd_fmt(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
@@ -107,6 +111,91 @@ pub fn main(args: Vec<String>) -> i32 {
             eprintln!("sigra: unknown command `{}`\n\n{}", other, USAGE);
             2
         }
+    }
+}
+
+/// `sigra fmt`: lay out source files the canonical way (see `fmt.rs`).
+fn cmd_fmt(args: &[String]) -> i32 {
+    let (mut check, mut stdout) = (false, false);
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--check" => check = true,
+            "--stdout" => stdout = true,
+            s if s.starts_with('-') => {
+                eprintln!("sigra fmt: unknown option `{}`", s);
+                return 2;
+            }
+            s => paths.push(PathBuf::from(s)),
+        }
+    }
+    if paths.is_empty() || (check && stdout) {
+        eprintln!("usage: sigra fmt [--check | --stdout] PATH...");
+        return 2;
+    }
+    fn collect(p: &Path, out: &mut Vec<PathBuf>) {
+        if p.is_dir() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(p).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            entries.sort();
+            for e in entries {
+                let hidden = e.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.starts_with('.') || n == "target");
+                if !hidden && (e.is_dir() || e.extension().map_or(false, |x| x == "sg")) {
+                    collect(&e, out);
+                }
+            }
+        } else {
+            out.push(p.to_path_buf());
+        }
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        collect(p, &mut files);
+    }
+    let (mut changed, mut failed) = (0, 0);
+    for f in &files {
+        let src = match std::fs::read_to_string(f) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("sigra fmt: cannot read {}: {}", f.display(), e);
+                failed += 1;
+                continue;
+            }
+        };
+        let out = match crate::fmt::format(&src) {
+            Ok(o) => o,
+            Err(diags) => {
+                // a file with syntax errors is left as it is
+                for d in diags.iter().filter(|d| d.is_error()) {
+                    let line = src[..(d.span.lo as usize).min(src.len())].matches('\n').count() + 1;
+                    eprintln!("{}:{}: error[{}]: {}", f.display(), line, d.code, d.message);
+                }
+                eprintln!("sigra fmt: {} has syntax errors and was not formatted", f.display());
+                failed += 1;
+                continue;
+            }
+        };
+        if stdout {
+            print!("{}", out);
+        } else if out != src {
+            changed += 1;
+            if check {
+                println!("{}", f.display());
+            } else if let Err(e) = std::fs::write(f, &out) {
+                eprintln!("sigra fmt: cannot write {}: {}", f.display(), e);
+                failed += 1;
+            }
+        }
+    }
+    if !stdout {
+        let verb = if check { "would change" } else { "changed" };
+        eprintln!("sigra fmt: {} file{} checked, {} {}", files.len(), if files.len() == 1 { "" } else { "s" }, changed, verb);
+    }
+    if failed > 0 {
+        2
+    } else if check && changed > 0 {
+        1
+    } else {
+        0
     }
 }
 

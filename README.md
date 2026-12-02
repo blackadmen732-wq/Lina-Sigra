@@ -119,6 +119,7 @@ cd compiler && cargo build --release
 | `sigra build [-o OUT] FILE` | Build an executable. `--emit-ir` and `--emit-llvm` print the intermediate forms; `--link` passes a library to the linker |
 | `sigra check [--json] FILE` | Report errors and warnings, with fixes |
 | `sigra fix FILE` | Apply the machine-applicable fixes |
+| `sigra fmt [--check] PATH...` | Lay out source files the one canonical way (`--check` reports instead of writing) |
 | `sigra explain E0501` | Explain an error code (`--list` lists them all) |
 | `sigra inspect [--json] FILE [NAME]` | Signatures, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | The program's effect footprint, per function |

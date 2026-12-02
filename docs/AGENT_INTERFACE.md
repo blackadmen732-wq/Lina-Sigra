@@ -26,6 +26,7 @@ necessary, verify before declaring success.**
 | --- | --- |
 | `sigra check [--json] FILE` | Which errors and warnings exist, where, and how to fix them |
 | `sigra fix FILE` | Applies the fixes the compiler is sure of, then checks again |
+| `sigra fmt [--check] PATH...` | Lays files out the one canonical way, so an edit's diff shows only what changed in meaning; `--check` changes nothing and exits 1 if a file would change |
 | `sigra explain CODE` | What an error code means, with examples (`--list` for all codes) |
 | `sigra inspect [--json] FILE [NAME]` | Functions and types with parameter modes, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | Everything the program can touch, and the foreign functions it trusts |
@@ -440,6 +441,26 @@ check; while CONTINUE: work on the reasons, check again; if DONE: report the cha
 
 The agent never approves its own permissions and never redefines "done": every way around the
 protocol ends in STOP, in front of a person.
+
+## `sigra fmt`
+
+There is one layout for any Sigra program, so an agent never has to choose one, and formatting
+changes never mix with real changes in a diff. Sigra ends statements at line breaks, so `sigra
+fmt` keeps the lines as written and changes only indentation (four spaces per open bracket, four
+more for a continued statement), the spaces between tokens, blank lines (at most one in a row,
+none at the start or end of a block) and trailing space. Comments stay where they are.
+
+- It never changes the meaning: the output has exactly the tokens of the input and ends
+  statements at the same places, and formatting again changes nothing. The test suite checks
+  this on every conformance program, and that 1,500 randomly scrambled layouts of them all
+  format to the same text.
+- A file with syntax errors is not touched: the errors are printed and the exit status is 2.
+- `--check` prints the files that would change and exits 1 (0 when all are formatted);
+  `--stdout` prints the formatted text instead of writing it. A directory means every `.sg` file
+  in it.
+
+An agent formats the files it edited before `sigra gate`, so the gate's line counts measure the
+change itself.
 
 ## What comes next
 

@@ -13,6 +13,7 @@ pub mod conformance;
 pub mod deadcode;
 pub mod driver;
 pub mod diag;
+pub mod fmt;
 pub mod frontend;
 pub mod gate;
 pub mod intel;

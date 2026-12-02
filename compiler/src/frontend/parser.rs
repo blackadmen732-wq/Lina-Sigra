@@ -30,13 +30,16 @@ pub struct Parser<'a> {
     /// Items found inside another item (structs declared in an `extern "C"` block), added to
     /// the module after it.
     lifted: Vec<Item>,
+    /// Byte offsets of the `<` and `>` used as generic brackets (for `sigra fmt`, which must not
+    /// space them like comparisons).
+    pub angles: Vec<u32>,
 }
 
 /// Parse one source file. Node ids are drawn from `next_id`, which is shared by all modules of a
 /// program so that ids are unique program-wide.
 pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
     let (toks, mut diags) = lexer::lex(text, file);
-    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0, lifted: Vec::new() };
+    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0, lifted: Vec::new(), angles: Vec::new() };
     let module = p.module();
     // A lexical error usually makes the rest of its line unparsable; report only the lexical
     // error for that line.
@@ -54,6 +57,22 @@ pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec
         }
     }
     (module, diags)
+}
+
+/// Parse `text` for the formatter: the byte offsets of the generic brackets, or the errors.
+pub fn generic_brackets(text: &str) -> Result<Vec<u32>, Vec<Diagnostic>> {
+    let file = FileId(0);
+    let (toks, diags) = lexer::lex(text, file);
+    if diags.iter().any(|d| d.is_error()) {
+        return Err(diags);
+    }
+    let mut next_id = 0;
+    let mut p = Parser { toks, pos: 0, text, file, next_id: &mut next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0, lifted: Vec::new(), angles: Vec::new() };
+    let _ = p.module();
+    if p.diags.iter().any(|d| d.is_error()) {
+        return Err(p.diags);
+    }
+    Ok(p.angles)
 }
 
 fn is_upper(name: &str) -> bool {
@@ -349,9 +368,11 @@ impl<'a> Parser<'a> {
 
     fn generics(&mut self) -> PResult<Vec<GenericParam>> {
         let mut out = Vec::new();
-        if !self.eat(&Tok::Lt) {
+        if !self.at(&Tok::Lt) {
             return Ok(out);
         }
+        let at = self.bump().span.lo;
+        self.angles.push(at);
         loop {
             let name = self.type_name()?;
             let mut bounds = Vec::new();
@@ -374,6 +395,10 @@ impl<'a> Parser<'a> {
     }
 
     fn expect_gt(&mut self) -> PResult<()> {
+        if matches!(self.peek(), Tok::Gt | Tok::Shr | Tok::Ge) {
+            let at = self.span().lo;
+            self.angles.push(at);
+        }
         match self.peek() {
             Tok::Gt => {
                 self.bump();
@@ -596,7 +621,9 @@ impl<'a> Parser<'a> {
             return Err(());
         }
         let mut args = Vec::new();
-        if self.eat(&Tok::Lt) {
+        if self.at(&Tok::Lt) {
+            let at = self.bump().span.lo;
+            self.angles.push(at);
             loop {
                 args.push(self.type_expr()?);
                 if !self.eat(&Tok::Comma) {
