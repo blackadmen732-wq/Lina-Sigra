@@ -4,8 +4,9 @@ Copyright 2026 Jahf Mark Aldonza
 This product includes software developed by Jahf Mark Aldonza and the Lina Sigra
 contributors (see the git history for individual contributions).
 
-"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza.
-The Apache License, Version 2.0 does not grant permission to use these names.
+"Lina Sigra", "Sigra Code" and "Sigra Wire", and the Lina Sigra logo in
+assets/brand/, are trademarks of Jahf Mark Aldonza. The Apache License,
+Version 2.0 does not grant permission to use these names or the logo.
 
 Third-party code: none. The compiler has no third-party Rust dependencies, and the
 runtime in runtime/ is original code. LLVM, clang and the C library are used as

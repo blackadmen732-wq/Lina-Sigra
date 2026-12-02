@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/sigra-emblem-white.png">
+    <img src="assets/brand/sigra-emblem-black.png" alt="The Lina Sigra logo" width="128">
+  </picture>
+</p>
+
 # Lina Sigra
 
 Lina Sigra is a compiled, statically typed systems language in which the effects a function can
@@ -123,6 +130,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 | `interop/` | Sigra Bridge examples in C, C++ and Rust |
 | `benchmarks/` | The benchmark lab: Sigra, Rust, C++, Go and Python |
 | [`preview/`](preview/README.md) | The original 0.2 preview: Python interpreter, Sigra Wire and the word registry |
+| `assets/brand/` | The logo: the mark and the emblem on black, and the emblem on transparent backgrounds |
 
 The 0.2 preview still runs and keeps its tests:
 
@@ -160,6 +168,6 @@ part of it.
 
 ## Trademark
 
-"Lina Sigra", "Sigra Code" and "Sigra Wire" are trademarks of Jahf Mark Aldonza. The Apache License
-does not grant permission to use these names (section 6): a changed version must not be presented
-as the official Lina Sigra.
+"Lina Sigra", "Sigra Code" and "Sigra Wire", and the Lina Sigra logo in `assets/brand/`, are
+trademarks of Jahf Mark Aldonza. The Apache License does not grant permission to use these names
+or the logo (section 6): a changed version must not be presented as the official Lina Sigra.
