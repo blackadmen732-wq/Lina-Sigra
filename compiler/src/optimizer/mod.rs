@@ -139,15 +139,23 @@ fn subst_rv(rv: &mut Rvalue, consts: &HashMap<LocalIx, Const>) -> bool {
                 c |= subst_op(o, consts);
             }
         }
-        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) | Rvalue::Extern(_, args, _, _) => {
-            for a in args {
-                c |= match a {
-                    Arg::Val(o) => subst_op(o, consts),
-                    Arg::Ref(p) | Arg::Mut(p) => subst_place(p, consts),
-                };
-            }
+        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) | Rvalue::Extern(Callee::Symbol(_), args, _, _) => c |= subst_args(args, consts),
+        Rvalue::Extern(Callee::Pointer(o, _), args, _, _) => {
+            c |= subst_op(o, consts);
+            c |= subst_args(args, consts);
         }
         Rvalue::Tag(p) | Rvalue::AddrOf(p) => c |= subst_place(p, consts),
+    }
+    c
+}
+
+fn subst_args(args: &mut [Arg], consts: &HashMap<LocalIx, Const>) -> bool {
+    let mut c = false;
+    for a in args {
+        c |= match a {
+            Arg::Val(o) => subst_op(o, consts),
+            Arg::Ref(p) | Arg::Mut(p) => subst_place(p, consts),
+        };
     }
     c
 }

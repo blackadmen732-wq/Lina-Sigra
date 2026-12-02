@@ -1,0 +1,352 @@
+=== qsort sorts through a Sigra function
+extern "C" {
+    fn qsort(base: Ptr<Int32>, count: UInt64, size: UInt64, compare: extern "C" fn(Ptr<Int32>, Ptr<Int32>) -> Int32)
+    fn malloc(size: UInt64) -> Ptr<Int32>
+    fn free(p: Ptr<Int32>)
+}
+
+fn descending(a: Ptr<Int32>, b: Ptr<Int32>) -> Int32 {
+    let x = unsafe { a.read() }
+    let y = unsafe { b.read() }
+    if x > y {
+        -1
+    } else if x < y {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() uses console {
+    let values: List<Int32> = [5, 3, 9, 1, 7, 2]
+    let n = values.len()
+    let p = malloc((n * 4).to_uint64())
+    var sorted: List<Int32> = []
+    unsafe {
+        for i in 0..n {
+            p.write_at(i, values[i])
+        }
+        qsort(p, n.to_uint64(), 4, descending)
+        for i in 0..n {
+            sorted.push(p.read_at(i))
+        }
+        free(p)
+    }
+    println(sorted)
+}
+--- stdout
+[9, 7, 5, 3, 2, 1]
+
+=== bsearch finds through a comparator, a null pointer when absent
+extern "C" {
+    fn bsearch(key: Ptr<Int>, base: Ptr<Int>, count: UInt64, size: UInt64, compare: extern "C" fn(Ptr<Int>, Ptr<Int>) -> Int32) -> Ptr<Int>
+    fn malloc(size: UInt64) -> Ptr<Int>
+    fn free(p: Ptr<Int>)
+}
+
+fn by_value(a: Ptr<Int>, b: Ptr<Int>) -> Int32 {
+    let d = unsafe { a.read() - b.read() }
+    if d < 0 {
+        -1
+    } else if d > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() uses console {
+    let base = malloc(48)
+    let key = malloc(8)
+    unsafe uses console {
+        for i in 0..6 {
+            base.write_at(i, i * 10)
+        }
+        for k in [30, 35] {
+            key.write(k)
+            let found = bsearch(key, base, 6, 8, by_value)
+            if found.is_null() {
+                println(f"{k}: absent")
+            } else {
+                println(f"{k}: found {found.read()}")
+            }
+        }
+        free(base)
+        free(key)
+    }
+}
+--- stdout
+30: found 30
+35: absent
+
+=== atexit runs a Sigra function after main returns
+extern "C" {
+    fn atexit(f: extern "C" fn()) -> Int32
+}
+
+fn goodbye() uses console {
+    println("goodbye from atexit")
+}
+
+fn main() uses console {
+    let status = atexit(goodbye)
+    println(f"registered: {status == 0}")
+    println("main ends")
+}
+--- stdout
+registered: true
+main ends
+goodbye from atexit
+
+=== a C function is a function pointer too
+extern "C" {
+    fn labs(x: Int) -> Int
+}
+
+fn main() uses console {
+    let f: extern "C" fn(Int) -> Int = labs
+    let r = unsafe { f(-42) }
+    println(r)
+}
+--- stdout
+42
+
+=== function pointers are values: lists, fields, comparisons
+extern "C" {
+    struct Ops {
+        first: extern "C" fn(Int) -> Int,
+        second: extern "C" fn(Int) -> Int,
+    }
+}
+
+fn twice(x: Int) -> Int {
+    2 * x
+}
+
+fn square(x: Int) -> Int {
+    x * x
+}
+
+fn main() uses console {
+    let ops: List<extern "C" fn(Int) -> Int> = [twice, square, twice]
+    var results: List<Int> = []
+    for op in ops {
+        results.push(unsafe { op(7) })
+    }
+    println(results)
+    println(f"{ops[0] == ops[2]} {ops[0] == ops[1]} {ops[1].is_null()}")
+    let o = Ops { first: square, second: twice }
+    let r = unsafe { (o.second)((o.first)(3)) }
+    println(r)
+}
+--- stdout
+[14, 49, 14]
+true false false
+18
+
+=== an optional function pointer is null for None
+extern "C" {
+    fn signal(sig: Int32, handler: Option<extern "C" fn(Int32)>) -> Option<extern "C" fn(Int32)> uses process
+}
+
+fn on_user_signal(sig: Int32) {}
+
+fn main() uses console, process {
+    // SIGUSR1 starts with the default action, SIG_DFL, which is a null pointer
+    let before = signal(10, Some(on_user_signal))
+    println(before.is_none())
+    let back = signal(10, None)
+    let mine: extern "C" fn(Int32) = on_user_signal
+    println(back == Some(mine))
+}
+--- stdout
+true
+true
+
+=== a null function pointer from C memory
+extern "C" {
+    fn calloc(count: UInt64, size: UInt64) -> Ptr<extern "C" fn(Int) -> Int>
+}
+
+fn main() uses console {
+    let slot = calloc(1, 8)
+    let f = unsafe { slot.read() }
+    println(f.is_null())
+    let r = unsafe { f(1) }
+    println(r)
+}
+--- panic called a null C function pointer
+
+=== a panic inside a callback stops the program
+extern "C" {
+    fn qsort(base: Ptr<Int>, count: UInt64, size: UInt64, compare: extern "C" fn(Ptr<Int>, Ptr<Int>) -> Int32)
+    fn malloc(size: UInt64) -> Ptr<Int>
+}
+
+fn refuse(a: Ptr<Int>, b: Ptr<Int>) -> Int32 {
+    panic("comparator refused")
+}
+
+fn main() {
+    let p = malloc(16)
+    unsafe {
+        p.write_at(0, 2)
+        p.write_at(1, 1)
+        qsort(p, 2, 8, refuse)
+    }
+}
+--- panic comparator refused
+
+=== a callback's effects count where it is handed over
+extern "C" {
+    fn atexit(f: extern "C" fn()) -> Int32
+}
+
+fn goodbye() uses console {
+    println("bye")
+}
+
+fn main() {
+    atexit(goodbye)
+}
+--- error E0601
+
+=== inside unsafe, the block states the callback's effects
+extern "C" {
+    fn qsort(base: Ptr<Int>, count: UInt64, size: UInt64, compare: extern "C" fn(Ptr<Int>, Ptr<Int>) -> Int32)
+}
+
+fn noisy(a: Ptr<Int>, b: Ptr<Int>) -> Int32 uses console {
+    println("compare")
+    0
+}
+
+fn main() uses console {
+    let p: Ptr<Int> = Ptr.null()
+    unsafe {
+        qsort(p, 0, 8, noisy)
+    }
+}
+--- error E0601
+
+=== a callback must have the pointer's exact signature
+extern "C" {
+    fn atexit(f: extern "C" fn()) -> Int32
+}
+
+fn finish(code: Int) {}
+
+fn main() {
+    atexit(finish)
+}
+--- error E0401
+
+=== a callback's result must match too
+fn main() {
+    let f: extern "C" fn(Int) -> Int32 = get
+}
+
+fn get(x: Int) -> Int {
+    x
+}
+--- error E0401
+
+=== a method cannot be a callback
+struct Counter {
+    n: Int,
+}
+
+impl Counter {
+    fn reset(mut self) {
+        self.n = 0
+    }
+}
+
+fn main() {
+    let f: extern "C" fn() = Counter.reset
+}
+--- error E0417
+
+=== a generic function cannot be a callback
+fn same<T>(x: T) -> T {
+    x
+}
+
+fn main() {
+    let f: extern "C" fn(Int) -> Int = same
+}
+--- error E0417
+
+=== C passes arguments by value, so callback parameters are plain
+fn bump(mut x: Int) {
+    x += 1
+}
+
+fn main() {
+    let f: extern "C" fn(Int) = bump
+}
+--- error E0417
+
+=== a built-in function cannot be a callback
+fn main() {
+    let f: extern "C" fn(Int) = exit
+}
+--- error E0417
+
+=== a function is not a value outside a callback
+fn twice(x: Int) -> Int {
+    2 * x
+}
+
+fn main() {
+    let f = twice
+}
+--- error E0314
+
+=== calling a function pointer needs unsafe
+fn twice(x: Int) -> Int {
+    2 * x
+}
+
+fn main() {
+    let f: extern "C" fn(Int) -> Int = twice
+    let r = f(2)
+}
+--- error E0610
+
+=== a function pointer takes no mut arguments
+fn twice(x: Int) -> Int {
+    2 * x
+}
+
+fn main() {
+    let f: extern "C" fn(Int) -> Int = twice
+    var n = 2
+    let r = unsafe { f(mut n) }
+}
+--- error E0505
+
+=== a function pointer takes exactly its arguments
+fn twice(x: Int) -> Int {
+    2 * x
+}
+
+fn main() {
+    let f: extern "C" fn(Int) -> Int = twice
+    let r = unsafe { f(1, 2) }
+}
+--- error E0402
+
+=== a C function pointer carries C data only
+extern "C" {
+    fn each_line(f: extern "C" fn(String))
+}
+
+fn main() {}
+--- error E0401
+
+=== only the C ABI has function pointers
+fn main() {
+    let f: extern "Rust" fn() = main
+}
+--- error E0201

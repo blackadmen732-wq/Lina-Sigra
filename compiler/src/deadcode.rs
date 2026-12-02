@@ -374,7 +374,7 @@ pub fn find(model: &Model) -> Vec<Finding> {
         if let (Some(decl), Some(body)) = (prog.fn_decl(f), prog.bodies.get(&f)) {
             walk_fn(decl, &mut |e: &Expr| {
                 let target = match body.res.get(&e.id) {
-                    Some(Res::Fn { id, .. }) | Some(Res::Method { id, .. }) => Some(prog.func(*id).module),
+                    Some(Res::Fn { id, .. }) | Some(Res::Method { id, .. }) | Some(Res::FnRef(id)) => Some(prog.func(*id).module),
                     Some(Res::Variant { adt, .. }) | Some(Res::Struct { adt, .. }) => Some(prog.adt(*adt).module),
                     Some(Res::Const(c)) => Some(prog.consts[*c as usize].module),
                     _ => None,

@@ -110,6 +110,7 @@ fn normalize(t: &Ty) -> Ty {
         Ty::Map(k, v) => Ty::map(normalize(k), normalize(v)),
         Ty::Set(e) => Ty::set(normalize(e)),
         Ty::Ptr(e) => Ty::ptr(normalize(e)),
+        Ty::CFn(ps, r) => Ty::CFn(ps.iter().map(normalize).collect(), Box::new(normalize(r))),
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(normalize).collect()),
         other => other.clone(),
     }
@@ -155,6 +156,10 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Set(e) => TyKind::Set(self.intern(e)),
             Ty::Ptr(e) => TyKind::Ptr(self.intern(e)),
+            Ty::CFn(ps, r) => {
+                let ps = ps.iter().map(|p| self.intern(p)).collect();
+                TyKind::CFn(ps, self.intern(r))
+            }
             Ty::Adt(aid, args) => {
                 let adt = self.prog.adt(*aid).clone();
                 match &adt.kind {
@@ -840,6 +845,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         if let Some(Res::Const(c)) = self.body.res.get(&e.id) {
             return Operand::Const(const_of(self.prog.consts[*c as usize].value.as_ref()));
         }
+        if let Some(Res::FnRef(f)) = self.body.res.get(&e.id).cloned() {
+            return Operand::Const(self.fn_address(f));
+        }
         let rv = self.rvalue(e);
         if self.needs_drop(t) {
             let d = self.owned("tmp", t);
@@ -1047,6 +1055,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Try(inner) => self.try_op(e, inner),
             ExprKind::Name(_) | ExprKind::Field { .. } => match self.body.res.get(&e.id).cloned() {
                 Some(Res::Const(c)) => Rvalue::Use(Operand::Const(const_of(self.prog.consts[c as usize].value.as_ref()))),
+                Some(Res::FnRef(f)) => Rvalue::Use(Operand::Const(self.fn_address(f))),
                 Some(Res::Variant { variant, .. }) => {
                     let t = self.ety(e);
                     Rvalue::Variant(t, variant, vec![])
@@ -1137,10 +1146,44 @@ impl<'l, 'a> FnLower<'l, 'a> {
         out
     }
 
+    /// Make a foreign function known to the backend, which declares it.
+    fn declare_extern(&mut self, fd: &st::FnDef, sym: &str) {
+        let params: Vec<TyId> = fd.params.iter().map(|p| self.l.intern(&p.ty)).collect();
+        let muts: Vec<bool> = fd.params.iter().map(|p| p.mode == ParamMode::Mut).collect();
+        let ret = self.l.intern(&fd.ret);
+        if self.l.extern_seen.insert(sym.to_string(), ()).is_none() {
+            self.l.externs.push(IrExtern { symbol: sym.to_string(), params, muts, ret });
+        }
+    }
+
+    /// The address C code calls for a function handed over as a callback.
+    fn fn_address(&mut self, f: FnId) -> Const {
+        let fd = self.prog.func(f).clone();
+        match &fd.kind {
+            FnKind::Extern(_, sym) => {
+                self.declare_extern(&fd, sym);
+                Const::ExternFn(sym.clone())
+            }
+            _ => Const::Fn(self.l.instance(f, Vec::new())),
+        }
+    }
+
     fn call(&mut self, e: &Expr, receiver: Option<&Expr>, args: &[ast::Arg]) -> Rvalue {
         let loc = self.loc(e.span);
         let res = self.body.res.get(&e.id).cloned();
         match res {
+            Some(Res::PtrCall) => {
+                // a call through a C function pointer: the callee is the expression
+                let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a pointer call is a call expression") };
+                let ft = self.body.ty(callee.id).clone().subst(&self.targs);
+                let Ty::CFn(ps, r) = &ft else { unreachable!("the callee is a C function pointer") };
+                let (ps, r) = (ps.clone(), (**r).clone());
+                let fp = self.operand(callee);
+                let a = args.iter().zip(ps.iter()).map(|(a, pt)| self.arg_for(&a.expr, ParamMode::Borrow, pt)).collect();
+                let ft = self.l.intern(&ft);
+                let ret = self.l.intern(&r);
+                Rvalue::Extern(Callee::Pointer(fp, ft), a, ret, loc)
+            }
             Some(Res::Variant { variant, .. }) => {
                 let t = self.ety(e);
                 let ops = args.iter().map(|a| self.operand(&a.expr)).collect();
@@ -1158,13 +1201,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     FnKind::Extern(_, sym) => {
                         // strings and lists are borrowed, numbers passed by value
                         let a = self.lower_args(&fd, &[], None, args);
-                        let params: Vec<TyId> = fd.params.iter().map(|p| self.l.intern(&p.ty)).collect();
-                        let muts: Vec<bool> = fd.params.iter().map(|p| p.mode == ParamMode::Mut).collect();
+                        self.declare_extern(&fd, sym);
                         let ret = self.l.intern(&fd.ret);
-                        if self.l.extern_seen.insert(sym.clone(), ()).is_none() {
-                            self.l.externs.push(IrExtern { symbol: sym.clone(), params, muts, ret });
-                        }
-                        Rvalue::Extern(sym.clone(), a, ret, loc)
+                        Rvalue::Extern(Callee::Symbol(sym.clone()), a, ret, loc)
                     }
                     FnKind::Builtin(b) => self.builtin(e, *b, &fd, &targs, receiver, args, loc),
                 }

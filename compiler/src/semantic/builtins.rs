@@ -125,6 +125,8 @@ pub enum Builtin {
     PtrReadAt,
     PtrWriteAt,
     PtrReadString,
+    /// `f.is_null()` on a C function pointer (`extern "C" fn(...)`).
+    FnIsNull,
     // Option and Result
     OptUnwrap,
     OptExpect,
@@ -449,10 +451,18 @@ pub fn register(prog: &mut Program) {
     // methods every type has; looked up by name when nothing more specific exists
     def(prog, "clone", None, vec![g("T", Bounds::CLONE)], 1, Some(Borrow), vec![], t(), &[], B::Clone);
     def(prog, "to_string", None, vec![g("T", Bounds::SHOW)], 1, Some(Borrow), vec![], Ty::Str, &[], B::ToString);
-    // `clone` and `to_string` were registered as free functions above by `def`; they are only
-    // reachable as methods.
+    // a C function pointer may be null when it comes from C (a struct field, for example)
+    def(prog, "is_null", None, vec![g("T", none)], 1, Some(Borrow), vec![], Ty::Bool, &[], B::FnIsNull);
+    // `clone`, `to_string` and `is_null` were registered as free functions above by `def`; they
+    // are only reachable as methods.
     prog.builtin_fns.remove("clone");
     prog.builtin_fns.remove("to_string");
+    prog.builtin_fns.remove("is_null");
+}
+
+/// `is_null` on a C function pointer.
+pub fn fn_is_null(prog: &Program) -> Option<FnId> {
+    prog.fns.iter().position(|f| f.kind == FnKind::Builtin(Builtin::FnIsNull)).map(|i| i as FnId)
 }
 
 /// The universal methods (`x.clone()`, `x.to_string()`), registered without an owner.

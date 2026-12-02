@@ -728,6 +728,13 @@ void sg_show_ptr(sg_str *buf, const void *p) {
     sg_str_append_raw(buf, tmp, n);
 }
 
+// A C function pointer (`extern "C" fn(...)`) prints as its address.
+void sg_show_fnptr(sg_str *buf, const void *f) {
+    char tmp[48];
+    int n = f ? snprintf(tmp, sizeof tmp, "fn(%p)", f) : snprintf(tmp, sizeof tmp, "fn(null)");
+    sg_str_append_raw(buf, tmp, n);
+}
+
 // `p.read_string()`: the NUL-terminated bytes at `p`, copied into a new String.
 void sg_str_from_cptr(sg_str *out, const char *p, const char *file, int32_t line, int32_t col) {
     if (!p) {

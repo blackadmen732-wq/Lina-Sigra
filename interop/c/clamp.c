@@ -96,3 +96,51 @@ void c_log_value(int64_t x) {
     printf("[c] value = %lld\n", (long long)x);
     fflush(stdout);
 }
+
+// ----- callbacks: C calling Sigra functions through function pointers -----------------------
+
+typedef int64_t (*int_op)(int64_t);
+int64_t c_apply_twice(int_op f, int64_t x) { return f(f(x)); }
+
+// every scalar shape at once: Sigra checks that each argument arrives intact
+typedef uint8_t (*mix_fn)(int8_t, int16_t, int32_t, int64_t, uint8_t, uint16_t, uint32_t, uint64_t, float, double, bool);
+int64_t c_call_mix(mix_fn f) {
+    return (int64_t)f(-8, -1600, -320000, -64000000000LL, 200, 60000, 4000000000u, 18000000000000000000ull, 1.5f, -2.25, true) + 1;
+}
+
+typedef bool (*pred_fn)(int64_t);
+int64_t c_count_if(const int64_t *xs, int64_t n, pred_fn p) {
+    int64_t c = 0;
+    for (int64_t i = 0; i < n; i++) c += p(xs[i]) ? 1 : 0;
+    return c;
+}
+
+typedef void (*visit_fn)(int64_t);
+void c_for_each(const int64_t *xs, int64_t n, visit_fn f) {
+    for (int64_t i = 0; i < n; i++) f(xs[i]);
+}
+
+// structs by value through callbacks, in each way the ABI passes them
+typedef Vec2 (*vec_fn)(Vec2);
+Vec2 c_map_vec(vec_fn f, Vec2 v) { return f(v); }
+typedef Pair32 (*pair_fn)(Pair32);
+Pair32 c_map_pair(pair_fn f, Pair32 p) { return f(p); }
+typedef Reading (*reading_fn)(Reading);
+Reading c_map_reading(reading_fn f, Reading r) { return f(r); }
+typedef Box3 (*box_fn)(Box3, double);
+Box3 c_map_box(box_fn f, Box3 b) { return f(b, 10.0); }
+// seven doubles fill seven SSE registers, so the Vec2 goes on the stack
+typedef double (*many_fn)(double, double, double, double, double, double, double, Vec2);
+double c_call_many(many_fn f) { return f(1, 2, 3, 4, 5, 6, 7, (Vec2){0.5, 0.25}); }
+
+// function pointers going the other way: C hands Sigra a function, or nothing
+static int64_t c_triple(int64_t x) { return 3 * x; }
+static int64_t c_square(int64_t x) { return x * x; }
+int_op c_pick_op(int64_t which) { return which == 0 ? c_triple : which == 1 ? c_square : NULL; }
+// an optional callback: NULL means "none"
+int64_t c_maybe_apply(int_op f, int64_t x) { return f ? f(x) : -1; }
+
+// a struct holding a function pointer
+typedef struct { int_op on_value; int64_t base; } Handler;
+int64_t c_run_handler(Handler h) { return h.on_value(h.base); }
+Handler c_default_handler(void) { return (Handler){c_triple, 7}; }

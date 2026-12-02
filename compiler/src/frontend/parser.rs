@@ -549,6 +549,30 @@ impl<'a> Parser<'a> {
 
     fn type_expr(&mut self) -> PResult<TypeExpr> {
         let lo = self.span();
+        if self.eat(&Tok::Extern) {
+            // `extern "C" fn(A, B) -> R`: a C function pointer
+            match self.peek().clone() {
+                Tok::Str(abi) => {
+                    let sp = self.bump().span;
+                    if abi != "C" {
+                        self.err(Diagnostic::error("E0201", sp, format!("unsupported ABI \"{}\"", abi)).help("function pointer types use the C ABI: `extern \"C\" fn(...)`"));
+                    }
+                }
+                _ => self.unexpected("the ABI name, `\"C\"`")?,
+            }
+            self.expect(&Tok::Fn)?;
+            self.expect(&Tok::LParen)?;
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.type_expr()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(&Tok::RParen)?;
+            let ret = if self.eat(&Tok::Arrow) { Some(Box::new(self.type_expr()?)) } else { None };
+            return Ok(TypeExpr::CFn { params, ret, span: self.from(lo) });
+        }
         if self.eat(&Tok::LParen) {
             if !self.eat(&Tok::RParen) {
                 self.err(Diagnostic::error("E0203", self.span(), "tuple types are not supported in Sigra 0.3").help("use `()` for the unit type, or define a struct"));

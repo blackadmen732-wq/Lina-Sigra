@@ -24,3 +24,21 @@ box = Box3 { x: 2.0, y: 3.0, z: 4.0 }, volume = 24.0
 segment = 5.0
 many = 328.0
 dot = 5.0, rust box = Box3 { x: 1.0, y: 1.5, z: 2.0 }
+apply_twice(add_ten, 1) = 21
+mix: -8 -1600 -320000 -64000000000 200 60000 4000000000 18000000000000000000 1.5 -2.25 true
+mix result = 251
+odd numbers = 3
+item 7
+item 8
+rotated = Vec2 { x: -4.0, y: 3.0 }
+doubled = Pair32 { a: 2.5, b: -1.0 }
+marked = Reading { id: 101, level: 0.75, flags: 7 }
+grown = Box3 { x: 12.0, y: 13.0, z: 14.0 }
+weighed = 328.0
+fold = 115
+op 0: 18
+op 1: 36
+op 2: none
+maybe = 15, -1
+handler = 42, default = 21
+default handler gives 21

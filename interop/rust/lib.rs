@@ -79,3 +79,10 @@ pub extern "C" fn rust_is_prime(n: i64) -> bool {
     }
     true
 }
+
+/// A callback from Sigra, called from Rust: Sigra functions are plain `extern "C" fn`s.
+#[no_mangle]
+pub extern "C" fn rust_fold(xs: *const i64, n: i64, init: i64, f: extern "C" fn(i64, i64) -> i64) -> i64 {
+    let xs = unsafe { std::slice::from_raw_parts(xs, n as usize) };
+    xs.iter().fold(init, |acc, x| f(acc, *x))
+}

@@ -4,9 +4,11 @@
 // Sigra Bridge: one Sigra program calling C, C++, Rust and the C maths library through the C
 // ABI, with numbers of every size, strings (as `const char *`), lists of numbers (as a pointer
 // and a length; `mut` lets the foreign code change the elements) and C structs (by value, or
-// as a pointer when `mut`). The `extern "C"` declarations are the trust boundary: the compiler checks every
-// call against them, and `sigra effects` lists them, but it cannot check the foreign code.
-// A foreign function that has effects must say so (`c_log_value` prints).
+// as a pointer when `mut`), and callbacks: Sigra functions handed to C and Rust as function
+// pointers, and C function pointers called from Sigra. The `extern "C"` declarations are the
+// trust boundary: the compiler checks every call against them, and `sigra effects` lists them,
+// but it cannot check the foreign code. A foreign function that has effects must say so
+// (`c_log_value` prints).
 
 extern "C" {
     struct Vec2 {
@@ -30,6 +32,10 @@ extern "C" {
     struct Segment {
         from: Vec2,
         to: Vec2,
+    }
+    struct Handler {
+        on_value: extern "C" fn(Int) -> Int,
+        base: Int,
     }
 
     fn c_clamp(x: Int, lo: Int, hi: Int) -> Int
@@ -62,6 +68,66 @@ extern "C" {
     fn rust_vec_dot(a: Vec2, b: Vec2) -> Float
     fn rust_box_scale(b: Box3, k: Float) -> Box3
     fn hypot(x: Float, y: Float) -> Float
+
+    fn c_apply_twice(f: extern "C" fn(Int) -> Int, x: Int) -> Int
+    fn c_call_mix(f: extern "C" fn(Int8, Int16, Int32, Int, UInt8, UInt16, UInt32, UInt64, Float32, Float, Bool) -> UInt8) -> Int
+    fn c_count_if(xs: List<Int>, p: extern "C" fn(Int) -> Bool) -> Int
+    fn c_for_each(xs: List<Int>, f: extern "C" fn(Int))
+    fn c_map_vec(f: extern "C" fn(Vec2) -> Vec2, v: Vec2) -> Vec2
+    fn c_map_pair(f: extern "C" fn(Pair32) -> Pair32, p: Pair32) -> Pair32
+    fn c_map_reading(f: extern "C" fn(Reading) -> Reading, r: Reading) -> Reading
+    fn c_map_box(f: extern "C" fn(Box3, Float) -> Box3, b: Box3) -> Box3
+    fn c_call_many(f: extern "C" fn(Float, Float, Float, Float, Float, Float, Float, Vec2) -> Float) -> Float
+    fn c_pick_op(which: Int) -> Option<extern "C" fn(Int) -> Int>
+    fn c_maybe_apply(f: Option<extern "C" fn(Int) -> Int>, x: Int) -> Int
+    fn c_run_handler(h: Handler) -> Int
+    fn c_default_handler() -> Handler
+    fn rust_fold(xs: List<Int>, init: Int, f: extern "C" fn(Int, Int) -> Int) -> Int
+}
+
+// Callbacks: plain Sigra functions with C data in and out. C calls them through function
+// pointers; their effects count where they are handed over (`check_mix` and `show_item` print,
+// so `main`, which passes them, declares `console`).
+
+fn add_ten(x: Int) -> Int {
+    x + 10
+}
+
+fn check_mix(a: Int8, b: Int16, c: Int32, d: Int, e: UInt8, f: UInt16, g: UInt32, h: UInt64, x: Float32, y: Float, flag: Bool) -> UInt8 uses console {
+    println(f"mix: {a} {b} {c} {d} {e} {f} {g} {h} {x} {y} {flag}")
+    250
+}
+
+fn is_odd(x: Int) -> Bool {
+    x % 2 != 0
+}
+
+fn show_item(x: Int) uses console {
+    println(f"item {x}")
+}
+
+fn rotate(v: Vec2) -> Vec2 {
+    Vec2 { x: -v.y, y: v.x }
+}
+
+fn double_pair(p: Pair32) -> Pair32 {
+    Pair32 { a: p.a * 2.0, b: p.b * 2.0 }
+}
+
+fn mark(r: Reading) -> Reading {
+    Reading { id: r.id + 100, level: r.level + 0.5, flags: r.flags | 1 }
+}
+
+fn grow(b: Box3, k: Float) -> Box3 {
+    Box3 { x: b.x + k, y: b.y + k, z: b.z + k }
+}
+
+fn weigh(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float, g: Float, v: Vec2) -> Float {
+    a + b + c + d + e + f + g + v.x * 100.0 + v.y * 1000.0
+}
+
+fn sum_step(acc: Int, x: Int) -> Int {
+    acc + x
 }
 
 fn main() uses console {
@@ -112,4 +178,33 @@ fn main() uses console {
     println(f"segment = {c_segment_length(Segment { from: Vec2 { x: 1.0, y: 1.0 }, to: Vec2 { x: 4.0, y: 5.0 } })}")
     println(f"many = {c_many(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, Vec2 { x: 0.5, y: 0.25 })}")
     println(f"dot = {rust_vec_dot(v, Vec2 { x: -1.0, y: 2.0 })}, rust box = {rust_box_scale(b, 0.5)}")
+
+    // callbacks: C and Rust calling Sigra functions
+    println(f"apply_twice(add_ten, 1) = {c_apply_twice(add_ten, 1)}")
+    println(f"mix result = {c_call_mix(check_mix)}")
+    let numbers = [1, 2, 3, 4, 5]
+    println(f"odd numbers = {c_count_if(numbers, is_odd)}")
+    c_for_each([7, 8], show_item)
+    println(f"rotated = {c_map_vec(rotate, v)}")
+    println(f"doubled = {c_map_pair(double_pair, Pair32 { a: 1.25, b: -0.5 })}")
+    println(f"marked = {c_map_reading(mark, Reading { id: 1, level: 0.25, flags: 6 })}")
+    println(f"grown = {c_map_box(grow, b)}")
+    println(f"weighed = {c_call_many(weigh)}")
+    println(f"fold = {rust_fold(numbers, 100, sum_step)}")
+    // function pointers from C, called inside `unsafe`
+    for which in 0..3 {
+        match c_pick_op(which) {
+            Some(op) => {
+                let r = unsafe { op(6) }
+                println(f"op {which}: {r}")
+            }
+            None => println(f"op {which}: none"),
+        }
+    }
+    println(f"maybe = {c_maybe_apply(Some(add_ten), 5)}, {c_maybe_apply(None, 5)}")
+    let h = Handler { on_value: add_ten, base: 32 }
+    println(f"handler = {c_run_handler(h)}, default = {c_run_handler(c_default_handler())}")
+    let d = c_default_handler()
+    let r = unsafe { (d.on_value)(d.base) }
+    println(f"default handler gives {r}")
 }

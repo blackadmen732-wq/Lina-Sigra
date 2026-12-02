@@ -134,6 +134,9 @@ pub enum Ty {
     Set(Box<Ty>),
     /// `Ptr<T>`: a raw C pointer (Sigra Bridge). Reading or writing through it is `unsafe`.
     Ptr(Box<Ty>),
+    /// `extern "C" fn(A, B) -> R`: a C function pointer (Sigra Bridge callbacks): its parameter
+    /// types and its result (`Unit` when it returns nothing).
+    CFn(Vec<Ty>, Box<Ty>),
     Adt(AdtId, Vec<Ty>),
     /// A generic parameter of the item being checked, by index.
     Param(u32),
@@ -164,6 +167,7 @@ impl Ty {
             Ty::Var(_) => true,
             Ty::List(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_vars(),
             Ty::Map(k, v) => k.has_vars() || v.has_vars(),
+            Ty::CFn(ps, r) => ps.iter().any(|p| p.has_vars()) || r.has_vars(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_vars()),
             _ => false,
         }
@@ -173,6 +177,7 @@ impl Ty {
             Ty::Param(_) => true,
             Ty::List(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
             Ty::Map(k, v) => k.has_params() || v.has_params(),
+            Ty::CFn(ps, r) => ps.iter().any(|p| p.has_params()) || r.has_params(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_params()),
             _ => false,
         }
@@ -185,6 +190,7 @@ impl Ty {
             Ty::Map(k, v) => Ty::map(k.subst(args), v.subst(args)),
             Ty::Set(t) => Ty::set(t.subst(args)),
             Ty::Ptr(t) => Ty::ptr(t.subst(args)),
+            Ty::CFn(ps, r) => Ty::CFn(ps.iter().map(|p| p.subst(args)).collect(), Box::new(r.subst(args))),
             Ty::Adt(id, a) => Ty::Adt(*id, a.iter().map(|t| t.subst(args)).collect()),
             other => other.clone(),
         }
@@ -461,6 +467,10 @@ pub enum Res {
     Struct { adt: AdtId, targs: Vec<Ty> },
     /// A field access on a struct value.
     Field(u32),
+    /// A function named as a value where C expects a function pointer: a callback.
+    FnRef(FnId),
+    /// A call through a C function pointer (`extern "C" fn(...)`); the callee is an expression.
+    PtrCall,
     /// A path prefix that names a module or a type (no value).
     Path,
 }
@@ -548,7 +558,7 @@ impl Program {
 
     fn is_copy_rec(&self, ty: &Ty, generics: &[GenericDef], seen: &mut Vec<(AdtId, Vec<Ty>)>) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error | Ty::Ptr(_) => true,
+            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error | Ty::Ptr(_) | Ty::CFn(..) => true,
             Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Var(_) => false,
             Ty::Param(i) => generics.get(*i as usize).map_or(false, |g| g.bounds.contains(Bounds::COPY)),
             Ty::Adt(id, args) => {
@@ -609,6 +619,13 @@ impl Program {
             Ty::Map(k, v) => format!("Map<{}, {}>", self.display(k, generics), self.display(v, generics)),
             Ty::Set(t) => format!("Set<{}>", self.display(t, generics)),
             Ty::Ptr(t) => format!("Ptr<{}>", self.display(t, generics)),
+            Ty::CFn(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|p| self.display(p, generics)).collect();
+                match **r {
+                    Ty::Unit => format!("extern \"C\" fn({})", ps.join(", ")),
+                    _ => format!("extern \"C\" fn({}) -> {}", ps.join(", "), self.display(r, generics)),
+                }
+            }
             Ty::Adt(id, args) => {
                 let adt = self.adt(*id);
                 if args.is_empty() {

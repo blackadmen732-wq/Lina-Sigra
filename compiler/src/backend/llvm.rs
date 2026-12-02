@@ -40,6 +40,8 @@ pub struct Emitter<'a> {
     glue_done: HashSet<(Glue, TyId)>,
     /// Declarations of intrinsics and runtime functions used by this program beyond the fixed set.
     decls: BTreeSet<String>,
+    /// Sigra functions handed to C as callbacks: each gets a C entry point.
+    thunks: BTreeSet<FuncId>,
 }
 
 /// How one parameter of a foreign function crosses the C ABI.
@@ -60,6 +62,8 @@ enum CParam {
     Stacked(String),
     /// A `mut` C struct: a pointer to it.
     Pointer,
+    /// An `Option<extern "C" fn(...)>`: the function pointer, or null for `None`.
+    OptFn,
 }
 
 /// How a foreign function's result comes back.
@@ -71,6 +75,8 @@ enum CRet {
     Text,
     /// A C string as an `Option<String>` (null is `None`).
     OptText,
+    /// A function pointer as an `Option<extern "C" fn(...)>` (null is `None`).
+    OptFn,
     /// A C struct in registers.
     Regs(Vec<String>),
     /// A C struct written through a hidden pointer.
@@ -82,7 +88,7 @@ impl CRet {
         match self {
             CRet::Void | CRet::Sret(_) => "void".into(),
             CRet::Scalar(t) => t.clone(),
-            CRet::Text | CRet::OptText => "ptr".into(),
+            CRet::Text | CRet::OptText | CRet::OptFn => "ptr".into(),
             CRet::Regs(tys) if tys.len() == 1 => tys[0].clone(),
             CRet::Regs(tys) => format!("{{ {} }}", tys.join(", ")),
         }
@@ -164,9 +170,12 @@ fn llvm_str_bytes(s: &[u8]) -> String {
 
 /// Emit a complete LLVM module for the program.
 pub fn emit(p: &IrProgram) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new() };
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new() };
     for i in 0..p.funcs.len() {
         e.function(i as FuncId);
+    }
+    for id in e.thunks.clone() {
+        e.callback_thunk(id);
     }
     if p.tests.is_empty() {
         e.main_wrapper();
@@ -229,7 +238,7 @@ impl<'a> Emitter<'a> {
             TyKind::Str => "%Str".into(),
             TyKind::List(_) => "%List".into(),
             TyKind::Map(..) | TyKind::Set(_) => "%Map".into(),
-            TyKind::Ptr(_) => "ptr".into(),
+            TyKind::Ptr(_) | TyKind::CFn(..) => "ptr".into(),
             TyKind::Struct(_) | TyKind::Enum(_) => format!("%T{}", t),
         }
     }
@@ -316,6 +325,7 @@ impl<'a> Emitter<'a> {
         } else {
             match &self.ty(x.ret).kind {
                 TyKind::Str => CRet::Text,
+                TyKind::Enum(vs) if matches!(self.ty(vs[0].1[0]).kind, TyKind::CFn(..)) => CRet::OptFn,
                 TyKind::Enum(_) => CRet::OptText,
                 TyKind::Struct(_) => match self.c_classify(x.ret) {
                     Some(regs) => CRet::Regs(regs),
@@ -338,6 +348,11 @@ impl<'a> Emitter<'a> {
                 TyKind::List(_) => {
                     gpr += 2;
                     CParam::Slice
+                }
+                // the only enum a foreign function takes: `Option<extern "C" fn(...)>`
+                TyKind::Enum(_) => {
+                    gpr += 1;
+                    CParam::OptFn
                 }
                 // a `mut` struct, number or pointer: the address of the variable
                 _ if *m => {
@@ -386,7 +401,7 @@ impl<'a> Emitter<'a> {
         for p in &sig.params {
             match p {
                 CParam::Scalar(t) => ps.push(t.clone()),
-                CParam::Text | CParam::Pointer => ps.push("ptr".into()),
+                CParam::Text | CParam::Pointer | CParam::OptFn => ps.push("ptr".into()),
                 CParam::Slice => ps.extend(["ptr".to_string(), "i64".to_string()]),
                 CParam::Regs(tys) => ps.extend(tys.iter().cloned()),
                 CParam::Byval(t) => ps.push(format!("ptr byval(%T{}) align 8", t)),
@@ -444,7 +459,7 @@ impl<'a> Emitter<'a> {
             TyKind::Bool | TyKind::Unit => (1, 1),
             TyKind::Str | TyKind::List(_) => (24, 8),
             TyKind::Map(..) | TyKind::Set(_) => (48, 8),
-            TyKind::Ptr(_) => (8, 8),
+            TyKind::Ptr(_) | TyKind::CFn(..) => (8, 8),
             TyKind::Struct(fs) => {
                 let boxed = self.ty(t).boxed.first().cloned().unwrap_or_default();
                 self.struct_layout(fs.iter().enumerate().map(|(i, (_, ft))| if boxed.get(i).copied().unwrap_or(false) { (8, 8) } else { self.size_align(*ft) }))
@@ -561,6 +576,90 @@ impl<'a> Emitter<'a> {
             let rt = c.e.lty(f.ret);
             c.line(format!("ret {} {}", rt, z));
         }
+        let text = c.finish();
+        self.funcs.push_str(&text);
+    }
+
+    /// The C entry point of a Sigra function handed to C as a callback: a function with the
+    /// C signature of its type that calls the Sigra function. Numbers, `Bool` and pointers pass
+    /// straight through; C structs arrive and leave as clang passes them for the same prototype
+    /// (in registers, in memory, or through a hidden result pointer) and are put back together.
+    fn callback_thunk(&mut self, id: FuncId) {
+        let f = &self.p.funcs[id as usize];
+        let params: Vec<TyId> = f.params.iter().map(|(ix, _)| f.locals[*ix as usize].ty).collect();
+        let x = IrExtern { symbol: String::new(), muts: vec![false; params.len()], params: params.clone(), ret: f.ret };
+        let sig = self.c_sig(&x);
+        let mut c = FnCx::bare(self);
+        let mut ps: Vec<String> = Vec::new();
+        if let CRet::Sret(t) = &sig.ret {
+            ps.push(format!("ptr sret(%T{}) align {} %out", t, c.e.size_align(*t).1));
+        }
+        let mut args: Vec<String> = Vec::new();
+        for (i, (p, t)) in sig.params.iter().zip(params.iter()).enumerate() {
+            let lt = c.e.lty(*t);
+            let v = match p {
+                CParam::Scalar(at) => {
+                    ps.push(format!("{} %p{}", at, i));
+                    format!("%p{}", i)
+                }
+                CParam::Regs(tys) => {
+                    // one value per eightbyte: write them into memory, read the struct back
+                    let buf = c.alloca("[2 x i64]");
+                    for (j, ty) in tys.iter().enumerate() {
+                        ps.push(format!("{} %p{}.{}", ty, i, j));
+                        let gp = c.tmp();
+                        c.line(format!("{} = getelementptr i8, ptr {}, i64 {}", gp, buf, j * 8));
+                        c.line(format!("store {} %p{}.{}, ptr {}", ty, i, j, gp));
+                    }
+                    let v = c.tmp();
+                    c.line(format!("{} = load {}, ptr {}", v, lt, buf));
+                    v
+                }
+                CParam::Byval(bt) => {
+                    ps.push(format!("ptr byval(%T{}) align 8 %p{}", bt, i));
+                    let v = c.tmp();
+                    c.line(format!("{} = load {}, ptr %p{}", v, lt, i));
+                    v
+                }
+                CParam::Stacked(ty) => {
+                    ps.push(format!("{} %p{}", ty, i));
+                    let buf = c.alloca("[2 x i64]");
+                    c.line(format!("store {} %p{}, ptr {}", ty, i, buf));
+                    let v = c.tmp();
+                    c.line(format!("{} = load {}, ptr {}", v, lt, buf));
+                    v
+                }
+                CParam::Text | CParam::Slice | CParam::Pointer | CParam::OptFn => unreachable!("a callback takes C data"),
+            };
+            if f.params[i].1 == PassMode::Ref {
+                let slot = c.alloca(&lt);
+                c.line(format!("store {} {}, ptr {}", lt, v, slot));
+                args.push(format!("ptr {}", slot));
+            } else {
+                args.push(format!("{} {}", lt, v));
+            }
+        }
+        let rt = c.e.lty(f.ret);
+        let r = c.tmp();
+        c.line(format!("{} = call {} @{}({})", r, rt, f.symbol, args.join(", ")));
+        match &sig.ret {
+            CRet::Void => c.line("ret void".into()),
+            CRet::Scalar(_) => c.line(format!("ret {} {}", rt, r)),
+            CRet::Regs(_) => {
+                let buf = c.alloca("[2 x i64]");
+                c.line(format!("store {} {}, ptr {}", rt, r, buf));
+                let rl = sig.ret.lty();
+                let v = c.tmp();
+                c.line(format!("{} = load {}, ptr {}", v, rl, buf));
+                c.line(format!("ret {} {}", rl, v));
+            }
+            CRet::Sret(_) => {
+                c.line(format!("store {} {}, ptr %out", rt, r));
+                c.line("ret void".into());
+            }
+            CRet::Text | CRet::OptText | CRet::OptFn => unreachable!("a callback returns C data"),
+        }
+        c.header = format!("define internal {} @{}.c({}) {{", sig.ret.lty(), f.symbol, ps.join(", "));
         let text = c.finish();
         self.funcs.push_str(&text);
     }
@@ -1109,6 +1208,11 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 format!("{{ ptr {}, i64 {}, i64 0 }}", g, n)
             }
             Const::Zero(t) => self.e.zero(*t),
+            Const::Fn(id) => {
+                self.e.thunks.insert(*id);
+                format!("@{}.c", self.e.p.funcs[*id as usize].symbol)
+            }
+            Const::ExternFn(sym) => format!("@{}", sym),
         }
     }
 
@@ -1209,6 +1313,21 @@ impl<'e, 'a> FnCx<'e, 'a> {
         self.start(&done);
         let r = self.tmp();
         self.line(format!("{} = load {}, ptr {}", r, lt, slot));
+        r
+    }
+
+    /// The function pointer inside the `Option<extern "C" fn(...)>` at `p`, or null for `None`.
+    fn option_fn_ptr(&mut self, p: &str, t: TyId) -> String {
+        let lt = self.e.lty(t);
+        let (tp, tag, some) = (self.tmp(), self.tmp(), self.tmp());
+        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 0", tp, lt, p));
+        self.line(format!("{} = load i32, ptr {}", tag, tp));
+        self.line(format!("{} = icmp eq i32 {}, 0", some, tag));
+        let (pl, fpp, f, r) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", pl, lt, p));
+        self.line(format!("{} = getelementptr %T{}.v0, ptr {}, i32 0, i32 0", fpp, t, pl));
+        self.line(format!("{} = load ptr, ptr {}", f, fpp));
+        self.line(format!("{} = select i1 {}, ptr {}, ptr null", r, some, f));
         r
     }
 
@@ -1338,8 +1457,20 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call {} @{}({})", r, rt, callee.symbol, parts.join(", ")));
                 r
             }
-            Rvalue::Extern(sym, args, ret, loc) => {
-                let x = self.e.p.externs.iter().find(|x| x.symbol == *sym).cloned().expect("extern");
+            Rvalue::Extern(callee, args, ret, loc) => {
+                let (x, target, sym) = match callee {
+                    Callee::Symbol(sym) => (self.e.p.externs.iter().find(|x| x.symbol == *sym).cloned().expect("extern"), format!("@{}", sym), sym.clone()),
+                    Callee::Pointer(o, ft) => {
+                        let TyKind::CFn(ps, r) = self.e.ty(*ft).kind.clone() else { unreachable!("a C function pointer type") };
+                        let fp = self.operand(o, *ft);
+                        // a null pointer would crash the process: stop with a message instead
+                        let null = self.tmp();
+                        self.line(format!("{} = icmp eq ptr {}, null", null, fp));
+                        self.check(&null, "called a null C function pointer", *loc);
+                        (IrExtern { symbol: String::new(), muts: vec![false; ps.len()], params: ps, ret: r }, fp, "a C function pointer".to_string())
+                    }
+                };
+                let sym = &sym;
                 let sig = self.e.c_sig(&x);
                 let mut parts = Vec::new();
                 let mut temps = Vec::new();
@@ -1374,6 +1505,11 @@ impl<'e, 'a> FnCx<'e, 'a> {
                             let ptr = self.arg_ptr(a, *t);
                             parts.push(format!("ptr {}", ptr));
                         }
+                        CParam::OptFn => {
+                            let ptr = self.arg_ptr(a, *t);
+                            let fp = self.option_fn_ptr(&ptr, *t);
+                            parts.push(format!("ptr {}", fp));
+                        }
                         CParam::Byval(bt) => {
                             // the callee gets its own copy on the stack
                             let ptr = self.arg_ptr(a, *t);
@@ -1404,7 +1540,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                         }
                     }
                 }
-                let call = format!("@{}({})", sym, parts.join(", "));
+                let call = format!("{}({})", target, parts.join(", "));
                 let rlt = sig.ret.lty();
                 let r = if rlt == "void" {
                     self.line(format!("call void {}", call));
@@ -1440,6 +1576,13 @@ impl<'e, 'a> FnCx<'e, 'a> {
                         let (g, n) = self.e.string_global(sym);
                         self.e.declare("declare void @sg_str_from_c(ptr, ptr, ptr, i64, ptr, i32, i32)".into());
                         self.out_str(|o| format!("call void @sg_str_from_c(ptr {}, ptr {}, ptr {}, i64 {}, {})", o, r, g, n, la))
+                    }
+                    CRet::OptFn => {
+                        // Option<extern "C" fn>: None for a null pointer
+                        let TyKind::Enum(vs) = self.e.ty(*ret).kind.clone() else { unreachable!("an Option") };
+                        let ok = self.tmp();
+                        self.line(format!("{} = icmp ne ptr {}, null", ok, r));
+                        self.option(*ret, &ok, &r, vs[0].1[0])
                     }
                     CRet::OptText => {
                         // Option<String>: None for a null pointer
@@ -2264,7 +2407,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
             }
             // ----- Ptr<T>: raw pointers (the type checker keeps reads and writes in `unsafe`)
             B::PtrNull => "null".into(),
-            B::PtrIsNull => {
+            B::PtrIsNull | B::FnIsNull => {
                 let p = self.arg_val(&args[0], dest);
                 let r = self.tmp();
                 self.line(format!("{} = icmp eq ptr {}, null", r, p));
@@ -2612,7 +2755,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = trunc i8 {} to i1", r, x));
                 r
             }
-            TyKind::Ptr(_) => {
+            TyKind::Ptr(_) | TyKind::CFn(..) => {
                 let (x, y, r) = (self.tmp(), self.tmp(), self.tmp());
                 self.line(format!("{} = load ptr, ptr {}", x, a));
                 self.line(format!("{} = load ptr, ptr {}", y, b));
@@ -2760,7 +2903,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call i64 @sg_list_hash(ptr {}, i64 {}, ptr {})", r, v, sz, h));
                 r
             }
-            TyKind::Ptr(_) => {
+            TyKind::Ptr(_) | TyKind::CFn(..) => {
                 let (x, r) = (self.tmp(), self.tmp());
                 self.line(format!("{} = load ptr, ptr {}", x, v));
                 self.line(format!("{} = ptrtoint ptr {} to i64", r, x));
@@ -2863,6 +3006,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = load ptr, ptr {}", x, v));
                 self.e.declare("declare void @sg_show_ptr(ptr, ptr)".into());
                 self.line(format!("call void @sg_show_ptr(ptr %buf, ptr {})", x));
+            }
+            TyKind::CFn(..) => {
+                let x = self.tmp();
+                self.line(format!("{} = load ptr, ptr {}", x, v));
+                self.e.declare("declare void @sg_show_fnptr(ptr, ptr)".into());
+                self.line(format!("call void @sg_show_fnptr(ptr %buf, ptr {})", x));
             }
             TyKind::Map(..) | TyKind::Set(_) => {
                 let (k, val) = self.e.map_parts(t);

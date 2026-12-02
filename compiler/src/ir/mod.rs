@@ -50,6 +50,8 @@ pub enum TyKind {
     Set(TyId),
     /// `Ptr<T>`: a raw C pointer.
     Ptr(TyId),
+    /// `extern "C" fn(A, B) -> R`: a C function pointer; its parameter types and its result.
+    CFn(Vec<TyId>, TyId),
     Struct(Vec<(String, TyId)>),
     Enum(Vec<(String, Vec<TyId>)>),
 }
@@ -117,6 +119,10 @@ pub enum Const {
     /// A zero value of the given type (only used where the value is never observed, after a
     /// diverging expression).
     Zero(TyId),
+    /// The C entry point of a Sigra function, a callback that C code can call.
+    Fn(FuncId),
+    /// The address of a foreign function, by its symbol.
+    ExternFn(String),
 }
 
 #[derive(Clone, Debug)]
@@ -199,11 +205,19 @@ pub enum Rvalue {
     /// The address of a place, stored in a by-reference local.
     AddrOf(Place),
     Call(FuncId, Vec<Arg>),
-    /// A foreign function through the C ABI: symbol, arguments, return type.
-    /// A call of a foreign function through the C ABI: its symbol, the arguments (strings and
-    /// lists are passed by reference), the result type, and where a failure is reported.
-    Extern(String, Vec<Arg>, TyId, Loc),
+    /// A call through the C ABI: the foreign function, the arguments (strings and lists are
+    /// passed by reference), the result type, and where a failure is reported.
+    Extern(Callee, Vec<Arg>, TyId, Loc),
     Op(Op, Vec<Arg>, Loc),
+}
+
+/// What a call through the C ABI calls.
+#[derive(Clone, Debug)]
+pub enum Callee {
+    /// A foreign function declared in an `extern "C"` block, by its symbol.
+    Symbol(String),
+    /// A C function pointer: the operand that holds it, and its `extern "C" fn` type.
+    Pointer(Operand, TyId),
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +325,8 @@ fn op_str(o: &Operand, f: &IrFunc) -> String {
             Const::Unit => "()".into(),
             Const::Str(s) => format!("{:?}", s),
             Const::Zero(t) => format!("zero<{}>", t),
+            Const::Fn(id) => format!("fn {}", id),
+            Const::ExternFn(s) => format!("extern fn {}", s),
         },
     }
 }
@@ -342,7 +358,8 @@ fn rv_str(r: &Rvalue, f: &IrFunc, prog: &IrProgram) -> String {
         Rvalue::Tag(p) => format!("tag {}", place_str(p, f)),
         Rvalue::AddrOf(p) => format!("&{}", place_str(p, f)),
         Rvalue::Call(id, a) => format!("call {}({})", prog.funcs[*id as usize].name, args(a)),
-        Rvalue::Extern(s, a, _, _) => format!("extern {}({})", s, args(a)),
+        Rvalue::Extern(Callee::Symbol(s), a, _, _) => format!("extern {}({})", s, args(a)),
+        Rvalue::Extern(Callee::Pointer(o, _), a, _, _) => format!("extern ({})({})", op_str(o, f), args(a)),
         Rvalue::Op(op, a, _) => format!("{:?}({})", op, args(a)),
     }
 }
@@ -415,6 +432,7 @@ pub fn print(prog: &IrProgram) -> String {
             TyKind::Map(k, v) => format!("map of {} to {}", prog.ty(*k).name, prog.ty(*v).name),
             TyKind::Set(e) => format!("set of {}", prog.ty(*e).name),
             TyKind::Ptr(e) => format!("pointer to {}", prog.ty(*e).name),
+            TyKind::CFn(..) => "C function pointer".to_string(),
             TyKind::Struct(fs) => format!("struct {{ {} }}", fs.iter().map(|(n, t)| format!("{}: {}", n, prog.ty(*t).name)).collect::<Vec<_>>().join(", ")),
             TyKind::Enum(vs) => format!(
                 "enum {{ {} }}",

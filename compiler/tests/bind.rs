@@ -72,6 +72,11 @@ fn main() uses console {
     println(lib.mix(65535, -128, 42))
     println(lib.tagged_sum(lib.Tagged { id: 40, type_: 2 }))
     println(lib.MODE_C)
+    println(lib.apply(triple, 14))
+}
+
+fn triple(x: Int32) -> Int32 {
+    x * 3
 }
 "#;
 
@@ -87,6 +92,7 @@ true
 65535000042
 42
 11
+42
 ";
 
 fn have_clang() -> bool {
@@ -113,7 +119,7 @@ fn bindings_from_a_header_call_the_c_code() {
 
     let (ok, _, err) = sigra(&dir, &["bind", "lib.h", "-o", "lib.sg"]);
     assert!(ok, "{}", err);
-    assert!(err.contains("11 functions bound, 4 skipped"), "{}", err);
+    assert!(err.contains("12 functions bound, 3 skipped"), "{}", err);
     let lib = std::fs::read_to_string(dir.join("lib.sg")).unwrap();
     for line in [
         "struct Vec2 {",
@@ -127,7 +133,7 @@ fn bindings_from_a_header_call_the_c_code() {
         "fn mix(a: UInt16, b: Int8, c: Int) -> UInt64",
         "pub const MODE_C: Int32 = 11",
         "match: `match` is a Sigra keyword",
-        "apply: parameter `f` is a function pointer",
+        "fn apply(f: extern \"C\" fn(Int32) -> Int32, x: Int32) -> Int32",
         "sum_all: it takes a variable number of arguments",
         "struct Handle\n",
         "fn open_handle(name: String) -> Ptr<Handle>",
@@ -145,7 +151,7 @@ fn bindings_from_a_header_call_the_c_code() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED);
 
     // bindings of real system headers always compile
-    for h in ["math.h", "stdlib.h", "string.h", "time.h", "unistd.h", "dirent.h", "pthread.h"] {
+    for h in ["math.h", "stdlib.h", "string.h", "time.h", "unistd.h", "dirent.h", "pthread.h", "signal.h", "search.h"] {
         std::fs::write(dir.join("sys.h"), format!("#include <{}>\n", h)).unwrap();
         let (ok, _, err) = sigra(&dir, &["bind", "--all", "sys.h", "-o", "sys.sg"]);
         assert!(ok, "{}: {}", h, err);

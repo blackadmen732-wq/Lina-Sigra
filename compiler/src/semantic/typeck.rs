@@ -196,6 +196,7 @@ impl<'a> FnChecker<'a> {
             Ty::Map(k, v) => Ty::map(self.resolve(&k), self.resolve(&v)),
             Ty::Set(e) => Ty::set(self.resolve(&e)),
             Ty::Ptr(e) => Ty::ptr(self.resolve(&e)),
+            Ty::CFn(ps, r) => Ty::CFn(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(&r))),
             Ty::Adt(id, args) => Ty::Adt(id, args.iter().map(|a| self.resolve(a)).collect()),
             other => other,
         }
@@ -206,6 +207,7 @@ impl<'a> FnChecker<'a> {
             Ty::Var(w) => w == v,
             Ty::List(e) | Ty::Set(e) | Ty::Ptr(e) => self.occurs(v, &e),
             Ty::Map(k, x) => self.occurs(v, &k) || self.occurs(v, &x),
+            Ty::CFn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
             Ty::Adt(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }
@@ -238,6 +240,7 @@ impl<'a> FnChecker<'a> {
                 k && self.unify(v1, v2)
             }
             (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| self.unify(x, y)),
+            (Ty::CFn(p1, r1), Ty::CFn(p2, r2)) => p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(x, y)| self.unify(x, y)) && self.unify(r1, r2),
             (x, y) => x == y,
         }
     }
@@ -836,7 +839,7 @@ impl<'a> FnChecker<'a> {
                     return self.body.locals[lid as usize].ty.clone();
                 }
                 match self.resolve_path(e) {
-                    Some(r) => self.path_value(e, r),
+                    Some(r) => self.path_value(e, r, expected),
                     None => {
                         self.unknown_name(&n.name, n.span);
                         Ty::Error
@@ -859,7 +862,7 @@ impl<'a> FnChecker<'a> {
             }
             ExprKind::Field { base, name } => {
                 if let Some(r) = self.resolve_path(e) {
-                    return self.path_value(e, r);
+                    return self.path_value(e, r, expected);
                 }
                 let bt = self.check_expr(base, None);
                 self.field_of(e, &bt, name)
@@ -1089,7 +1092,7 @@ impl<'a> FnChecker<'a> {
         self.err(d);
     }
 
-    fn path_value(&mut self, e: &Expr, r: PathRes) -> Ty {
+    fn path_value(&mut self, e: &Expr, r: PathRes, expected: Option<&Ty>) -> Ty {
         match r {
             PathRes::Const(c) => {
                 self.body.res.insert(e.id, Res::Const(c));
@@ -1108,8 +1111,15 @@ impl<'a> FnChecker<'a> {
                 Ty::Adt(adt, targs)
             }
             PathRes::Fn(f) => {
+                // a function where C expects a function pointer: a callback
+                if let Some(Ty::CFn(ps, r)) = expected.map(|t| self.shallow(t)) {
+                    return self.callback(e, f, &ps, &r);
+                }
                 let name = self.prog.func(f).name.clone();
-                self.err(Diagnostic::error("E0314", e.span, format!("`{}` is a function, not a value", name)).help(format!("call it: `{}(...)`", name)));
+                self.err(
+                    Diagnostic::error("E0314", e.span, format!("`{}` is a function, not a value", name))
+                        .help(format!("call it: `{}(...)`; a function is a value only where C expects a callback, an `extern \"C\" fn(...)`", name)),
+                );
                 Ty::Error
             }
             PathRes::Module(_) | PathRes::Adt(_) | PathRes::Builtin(_) => {
@@ -1303,7 +1313,12 @@ impl<'a> FnChecker<'a> {
     fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Arg], expected: Option<&Ty>) -> Ty {
         let r = match &callee.kind {
             ExprKind::Name(n) => {
-                if self.lookup(&n.name).is_some() {
+                if let Some(lid) = self.lookup(&n.name) {
+                    let t = self.body.locals[lid as usize].ty.clone();
+                    if let Ty::CFn(..) = self.shallow(&t) {
+                        let t = self.check_expr(callee, None);
+                        return self.call_pointer(e, &t, args, callee.span);
+                    }
                     self.err(Diagnostic::error("E0405", callee.span, format!("`{}` is a variable, not a function", n.name)));
                     self.check_args_loosely(args);
                     return Ty::Error;
@@ -1326,7 +1341,10 @@ impl<'a> FnChecker<'a> {
                 }
             }
             _ => {
-                self.check_expr(callee, None);
+                let t = self.check_expr(callee, None);
+                if let Ty::CFn(..) = self.shallow(&t) {
+                    return self.call_pointer(e, &t, args, callee.span);
+                }
                 self.err(Diagnostic::error("E0405", callee.span, "this expression cannot be called"));
                 self.check_args_loosely(args);
                 return Ty::Error;
@@ -1464,7 +1482,22 @@ impl<'a> FnChecker<'a> {
         if matches!(fd.kind, FnKind::Extern(..)) && fd.params.iter().any(|p| matches!(p.ty, Ty::Ptr(_))) {
             self.require_unsafe(span, &format!("calling `{}`, a foreign function that takes a raw pointer,", fd.name));
         }
-        // effects
+        self.use_effects(&fd, span);
+        self.body.calls.push(f);
+        self.body.call_sites.push((f, span));
+        if fd.kind == FnKind::Builtin(Builtin::ListJoin) {
+            let el = targs[0].clone();
+            if !self.unify(&el, &Ty::Str) {
+                let shown = self.show(&el);
+                self.err(Diagnostic::error("E0401", span, format!("`join` needs a `List<String>`, but the elements are `{}`", shown)).help("convert the elements first, e.g. with `.to_string()`"));
+            }
+        }
+        (fd.ret.subst(&targs), targs)
+    }
+
+    /// The effects of `fd`, called (or handed to C as a callback) at `span`: checked against the
+    /// enclosing `unsafe` block's statement, or else the function's `uses` clause.
+    fn use_effects(&mut self, fd: &FnDef, span: Span) {
         for eff in &fd.effects {
             if self.in_contract {
                 self.err(Diagnostic::error("E0601", span, format!("contracts must be pure, but `{}` performs `{}`", fd.name, eff)).help("a contract may only call functions without effects"));
@@ -1483,16 +1516,68 @@ impl<'a> FnChecker<'a> {
             }
             self.body.used_effects.push(eff.clone());
         }
+    }
+
+    /// A function named where C expects a function pointer (`extern "C" fn(...)`): a callback.
+    /// Its signature must be the pointer's exactly. Its effects count here, where it is handed
+    /// over, because the foreign code may call it at any time from now on.
+    fn callback(&mut self, e: &Expr, f: FnId, ps: &[Ty], r: &Ty) -> Ty {
+        let fd = self.prog.func(f).clone();
+        let want = Ty::CFn(ps.to_vec(), Box::new(r.clone()));
+        let problem = match &fd.kind {
+            FnKind::Builtin(_) => Some(format!("`{}` is built in and cannot be a callback; write a function that calls it", fd.name)),
+            _ if fd.self_mode.is_some() => Some(format!("`{}` is a method and cannot be a callback; write a function that calls it", fd.name)),
+            _ if !fd.generics.is_empty() => Some(format!("`{}` is generic, so it has no single address; write a function for the types C uses", fd.name)),
+            _ => fd.params.iter().find(|p| p.mode != ParamMode::Borrow).map(|p| {
+                let m = if p.mode == ParamMode::Mut { "mut" } else { "own" };
+                format!("parameter `{}` of `{}` is `{}`, but C passes every argument by value; a callback's parameters are plain", p.name, fd.name, m)
+            }),
+        };
+        if let Some(msg) = problem {
+            self.err(Diagnostic::error("E0417", e.span, msg));
+            return want;
+        }
+        let ps: Vec<Ty> = ps.iter().map(|t| self.resolve(t)).collect();
+        let r = self.resolve(r);
+        let fits = |a: &Ty, b: &Ty| a == b || a.is_error() || b.is_error();
+        let same = fd.params.len() == ps.len() && fd.params.iter().zip(&ps).all(|(p, t)| fits(&p.ty, t)) && fits(&fd.ret, &r);
+        if !same {
+            let shown = self.show(&want);
+            let have = Ty::CFn(fd.params.iter().map(|p| p.ty.clone()).collect(), Box::new(fd.ret.clone()));
+            let have = self.show(&have).replacen("extern \"C\" fn", "fn", 1);
+            self.err(
+                Diagnostic::error("E0401", e.span, format!("mismatched types: C expects `{}`, but `{}` is `{}`", shown, fd.name, have))
+                    .note("a callback must have exactly the parameter types and the result of the function pointer, in the same order"),
+            );
+            return want;
+        }
+        self.use_effects(&fd, e.span);
         self.body.calls.push(f);
-        self.body.call_sites.push((f, span));
-        if fd.kind == FnKind::Builtin(Builtin::ListJoin) {
-            let el = targs[0].clone();
-            if !self.unify(&el, &Ty::Str) {
-                let shown = self.show(&el);
-                self.err(Diagnostic::error("E0401", span, format!("`join` needs a `List<String>`, but the elements are `{}`", shown)).help("convert the elements first, e.g. with `.to_string()`"));
+        self.body.call_sites.push((f, e.span));
+        self.body.res.insert(e.id, Res::FnRef(f));
+        want
+    }
+
+    /// A call through a C function pointer. The compiler cannot see the code it reaches, so the
+    /// call is `unsafe`, and its effects are the ones the `unsafe` block states.
+    fn call_pointer(&mut self, e: &Expr, t: &Ty, args: &[Arg], span: Span) -> Ty {
+        let Ty::CFn(ps, r) = self.shallow(t) else { return Ty::Error };
+        self.require_unsafe(span, "calling a C function pointer, whose code the compiler cannot see,");
+        if args.len() != ps.len() {
+            let n = ps.len();
+            self.err(Diagnostic::error("E0402", e.span, format!("this function pointer takes {} argument{}, but {} were given", n, if n == 1 { "" } else { "s" }, args.len())));
+            self.check_args_loosely(args);
+        } else {
+            for (arg, pt) in args.iter().zip(ps.iter()) {
+                if arg.is_mut {
+                    let mspan = Span::new(arg.span.file, arg.span.lo, arg.span.lo + 4);
+                    self.err(Diagnostic::error("E0505", arg.span, "a C function pointer takes its arguments by value; `mut` is not allowed").fix(mspan, "", "remove `mut`"));
+                }
+                self.check_expr(&arg.expr, Some(pt));
             }
         }
-        (fd.ret.subst(&targs), targs)
+        self.body.res.insert(e.id, Res::PtrCall);
+        *r
     }
 
     fn check_method_call(&mut self, e: &Expr, receiver: &Expr, method: &Ident, args: &[Arg], expected: Option<&Ty>) -> Ty {
@@ -1516,7 +1601,16 @@ impl<'a> FnChecker<'a> {
                         let shown = self.prog.display(&self.resolve(&rs), &self.generics);
                         let mut d = Diagnostic::error("E0305", method.span, format!("`{}` has no method `{}`", shown, method.name));
                         let cands = self.method_names(&rs);
-                        if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
+                        let pointer_field = match &rs {
+                            Ty::Adt(id, _) => match &self.prog.adt(*id).kind {
+                                AdtKind::Struct(fs) => fs.iter().any(|f| f.name == method.name && matches!(f.ty, Ty::CFn(..))),
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if pointer_field {
+                            d = d.help(format!("`{0}` is a field holding a C function pointer; call it with `(value.{0})(...)` inside `unsafe`", method.name));
+                        } else if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
                             d = d.help(format!("did you mean `{}`?", s)).fix(method.span, s, "use the similar method");
                         } else if method.name == "length" || method.name == "size" {
                             d = d.help("use `.len()`");
@@ -1585,6 +1679,7 @@ impl<'a> FnChecker<'a> {
             Ty::Float => self.prog.builtin_methods.get(&(BuiltinTy::Float, name.to_string())).map(|f| (*f, vec![])),
             Ty::Prim(p) => self.prog.builtin_methods.get(&(BuiltinTy::Prim(*p), name.to_string())).map(|f| (*f, vec![])),
             Ty::Bool => self.prog.builtin_methods.get(&(BuiltinTy::Bool, name.to_string())).map(|f| (*f, vec![])),
+            Ty::CFn(..) if name == "is_null" => builtins::fn_is_null(self.prog).map(|f| (f, vec![rs.clone()])),
             Ty::Var(_) | Ty::Error | Ty::Never => return None,
             _ => None,
         };
@@ -1942,6 +2037,7 @@ fn erase_vars(t: Ty) -> Ty {
         Ty::Map(k, v) => Ty::map(erase_vars(*k), erase_vars(*v)),
         Ty::Set(e) => Ty::set(erase_vars(*e)),
         Ty::Ptr(e) => Ty::ptr(erase_vars(*e)),
+        Ty::CFn(ps, r) => Ty::CFn(ps.into_iter().map(erase_vars).collect(), Box::new(erase_vars(*r))),
         Ty::Adt(id, args) => Ty::Adt(id, args.into_iter().map(erase_vars).collect()),
         other => other,
     }

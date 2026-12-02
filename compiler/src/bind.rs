@@ -43,6 +43,9 @@ enum CTy {
     Opaque(String),
     /// A pointer, and whether what it points to is `const`.
     Ptr(Box<CTy>, bool),
+    /// A function type: its result and parameters. Only a pointer to one crosses the Bridge, as
+    /// an `extern "C" fn(...)`.
+    Fn(Box<CTy>, Vec<CTy>),
 }
 
 impl CTy {
@@ -306,7 +309,7 @@ fn resolve_text(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
         }
     }
     if q.contains('(') {
-        return Err("a function pointer, which needs callbacks (a later Bridge step)".into());
+        return function_type(h, q, depth);
     }
     if q.contains('[') {
         return Err("an array".into());
@@ -375,6 +378,111 @@ fn resolve_text(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
     Ok(CTy::Num(num))
 }
 
+/// The index of the `(` that matches the `)` at `close`.
+fn matching_open(q: &str, close: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, c) in q[..=close].char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A function type, `R (P1, P2)`, or a pointer to one, `R (*)(P1, P2)` (`R (**)(...)` for a
+/// pointer to a function pointer).
+fn function_type(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
+    let unusual = || format!("the function type `{}`, whose form `sigra bind` does not read", q);
+    if !q.ends_with(')') {
+        return Err(unusual());
+    }
+    let open = matching_open(q, q.len() - 1).ok_or_else(unusual)?;
+    let plist = q[open + 1..q.len() - 1].trim();
+    let head = q[..open].trim_end();
+    // `R (*)`: the stars of the pointer, possibly qualified (`(*const)`)
+    let (ret_text, stars) = match head.strip_suffix(')') {
+        Some(_) => {
+            let o = matching_open(head, head.len() - 1).ok_or_else(unusual)?;
+            let group = head[o + 1..head.len() - 1].trim();
+            let stars = group.chars().take_while(|c| *c == '*' || c.is_whitespace()).filter(|c| *c == '*').count();
+            let rest = group.trim_start_matches(|c: char| c == '*' || c.is_whitespace());
+            if stars == 0 || !rest.split_whitespace().all(|w| matches!(w, "const" | "volatile" | "restrict" | "__restrict")) {
+                return Err(unusual());
+            }
+            (head[..o].trim(), stars)
+        }
+        None => (head, 0),
+    };
+    if plist.is_empty() {
+        return Err("a function pointer without a prototype".into());
+    }
+    let mut params = Vec::new();
+    if plist != "void" {
+        // split at the commas outside parentheses
+        let (mut d, mut start) = (0i32, 0usize);
+        let mut pieces = Vec::new();
+        for (i, c) in plist.char_indices() {
+            match c {
+                '(' => d += 1,
+                ')' => d -= 1,
+                ',' if d == 0 => {
+                    pieces.push(&plist[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        pieces.push(&plist[start..]);
+        for piece in pieces {
+            if piece.trim() == "..." {
+                return Err("a function pointer that takes a variable number of arguments".into());
+            }
+            params.push(resolve_text(h, piece, depth + 1)?);
+        }
+    }
+    let ret = resolve_text(h, ret_text, depth + 1)?;
+    let mut t = CTy::Fn(Box::new(ret), params);
+    for _ in 0..stars {
+        t = CTy::Ptr(Box::new(t), false);
+    }
+    Ok(t)
+}
+
+/// The Sigra type of a pointer to a C function: `extern "C" fn(...)`, with C data in and out.
+fn fn_type(h: &Header, ret: &CTy, params: &[CTy], used: &mut Vec<String>, opaque: &mut Vec<String>) -> Result<String, String> {
+    let mut one = |t: &CTy, what: &str| -> Result<String, String> {
+        match t {
+            CTy::Ptr(inner, _) => ptr_type(h, inner, used, opaque),
+            CTy::Struct(id) => match struct_problem(h, id, 0) {
+                None => {
+                    used.push(id.clone());
+                    Ok(h.names[id].clone())
+                }
+                Some(p) => Err(p),
+            },
+            CTy::Opaque(o) => Err(format!("a function pointer whose {} is `{}` by value, whose size the header does not show", what, o)),
+            CTy::Void | CTy::Fn(..) => Err(format!("a function pointer with an unusual {}", what)),
+            t => Ok(sigra_value(h, t).expect("a value type")),
+        }
+    };
+    let mut ps = Vec::new();
+    for p in params {
+        ps.push(one(p, "parameter")?);
+    }
+    let r = match ret {
+        CTy::Void => String::new(),
+        t => format!(" -> {}", one(t, "result")?),
+    };
+    Ok(format!("extern \"C\" fn({}){}", ps.join(", "), r))
+}
+
 /// The Sigra type of a C value type (not a pointer).
 fn sigra_value(h: &Header, t: &CTy) -> Option<String> {
     match t {
@@ -412,7 +520,7 @@ fn struct_problem(h: &Header, id: &str, depth: u32) -> Option<String> {
             Ok(CTy::Num(_) | CTy::Char | CTy::Bool) => {}
             // any C data can be pointed to; what is behind the pointer is decided where it is used
             Ok(CTy::Ptr(..)) => {}
-            Ok(CTy::Void | CTy::Opaque(_)) => return Some(format!("field `{}` of struct `{}` has no size C shows", fname, name)),
+            Ok(CTy::Void | CTy::Opaque(_) | CTy::Fn(..)) => return Some(format!("field `{}` of struct `{}` has no size C shows", fname, name)),
             Err(e) => return Some(format!("field `{}` of struct `{}` is {}", fname, name, e)),
         }
     }
@@ -422,6 +530,10 @@ fn struct_problem(h: &Header, id: &str, depth: u32) -> Option<String> {
 /// The Sigra type of a pointer to `pointee`: `Ptr<...>`, noting the structs and opaque types it
 /// needs declared.
 fn ptr_type(h: &Header, pointee: &CTy, used: &mut Vec<String>, opaque: &mut Vec<String>) -> Result<String, String> {
+    // a pointer to a function is a function pointer
+    if let CTy::Fn(ret, params) = pointee {
+        return fn_type(h, ret, params, used, opaque);
+    }
     Ok(format!(
         "Ptr<{}>",
         match pointee {
@@ -446,6 +558,7 @@ fn ptr_type(h: &Header, pointee: &CTy, used: &mut Vec<String>, opaque: &mut Vec<
                 n
             }
             CTy::Ptr(inner, _) => ptr_type(h, inner, used, opaque)?,
+            CTy::Fn(..) => unreachable!("handled above"),
         }
     ))
 }
@@ -505,6 +618,23 @@ fn struct_text(h: &Header, id: &str) -> String {
     s
 }
 
+/// The result type of a function that returns a function pointer. C writes the function's own
+/// parameters inside the pointer's declarator: `void (*(int))(int)` is a function of an `int`
+/// returning `void (*)(int)`. `None` for the usual form, where the parameters come last.
+fn nested_result(fq: &str, own_params: &str) -> Option<String> {
+    let needle = format!("{})", own_params);
+    let mut from = 0;
+    while let Some(i) = fq[from..].find(&needle).map(|i| i + from) {
+        // the parameters must directly follow the pointer's `(*` (or `(**`)
+        let before = fq[..i].trim_end_matches('*');
+        if before.len() < i && before.ends_with('(') {
+            return Some(format!("{}{}", &fq[..i], &fq[i + own_params.len()..]));
+        }
+        from = i + 1;
+    }
+    None
+}
+
 /// The declaration of one C function, or why it has none.
 fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>, opaque_used: &mut Vec<String>) -> Result<String, String> {
     if reserved(name) {
@@ -524,8 +654,11 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>, opaque_use
     // the result type is the function type without its parameter list
     let plist: Vec<String> = params.iter().map(|p| p.get("type").and_then(|t| t.get("qualType")).and_then(|q| q.as_str()).unwrap_or("").to_string()).collect();
     let suffix = format!("({})", if plist.is_empty() { "void".to_string() } else { plist.join(", ") });
-    let Some(ret_text) = fq.strip_suffix(&suffix) else { return Err(format!("its type `{}` has an unusual form", fq)) };
-    let ret = resolve_text(h, ret_text, 0).map_err(|e| format!("it returns {}", e))?;
+    let ret_text = match nested_result(fq, &suffix) {
+        Some(r) => r,
+        None => fq.strip_suffix(&suffix).ok_or_else(|| format!("its type `{}` has an unusual form", fq))?.to_string(),
+    };
+    let ret = resolve_text(h, &ret_text, 0).map_err(|e| format!("it returns {}", e))?;
 
     let mut used_here: Vec<String> = Vec::new();
     let mut opaque_here: Vec<String> = Vec::new();
@@ -583,6 +716,7 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>, opaque_use
                 parts.push(format!("{}: {}", pname, h.names[&id]));
             }
             CTy::Void => return Err(format!("parameter `{}` is `void`", pname)),
+            CTy::Fn(..) => return Err(format!("parameter `{}` is a function, not a pointer to one", pname)),
             t => parts.push(format!("{}: {}", pname, sigra_value(h, &t).expect("a value type"))),
         }
         i += 1;
@@ -590,8 +724,11 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>, opaque_use
     let ret_text = match ret {
         CTy::Void => String::new(),
         CTy::Ptr(inner, _) if *inner == CTy::Char => " -> Option<String>".into(),
+        // C may return a null function pointer
+        CTy::Ptr(inner, _) if matches!(*inner, CTy::Fn(..)) => format!(" -> Option<{}>", ptr_type(h, &inner, &mut used_here, &mut opaque_here).map_err(|e| format!("it returns {}", e))?),
         CTy::Ptr(inner, _) => format!(" -> {}", ptr_type(h, &inner, &mut used_here, &mut opaque_here).map_err(|e| format!("it returns a pointer to {}", e))?),
         CTy::Opaque(o) => return Err(format!("it returns `{}` by value, whose size the header does not show", o)),
+        CTy::Fn(..) => return Err("it returns a function, not a pointer to one".into()),
         CTy::Struct(id) => {
             if let Some(problem) = struct_problem(h, &id, 0) {
                 return Err(problem);
@@ -616,7 +753,8 @@ pub fn render(b: &Bindings) -> String {
     s.push_str("// `List` (the integer is its length); a pointer to a struct, and a non-`const` pointer to one number\n");
     s.push_str("// or pointer, became a `mut` parameter (Sigra passes the address of the variable); returned strings\n");
     s.push_str("// are `Option<String>` because C may return null; other pointers are `Ptr`, and a call that passes\n");
-    s.push_str("// one needs an `unsafe` block.\n");
+    s.push_str("// one needs an `unsafe` block. A function pointer became an `extern \"C\" fn(...)` (an `Option` of one\n");
+    s.push_str("// when returned); where C also accepts NULL for a parameter, make it an `Option` by hand.\n");
     let skipped: Vec<&Function> = b.functions.iter().filter(|f| f.result.is_err()).collect();
     if !skipped.is_empty() {
         s.push_str("//\n// Not bound:\n");

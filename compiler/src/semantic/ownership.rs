@@ -508,7 +508,7 @@ impl<'a> Checker<'a> {
                 } else {
                     match &e.kind {
                         ExprKind::Field { base, .. } => {
-                            if !matches!(self.body.res.get(&e.id), Some(Res::Const(_)) | Some(Res::Variant { .. })) {
+                            if !matches!(self.body.res.get(&e.id), Some(Res::Const(_)) | Some(Res::Variant { .. }) | Some(Res::FnRef(_))) {
                                 self.expr(base, Use::Borrow);
                             }
                         }
@@ -527,6 +527,11 @@ impl<'a> Checker<'a> {
                         _ => {}
                     }
                 }
+            }
+            ExprKind::Call { callee, args } if matches!(self.body.res.get(&e.id), Some(Res::PtrCall)) => {
+                // a call through a C function pointer reads the pointer
+                self.expr(callee, Use::Borrow);
+                self.call(e, args)
             }
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => self.call(e, args),
             ExprKind::Unary { expr, .. } => self.expr(expr, Use::Borrow),

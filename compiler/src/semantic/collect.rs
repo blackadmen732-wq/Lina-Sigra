@@ -431,7 +431,7 @@ impl<'a> Collector<'a> {
             if s.c_layout && !self.c_value(&ty) {
                 self.err(
                     Diagnostic::error("E0401", f.ty.span(), format!("a field of a C struct cannot be `{}`", self.prog.display(&ty, &generics)))
-                        .note("a struct in an `extern \"C\"` block has C's layout, so its fields are numbers, `Bool` or other C structs"),
+                        .note("a struct in an `extern \"C\"` block has C's layout, so its fields are numbers, `Bool`, raw pointers, C function pointers or other C structs"),
                 );
             }
             fields.push(FieldDef { name: f.name.name.clone(), ty, is_pub: f.is_pub, span: f.name.span });
@@ -442,14 +442,8 @@ impl<'a> Collector<'a> {
         self.prog.adts[id as usize].kind = AdtKind::Struct(fields);
     }
 
-    /// A type that C code can hold by value: a number, `Bool`, a raw pointer, or a C struct
-    /// (not an opaque one, whose size C does not show).
     fn c_value(&self, t: &Ty) -> bool {
-        match t {
-            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Ptr(_) | Ty::Error => true,
-            Ty::Adt(a, args) => args.is_empty() && self.prog.adts[*a as usize].c_layout && !self.prog.adts[*a as usize].opaque,
-            _ => false,
-        }
+        is_c_value(&self.prog, t)
     }
 
     /// A C struct may not contain itself: C would need infinite memory, and Sigra's boxing of
@@ -561,13 +555,17 @@ impl<'a> Collector<'a> {
     fn check_extern_signature(&mut self, id: FnId, f: &ast::FnDecl) {
         let fd = self.prog.fns[id as usize].clone();
         let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error);
+        let pointer = |t: &Ty| matches!(t, Ty::Ptr(_) | Ty::CFn(..));
+        // `Option<extern "C" fn(...)>`: a function pointer that may be null (`None`)
+        let option = self.prog.option;
+        let optional_fn = |t: &Ty| matches!(t, Ty::Adt(o, a) if *o == option && matches!(a.as_slice(), [Ty::CFn(..)]));
         for (p, ap) in fd.params.iter().zip(f.params.iter()) {
-            // numbers, Bool and C structs by value (a `mut` C struct as a pointer); a String as a
-            // C string; a list of numbers as a pointer and a length, writable when `mut`
+            // numbers, Bool, pointers and C structs by value (a `mut` C struct as a pointer); a
+            // String as a C string; a list of numbers as a pointer and a length, writable when `mut`
             let ok = match (&p.ty, p.mode) {
-                (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str || matches!(t, Ty::Ptr(_)) => true,
+                (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str || pointer(t) || optional_fn(t) => true,
                 // a `mut` number or pointer: C gets a pointer to the variable (an out-parameter)
-                (t, ParamMode::Mut) if scalar(t) || matches!(t, Ty::Ptr(_)) => true,
+                (t, ParamMode::Mut) if scalar(t) || pointer(t) => true,
                 (Ty::Adt(..), ParamMode::Borrow | ParamMode::Mut) => self.c_value(&p.ty),
                 (Ty::List(el), ParamMode::Borrow | ParamMode::Mut) => matches!(**el, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Error),
                 _ => false,
@@ -575,14 +573,24 @@ impl<'a> Collector<'a> {
             if !ok {
                 self.err(
                     Diagnostic::error("E0401", ap.span, format!("a foreign function cannot take `{}` here", self.prog.display(&p.ty, &fd.generics)))
-                        .note("Sigra Bridge passes numbers, `Bool` and structs declared in an `extern \"C\"` block by value (a `mut` struct as a pointer C may write through), a `String` as a C string (`const char *`), and a `List` of numbers as a pointer and a length (`mut` lets C change the elements)"),
+                        .note("Sigra Bridge passes numbers, `Bool`, pointers, C function pointers and structs declared in an `extern \"C\"` block by value (a `mut` struct as a pointer C may write through), a `String` as a C string (`const char *`), and a `List` of numbers as a pointer and a length (`mut` lets C change the elements)"),
                 );
             }
         }
-        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || matches!(fd.ret, Ty::Ptr(_)) || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]) || (matches!(fd.ret, Ty::Adt(..)) && self.c_value(&fd.ret));
+        let ret_ok = scalar(&fd.ret)
+            || fd.ret == Ty::Unit
+            || fd.ret == Ty::Str
+            || pointer(&fd.ret)
+            || optional_fn(&fd.ret)
+            || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str])
+            || (matches!(fd.ret, Ty::Adt(..)) && self.c_value(&fd.ret));
         if !ret_ok {
             let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
-            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool`, a C struct, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer) or nothing"));
+            self.err(Diagnostic::error(
+                "E0401",
+                span,
+                "foreign functions may return a number, `Bool`, a pointer, a C struct, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer), an `Option<extern \"C\" fn(...)>` or nothing",
+            ));
         }
         if !fd.generics.is_empty() {
             self.err(Diagnostic::error("E0401", f.name.span, "foreign functions cannot be generic"));
@@ -898,6 +906,31 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
     let (path, args, span) = match te {
         TypeExpr::Unit(_) => return Ty::Unit,
         TypeExpr::Path { path, args, span } => (path, args, *span),
+        TypeExpr::CFn { params, ret, .. } => {
+            // a C function pointer: C data in, C data (or nothing) out
+            let mut ps = Vec::new();
+            for p in params {
+                let t = resolve_type(prog, diags, p, m, generics, self_ty);
+                if !is_c_value(prog, &t) {
+                    diags.push(
+                        Diagnostic::error("E0401", p.span(), format!("a C function pointer cannot take `{}`", prog.display(&t, generics)))
+                            .note("C passes numbers, `Bool`, raw pointers, C function pointers and structs declared in an `extern \"C\"` block; pass other data through a `Ptr`"),
+                    );
+                }
+                ps.push(t);
+            }
+            let r = match ret {
+                Some(rt) => {
+                    let t = resolve_type(prog, diags, rt, m, generics, self_ty);
+                    if t != Ty::Unit && !is_c_value(prog, &t) {
+                        diags.push(Diagnostic::error("E0401", rt.span(), format!("a C function pointer cannot return `{}`", prog.display(&t, generics))).note("a C function returns C data: a number, `Bool`, a pointer, a C struct or nothing"));
+                    }
+                    t
+                }
+                None => Ty::Unit,
+            };
+            return Ty::CFn(ps, Box::new(r));
+        }
     };
     let arity = |diags: &mut Diags, name: &str, want: usize| -> bool {
         if args.len() != want {
@@ -1061,19 +1094,24 @@ fn resolve_pointee(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, g
         }
     }
     let t = resolve_type(prog, diags, te, m, generics, self_ty);
-    let c_data = match &t {
-        Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Ptr(_) | Ty::Error => true,
-        Ty::Adt(a, args) => args.is_empty() && prog.adts[*a as usize].c_layout,
-        _ => false,
-    };
-    if !c_data {
+    if !is_c_value(prog, &t) {
         diags.push(
             Diagnostic::error("E0401", te.span(), format!("a `Ptr` cannot point to `{}`", prog.display(&t, generics)))
-                .note("a raw pointer points to C data: a number, `Bool`, a struct or opaque type declared in an `extern \"C\"` block, or another `Ptr`"),
+                .note("a raw pointer points to C data: a number, `Bool`, a struct or opaque type declared in an `extern \"C\"` block, another `Ptr` or a C function pointer"),
         );
         return Ty::Error;
     }
     t
+}
+
+/// A type that C code can hold by value: a number, `Bool`, a raw pointer, a C function pointer,
+/// or a C struct (not an opaque one, whose size C does not show).
+pub fn is_c_value(prog: &Program, t: &Ty) -> bool {
+    match t {
+        Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Ptr(_) | Ty::CFn(..) | Ty::Error => true,
+        Ty::Adt(a, args) => args.is_empty() && prog.adts[*a as usize].c_layout && !prog.adts[*a as usize].opaque,
+        _ => false,
+    }
 }
 
 /// The range of an integer type.

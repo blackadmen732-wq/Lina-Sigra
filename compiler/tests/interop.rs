@@ -49,6 +49,6 @@ fn sigra_calls_c_cpp_and_rust() {
     let want = std::fs::read_to_string(root.join("interop/bridge.out")).unwrap();
     assert_eq!(String::from_utf8_lossy(&got.stdout).trim_end(), want.trim_end());
     let (_, foreign) = sigra::driver::footprint(&prog);
-    assert_eq!(foreign.len(), 30, "every foreign function is listed in the footprint");
+    assert_eq!(foreign.len(), 44, "every foreign function is listed in the footprint");
     let _ = std::fs::remove_dir_all(&out);
 }

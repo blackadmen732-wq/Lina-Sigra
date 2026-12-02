@@ -186,12 +186,14 @@ pub struct ExternBlock {
 pub enum TypeExpr {
     Path { path: Vec<Ident>, args: Vec<TypeExpr>, span: Span },
     Unit(Span),
+    /// `extern "C" fn(A, B) -> R`: a C function pointer (Sigra Bridge callbacks).
+    CFn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, span: Span },
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Path { span, .. } | TypeExpr::Unit(span) => *span,
+            TypeExpr::Path { span, .. } | TypeExpr::Unit(span) | TypeExpr::CFn { span, .. } => *span,
         }
     }
 }

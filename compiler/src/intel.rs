@@ -103,6 +103,12 @@ fn collect_adts(t: &Ty, out: &mut BTreeSet<AdtId>) {
             collect_adts(k, out);
             collect_adts(v, out);
         }
+        Ty::CFn(ps, r) => {
+            for p in ps {
+                collect_adts(p, out);
+            }
+            collect_adts(r, out);
+        }
         Ty::Adt(id, args) => {
             out.insert(*id);
             for a in args {
