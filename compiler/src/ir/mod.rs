@@ -253,6 +253,8 @@ pub struct IrFunc {
 pub struct IrExtern {
     pub symbol: String,
     pub params: Vec<TyId>,
+    /// Which parameters are `mut` (a C struct is then passed as a pointer).
+    pub muts: Vec<bool>,
     pub ret: TyId,
 }
 

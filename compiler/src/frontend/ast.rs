@@ -117,6 +117,9 @@ pub struct StructDecl {
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
+    /// Declared inside an `extern "C"` block: laid out as C lays it out, and usable in foreign
+    /// function signatures.
+    pub c_layout: bool,
 }
 
 #[derive(Clone, Debug)]

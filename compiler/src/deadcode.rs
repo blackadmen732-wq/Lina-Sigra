@@ -340,7 +340,8 @@ pub fn find(model: &Model) -> Vec<Finding> {
             }
         }
         for (i, fdef) in adt.fields().iter().enumerate() {
-            if !read_fields.contains(&(a, i as u32)) {
+            // a C struct's fields are its layout: C code reads them even when Sigra never does
+            if !read_fields.contains(&(a, i as u32)) && !adt.c_layout {
                 let (confidence, reason) = if api(adt.is_pub && fdef.is_pub, adt.module) {
                     ("low", "this program never reads it; other programs may".to_string())
                 } else {

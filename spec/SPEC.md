@@ -895,11 +895,25 @@ results are limited to the shapes below; anything else is E0401.
 | parameter `mut xs: List<T>` *(0.4)* | `T *data, int64_t len`: the foreign code may change the elements, not their number |
 | result `String` *(0.4)* | `const char *`, copied into a new `String`; the foreign memory is not freed; a null pointer panics |
 | result `Option<String>` *(0.4)* | `const char *`; a null pointer is `None` |
+| parameter or result `s: S`, `S` a C struct *(0.4)* | `S s`, by value |
+| parameter `mut s: S` *(0.4)* | `S *s`: the foreign code may change the fields |
 
 Numbers and `Bool` are passed by value, and a function may return nothing. Strings and lists are
 borrowed for the call: the foreign code must not keep the pointers. A result string that the
 foreign code allocated for the caller to free cannot be declared yet (it needs the raw pointers of
 §15.3).
+
+*(0.4)* A `struct` declared inside an `extern "C"` block is a **C struct**: its fields keep the
+order written and C's layout (each field at the next offset aligned for its type, the size
+rounded up to the largest alignment), so the C declaration with the same fields in the same order
+describes the same bytes. Its fields are numbers, `Bool` or other C structs (E0401), it is not
+generic (E0401) and it does not contain itself (E0401). Otherwise it is an ordinary struct: it is
+built with a struct literal, has methods, compares with `==` and prints as usual. By value, C
+structs cross the ABI exactly as the platform's C compiler passes them; on x86-64 Linux (System
+V) a struct of up to 16 bytes travels in one or two registers, chosen per eightbyte (SSE for an
+eightbyte holding only floats, a general register otherwise), and a larger one in memory. The
+test suite compares Sigra's foreign declarations with clang's for hundreds of random structs and
+round-trips values through C.
 
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
 **trust boundary**: the compiler cannot check the foreign code, so a declaration must state the

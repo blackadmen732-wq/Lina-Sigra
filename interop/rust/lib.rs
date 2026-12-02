@@ -14,6 +14,32 @@ pub extern "C" fn rust_gcd(mut a: i64, mut b: i64) -> i64 {
 
 use std::ffi::{c_char, CStr};
 
+/// C structs, shared with Sigra's `extern "C"` block.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Vec2 {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Box3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+#[no_mangle]
+pub extern "C" fn rust_vec_dot(a: Vec2, b: Vec2) -> f64 {
+    a.x * b.x + a.y * b.y
+}
+
+#[no_mangle]
+pub extern "C" fn rust_box_scale(b: Box3, k: f64) -> Box3 {
+    Box3 { x: b.x * k, y: b.y * k, z: b.z * k }
+}
+
 /// The number of words in a C string.
 #[no_mangle]
 pub extern "C" fn rust_word_count(text: *const c_char) -> i64 {

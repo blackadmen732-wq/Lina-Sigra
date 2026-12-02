@@ -156,19 +156,6 @@ pub fn say(s: String) uses console {
 }
 --- error E0601
 
-=== foreign functions do not take structs yet
-struct Point {
-    x: Float,
-    y: Float,
-}
-
-extern "C" {
-    fn takes_point(p: Point) -> Int
-}
-
-fn main() {}
---- error E0401
-
 === foreign functions do not take lists of strings
 extern "C" {
     fn takes_words(words: List<String>) -> Int
@@ -318,3 +305,128 @@ extern "Rust" {
 }
 fn main() {}
 --- error E0201
+
+=== C structs come back from C by value
+extern "C" {
+    struct DivT {
+        quot: Int32,
+        rem: Int32,
+    }
+    struct LDivT {
+        quot: Int,
+        rem: Int,
+    }
+    fn div(a: Int32, b: Int32) -> DivT
+    fn ldiv(a: Int, b: Int) -> LDivT
+}
+
+fn main() uses console {
+    println(div(17, 5))
+    println(div(-17, 5))
+    println(ldiv(10000000000000, 7).quot)
+}
+--- stdout
+DivT { quot: 3, rem: 2 }
+DivT { quot: -3, rem: -2 }
+1428571428571
+
+=== a mut C struct is passed as a pointer C can fill
+extern "C" {
+    struct TimeSpec {
+        seconds: Int,
+        nanoseconds: Int,
+    }
+    fn clock_gettime(clock: Int32, mut ts: TimeSpec) -> Int32 uses clock
+}
+
+fn main() uses console, clock {
+    var ts = TimeSpec { seconds: 0, nanoseconds: 0 }
+    println(clock_gettime(0, mut ts))
+    println(ts.seconds > 1700000000)
+}
+--- stdout
+0
+true
+
+=== C structs are ordinary structs in Sigra
+extern "C" {
+    struct Point {
+        x: Float,
+        y: Float,
+    }
+}
+
+impl Point {
+    fn sum(self) -> Float {
+        self.x + self.y
+    }
+}
+
+fn main() uses console {
+    let p = Point { x: 1.5, y: 2.0 }
+    println(p.sum())
+    println(p == Point { x: 1.5, y: 2.0 })
+}
+--- stdout
+3.5
+true
+
+=== a C struct holds only numbers, Bool and C structs
+extern "C" {
+    struct Named {
+        id: Int,
+        name: String,
+    }
+}
+
+fn main() {}
+--- error E0401
+
+=== a C struct cannot be generic
+extern "C" {
+    struct Pair<T> {
+        a: T,
+        b: T,
+    }
+}
+
+fn main() {}
+--- error E0401
+
+=== a C struct cannot contain itself
+extern "C" {
+    struct Node {
+        value: Int,
+        next: Node,
+    }
+}
+
+fn main() {}
+--- error E0401
+
+=== an ordinary struct cannot cross the C ABI
+struct Point {
+    x: Float,
+    y: Float,
+}
+
+extern "C" {
+    fn length(p: Point) -> Float
+}
+
+fn main() {}
+--- error E0401
+
+=== a C struct may not hold an ordinary struct
+struct Inner {
+    x: Int,
+}
+
+extern "C" {
+    struct Outer {
+        inner: Inner,
+    }
+}
+
+fn main() {}
+--- error E0401

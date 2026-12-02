@@ -1157,9 +1157,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         // strings and lists are borrowed, numbers passed by value
                         let a = self.lower_args(&fd, &[], None, args);
                         let params: Vec<TyId> = fd.params.iter().map(|p| self.l.intern(&p.ty)).collect();
+                        let muts: Vec<bool> = fd.params.iter().map(|p| p.mode == ParamMode::Mut).collect();
                         let ret = self.l.intern(&fd.ret);
                         if self.l.extern_seen.insert(sym.clone(), ()).is_none() {
-                            self.l.externs.push(IrExtern { symbol: sym.clone(), params, ret });
+                            self.l.externs.push(IrExtern { symbol: sym.clone(), params, muts, ret });
                         }
                         Rvalue::Extern(sym.clone(), a, ret, loc)
                     }

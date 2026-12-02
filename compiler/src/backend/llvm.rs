@@ -42,6 +42,58 @@ pub struct Emitter<'a> {
     decls: BTreeSet<String>,
 }
 
+/// How one parameter of a foreign function crosses the C ABI.
+#[derive(Clone)]
+enum CParam {
+    /// A number or `Bool`, by value (its LLVM type with ABI attributes).
+    Scalar(String),
+    /// A `String`, as a NUL-terminated copy.
+    Text,
+    /// A `List` of numbers: its elements and their number.
+    Slice,
+    /// A C struct by value in registers: one value per eightbyte.
+    Regs(Vec<String>),
+    /// A C struct by value in memory.
+    Byval(TyId),
+    /// A C struct of at most 8 bytes on the stack because no general register is left, passed
+    /// as an integer of its size (as clang does; the bytes land in the same stack slot).
+    Stacked(String),
+    /// A `mut` C struct: a pointer to it.
+    Pointer,
+}
+
+/// How a foreign function's result comes back.
+#[derive(Clone)]
+enum CRet {
+    Void,
+    Scalar(String),
+    /// A C string, copied into a `String` (null panics).
+    Text,
+    /// A C string as an `Option<String>` (null is `None`).
+    OptText,
+    /// A C struct in registers.
+    Regs(Vec<String>),
+    /// A C struct written through a hidden pointer.
+    Sret(TyId),
+}
+
+impl CRet {
+    fn lty(&self) -> String {
+        match self {
+            CRet::Void | CRet::Sret(_) => "void".into(),
+            CRet::Scalar(t) => t.clone(),
+            CRet::Text | CRet::OptText => "ptr".into(),
+            CRet::Regs(tys) if tys.len() == 1 => tys[0].clone(),
+            CRet::Regs(tys) => format!("{{ {} }}", tys.join(", ")),
+        }
+    }
+}
+
+struct CSig {
+    ret: CRet,
+    params: Vec<CParam>,
+}
+
 /// An integer type as the backend sees it.
 #[derive(Clone, Copy)]
 struct IntInfo {
@@ -149,9 +201,7 @@ pub fn emit(p: &IrProgram) -> String {
         let _ = writeln!(out, "{}", d);
     }
     for x in &p.externs {
-        let ret = if x.ret == T_UNIT { "void".to_string() } else { e.extern_ret(x.ret) };
-        let params: Vec<String> = x.params.iter().flat_map(|t| e.extern_params(*t)).collect();
-        let _ = writeln!(out, "declare {} @{}({})", ret, x.symbol, params.join(", "));
+        let _ = writeln!(out, "{}", e.c_declaration(x));
     }
     out.push_str(&e.globals);
     out.push_str(&e.funcs);
@@ -187,22 +237,156 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The C parameter types of a foreign function's parameter: a string is a `char *`, a list
-    /// a pointer to its elements and their number.
-    fn extern_params(&self, t: TyId) -> Vec<String> {
+    /// The offsets of a struct's fields, as LLVM lays out `%T` (C's layout).
+    fn field_offsets(&self, t: TyId) -> Vec<u64> {
+        let TyKind::Struct(fs) = &self.ty(t).kind else { return Vec::new() };
+        let mut off = 0u64;
+        let mut out = Vec::new();
+        for (_, ft) in fs {
+            let (s, a) = self.size_align(*ft);
+            off = off.div_ceil(a) * a;
+            out.push(off);
+            off += s;
+        }
+        out
+    }
+
+    /// The scalars of a C struct: (offset, size, is a float), nested structs flattened.
+    fn c_scalars(&self, t: TyId, base: u64, out: &mut Vec<(u64, u64, bool)>) {
         match &self.ty(t).kind {
-            TyKind::Str => vec!["ptr".into()],
-            TyKind::List(_) => vec!["ptr".into(), "i64".into()],
-            _ => vec![self.abi_ty(t)],
+            TyKind::Struct(fs) => {
+                for ((_, ft), off) in fs.iter().zip(self.field_offsets(t)) {
+                    self.c_scalars(*ft, base + off, out);
+                }
+            }
+            _ => out.push((base, self.size(t), self.float_bits(t).is_some())),
         }
     }
 
-    /// The C return type of a foreign function: strings come back as `char *`.
-    fn extern_ret(&self, t: TyId) -> String {
-        match &self.ty(t).kind {
-            TyKind::Str | TyKind::Enum(_) => "ptr".into(),
-            _ => self.abi_ret(t),
+    /// How a C struct travels by value under the x86-64 System V ABI: the LLVM types of its one
+    /// or two eightbytes in registers, or `None` when it goes through memory (more than 16 bytes).
+    /// An eightbyte holding only floats goes in an SSE register, otherwise in a general one; the
+    /// LLVM types are the ones clang picks, so that both sides agree on every byte.
+    fn c_classify(&self, t: TyId) -> Option<Vec<String>> {
+        let size = self.size(t);
+        if size == 0 || size > 16 {
+            return None;
         }
+        let mut scalars = Vec::new();
+        self.c_scalars(t, 0, &mut scalars);
+        let mut out = Vec::new();
+        for i in 0..size.div_ceil(8) {
+            let (lo, hi) = (i * 8, i * 8 + 8);
+            let inside: Vec<&(u64, u64, bool)> = scalars.iter().filter(|(o, _, _)| *o >= lo && *o < hi).collect();
+            let bytes = (size - lo).min(8);
+            if !inside.is_empty() && inside.iter().all(|(_, _, f)| *f) {
+                out.push(
+                    match (inside.len(), inside[0].1) {
+                        (1, 8) => "double",
+                        (1, _) => "float",
+                        _ => "<2 x float>",
+                    }
+                    .to_string(),
+                );
+            } else {
+                // an 8-, 16- or 32-bit integer at the start followed only by padding is passed
+                // as that integer; otherwise as an integer as wide as the rest of the struct
+                let first = scalars.iter().find(|(o, _, f)| *o == lo && !*f);
+                let narrow = first.filter(|(_, sz, _)| *sz < 8 && !scalars.iter().any(|(o, _, _)| *o > lo && *o < hi));
+                match narrow {
+                    Some((_, sz, _)) => out.push(format!("i{}", sz * 8)),
+                    None => out.push(format!("i{}", bytes * 8)),
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// How a foreign function's parameters and result cross the C ABI.
+    fn c_sig(&self, x: &IrExtern) -> CSig {
+        let (mut gpr, mut sse) = (0u32, 0u32);
+        let ret = if x.ret == T_UNIT {
+            CRet::Void
+        } else {
+            match &self.ty(x.ret).kind {
+                TyKind::Str => CRet::Text,
+                TyKind::Enum(_) => CRet::OptText,
+                TyKind::Struct(_) => match self.c_classify(x.ret) {
+                    Some(regs) => CRet::Regs(regs),
+                    None => {
+                        // the caller passes the result's address in a general register
+                        gpr += 1;
+                        CRet::Sret(x.ret)
+                    }
+                },
+                _ => CRet::Scalar(self.abi_ret(x.ret)),
+            }
+        };
+        let mut params = Vec::new();
+        for (t, m) in x.params.iter().zip(x.muts.iter()) {
+            let p = match &self.ty(*t).kind {
+                TyKind::Str => {
+                    gpr += 1;
+                    CParam::Text
+                }
+                TyKind::List(_) => {
+                    gpr += 2;
+                    CParam::Slice
+                }
+                TyKind::Struct(_) if *m => {
+                    gpr += 1;
+                    CParam::Pointer
+                }
+                TyKind::Struct(_) => {
+                    let regs = self.c_classify(*t).filter(|regs| {
+                        // the whole struct goes in registers, or all of it in memory
+                        let f = regs.iter().filter(|r| r.contains("float") || r.contains("double")).count() as u32;
+                        let g = regs.len() as u32 - f;
+                        let fits = gpr + g <= 6 && sse + f <= 8;
+                        if fits {
+                            gpr += g;
+                            sse += f;
+                        }
+                        fits
+                    });
+                    match regs {
+                        Some(regs) => CParam::Regs(regs),
+                        None if gpr >= 6 && self.size(*t) <= 8 => CParam::Stacked(format!("i{}", self.size(*t) * 8)),
+                        None => CParam::Byval(*t),
+                    }
+                }
+                _ => {
+                    if self.float_bits(*t).is_some() {
+                        sse += 1;
+                    } else {
+                        gpr += 1;
+                    }
+                    CParam::Scalar(self.abi_ty(*t))
+                }
+            };
+            params.push(p);
+        }
+        CSig { ret, params }
+    }
+
+    /// The LLVM declaration of a foreign function.
+    fn c_declaration(&self, x: &IrExtern) -> String {
+        let sig = self.c_sig(x);
+        let mut ps: Vec<String> = Vec::new();
+        if let CRet::Sret(t) = &sig.ret {
+            ps.push(format!("ptr sret(%T{}) align {}", t, self.size_align(*t).1));
+        }
+        for p in &sig.params {
+            match p {
+                CParam::Scalar(t) => ps.push(t.clone()),
+                CParam::Text | CParam::Pointer => ps.push("ptr".into()),
+                CParam::Slice => ps.extend(["ptr".to_string(), "i64".to_string()]),
+                CParam::Regs(tys) => ps.extend(tys.iter().cloned()),
+                CParam::Byval(t) => ps.push(format!("ptr byval(%T{}) align 8", t)),
+                CParam::Stacked(t) => ps.push(t.clone()),
+            }
+        }
+        format!("declare {} @{}({})", sig.ret.lty(), x.symbol, ps.join(", "))
     }
 
     /// Return type as seen by C code.
@@ -1148,57 +1332,108 @@ impl<'e, 'a> FnCx<'e, 'a> {
             }
             Rvalue::Extern(sym, args, ret, loc) => {
                 let x = self.e.p.externs.iter().find(|x| x.symbol == *sym).cloned().expect("extern");
+                let sig = self.e.c_sig(&x);
                 let mut parts = Vec::new();
                 let mut temps = Vec::new();
-                for (a, t) in args.iter().zip(x.params.iter()) {
-                    match self.e.ty(*t).kind.clone() {
-                        TyKind::Str => {
+                let sret = match &sig.ret {
+                    CRet::Sret(t) => {
+                        let slot = self.alloca(&format!("%T{}", t));
+                        parts.push(format!("ptr sret(%T{}) align {} {}", t, self.e.size_align(*t).1, slot));
+                        Some(slot)
+                    }
+                    _ => None,
+                };
+                for ((a, t), p) in args.iter().zip(x.params.iter()).zip(sig.params.iter()) {
+                    match p {
+                        CParam::Text => {
                             // a NUL-terminated copy, valid during the call
-                            let p = self.arg_ptr(a, T_STR);
+                            let ptr = self.arg_ptr(a, T_STR);
                             let la = self.loc_args(*loc);
                             self.e.declare("declare ptr @sg_c_string(ptr, ptr, i32, i32)".into());
                             let c = self.tmp();
-                            self.line(format!("{} = call ptr @sg_c_string(ptr {}, {})", c, p, la));
+                            self.line(format!("{} = call ptr @sg_c_string(ptr {}, {})", c, ptr, la));
                             parts.push(format!("ptr {}", c));
                             temps.push(c);
                         }
-                        TyKind::List(_) => {
+                        CParam::Slice => {
                             // the elements and their number
-                            let p = self.arg_ptr(a, *t);
-                            let (data, _, len) = self.list_parts(&p);
+                            let ptr = self.arg_ptr(a, *t);
+                            let (data, _, len) = self.list_parts(&ptr);
                             parts.push(format!("ptr {}", data));
                             parts.push(format!("i64 {}", len));
                         }
-                        _ => {
+                        CParam::Pointer => {
+                            let ptr = self.arg_ptr(a, *t);
+                            parts.push(format!("ptr {}", ptr));
+                        }
+                        CParam::Byval(bt) => {
+                            // the callee gets its own copy on the stack
+                            let ptr = self.arg_ptr(a, *t);
+                            parts.push(format!("ptr byval(%T{}) align 8 {}", bt, ptr));
+                        }
+                        CParam::Stacked(ty) => {
+                            let ptr = self.arg_ptr(a, *t);
+                            let x = self.tmp();
+                            self.line(format!("{} = load {}, ptr {}", x, ty, ptr));
+                            parts.push(format!("{} {}", ty, x));
+                        }
+                        CParam::Regs(tys) => {
+                            // the struct's bytes, read as its eightbytes
                             let v = self.arg_val(a, *t);
-                            let at = self.e.abi_ty(*t);
+                            let lt = self.e.lty(*t);
+                            let buf = self.alloca("[2 x i64]");
+                            self.line(format!("store {} {}, ptr {}", lt, v, buf));
+                            for (i, ty) in tys.iter().enumerate() {
+                                let (gp, x) = (self.tmp(), self.tmp());
+                                self.line(format!("{} = getelementptr i8, ptr {}, i64 {}", gp, buf, i * 8));
+                                self.line(format!("{} = load {}, ptr {}", x, ty, gp));
+                                parts.push(format!("{} {}", ty, x));
+                            }
+                        }
+                        CParam::Scalar(at) => {
+                            let v = self.arg_val(a, *t);
                             parts.push(format!("{} {}", at, v));
                         }
                     }
                 }
-                let free_temps = |c: &mut Self| {
-                    for t in &temps {
-                        c.line(format!("call void @sg_free(ptr {})", t));
-                    }
+                let call = format!("@{}({})", sym, parts.join(", "));
+                let rlt = sig.ret.lty();
+                let r = if rlt == "void" {
+                    self.line(format!("call void {}", call));
+                    String::new()
+                } else {
+                    let r = self.tmp();
+                    self.line(format!("{} = call {} {}", r, rlt, call));
+                    r
                 };
-                if *ret == T_UNIT {
-                    self.line(format!("call void @{}({})", sym, parts.join(", ")));
-                    free_temps(self);
-                    return "0".into();
+                for t in &temps {
+                    self.line(format!("call void @sg_free(ptr {})", t));
                 }
-                let r = self.tmp();
-                let at = self.e.extern_ret(*ret);
-                self.line(format!("{} = call {} @{}({})", r, at, sym, parts.join(", ")));
-                free_temps(self);
-                match self.e.ty(*ret).kind.clone() {
-                    TyKind::Str => {
+                match &sig.ret {
+                    CRet::Void => "0".into(),
+                    CRet::Scalar(_) => r,
+                    CRet::Sret(t) => {
+                        let v = self.tmp();
+                        self.line(format!("{} = load %T{}, ptr {}", v, t, sret.expect("sret slot")));
+                        v
+                    }
+                    CRet::Regs(_) => {
+                        // the registers' bytes, read back as the struct
+                        let buf = self.alloca("[2 x i64]");
+                        self.line(format!("store {} {}, ptr {}", rlt, r, buf));
+                        let v = self.tmp();
+                        let lt = self.e.lty(*ret);
+                        self.line(format!("{} = load {}, ptr {}", v, lt, buf));
+                        v
+                    }
+                    CRet::Text => {
                         // a copy of the C string; a null pointer stops the program
                         let la = self.loc_args(*loc);
                         let (g, n) = self.e.string_global(sym);
                         self.e.declare("declare void @sg_str_from_c(ptr, ptr, ptr, i64, ptr, i32, i32)".into());
                         self.out_str(|o| format!("call void @sg_str_from_c(ptr {}, ptr {}, ptr {}, i64 {}, {})", o, r, g, n, la))
                     }
-                    TyKind::Enum(_) => {
+                    CRet::OptText => {
                         // Option<String>: None for a null pointer
                         let ok = self.tmp();
                         self.line(format!("{} = icmp ne ptr {}, null", ok, r));
@@ -1215,7 +1450,6 @@ impl<'e, 'a> FnCx<'e, 'a> {
                         self.line(format!("{} = load %Str, ptr {}", v, s));
                         self.option(*ret, &ok, &v, T_STR)
                     }
-                    _ => r,
                 }
             }
             Rvalue::Op(op, args, loc) => self.op(op, args, *loc, dest),

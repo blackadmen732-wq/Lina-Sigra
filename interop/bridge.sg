@@ -2,12 +2,36 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Sigra Bridge: one Sigra program calling C, C++, Rust and the C maths library through the C
-// ABI, with numbers of every size, strings (as `const char *`) and lists of numbers (as a
-// pointer and a length; `mut` lets the foreign code change the elements). The `extern "C"` declarations are the trust boundary: the compiler checks every
+// ABI, with numbers of every size, strings (as `const char *`), lists of numbers (as a pointer
+// and a length; `mut` lets the foreign code change the elements) and C structs (by value, or
+// as a pointer when `mut`). The `extern "C"` declarations are the trust boundary: the compiler checks every
 // call against them, and `sigra effects` lists them, but it cannot check the foreign code.
 // A foreign function that has effects must say so (`c_log_value` prints).
 
 extern "C" {
+    struct Vec2 {
+        x: Float,
+        y: Float,
+    }
+    struct Pair32 {
+        a: Float32,
+        b: Float32,
+    }
+    struct Reading {
+        id: Int32,
+        level: Float32,
+        flags: UInt8,
+    }
+    struct Box3 {
+        x: Float,
+        y: Float,
+        z: Float,
+    }
+    struct Segment {
+        from: Vec2,
+        to: Vec2,
+    }
+
     fn c_clamp(x: Int, lo: Int, hi: Int) -> Int
     fn c_is_even(x: Int) -> Bool
     fn c_scale(x: Float, factor: Float) -> Float
@@ -20,12 +44,23 @@ extern "C" {
     fn c_mean(xs: List<Float>) -> Float
     fn c_scale_all(mut xs: List<Float>, k: Float)
     fn c_checksum(data: List<UInt8>) -> UInt32
+    fn c_vec_length(v: Vec2) -> Float
+    fn c_vec_scale(v: Vec2, k: Float) -> Vec2
+    fn c_vec_normalize(mut v: Vec2)
+    fn c_pair_swap(p: Pair32) -> Pair32
+    fn c_reading_bump(r: Reading) -> Reading
+    fn c_box_volume(b: Box3) -> Float
+    fn c_box_make(x: Float, y: Float, z: Float) -> Box3
+    fn c_segment_length(s: Segment) -> Float
+    fn c_many(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float, g: Float, v: Vec2) -> Float
     fn cpp_median3(a: Int, b: Int, c: Int) -> Int
     fn rust_gcd(a: Int, b: Int) -> Int
     fn rust_is_prime(n: Int) -> Bool
     fn rust_fnv_step(hash: UInt32, byte: UInt8) -> UInt32
     fn rust_word_count(text: String) -> Int
     fn rust_sort_ints(mut xs: List<Int>)
+    fn rust_vec_dot(a: Vec2, b: Vec2) -> Float
+    fn rust_box_scale(b: Box3, k: Float) -> Box3
     fn hypot(x: Float, y: Float) -> Float
 }
 
@@ -64,4 +99,17 @@ fn main() uses console {
     var ids = [5, 3, 9, 1]
     rust_sort_ints(mut ids)
     println(f"sorted = {ids}")
+
+    let v = Vec2 { x: 3.0, y: 4.0 }
+    println(f"length = {c_vec_length(v)}, scaled = {c_vec_scale(v, 2.0)}")
+    var unit = v
+    c_vec_normalize(mut unit)
+    println(f"normalized = {unit}")
+    println(f"swapped = {c_pair_swap(Pair32 { a: 1.5, b: -2.25 })}")
+    println(f"bumped = {c_reading_bump(Reading { id: 41, level: 0.75, flags: 3 })}")
+    let b = c_box_make(2.0, 3.0, 4.0)
+    println(f"box = {b}, volume = {c_box_volume(b)}")
+    println(f"segment = {c_segment_length(Segment { from: Vec2 { x: 1.0, y: 1.0 }, to: Vec2 { x: 4.0, y: 5.0 } })}")
+    println(f"many = {c_many(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, Vec2 { x: 0.5, y: 0.25 })}")
+    println(f"dot = {rust_vec_dot(v, Vec2 { x: -1.0, y: 2.0 })}, rust box = {rust_box_scale(b, 0.5)}")
 }

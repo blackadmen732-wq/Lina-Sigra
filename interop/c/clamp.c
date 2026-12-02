@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
 // A C library called from Sigra through the C ABI.
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -58,6 +59,37 @@ uint32_t c_checksum(const uint8_t *data, int64_t n) {
         b = (b + a) % 65521;
     }
     return (b << 16) | a;
+}
+
+// Structs declared in Sigra's `extern "C"` block, with the same fields in the same order.
+typedef struct { double x, y; } Vec2;         // two SSE registers
+typedef struct { float a, b; } Pair32;        // one SSE register
+typedef struct { int32_t id; float level; uint8_t flags; } Reading;  // two general registers
+typedef struct { double x, y, z; } Box3;      // memory: more than 16 bytes
+typedef struct { Vec2 from, to; } Segment;    // nested, memory
+
+double c_vec_length(Vec2 v) { return sqrt(v.x * v.x + v.y * v.y); }
+Vec2 c_vec_scale(Vec2 v, double k) { return (Vec2){v.x * k, v.y * k}; }
+void c_vec_normalize(Vec2 *v) {
+    double n = sqrt(v->x * v->x + v->y * v->y);
+    if (n > 0) {
+        v->x /= n;
+        v->y /= n;
+    }
+}
+Pair32 c_pair_swap(Pair32 p) { return (Pair32){p.b, p.a}; }
+Reading c_reading_bump(Reading r) {
+    r.id += 1;
+    r.level *= 2.0f;
+    r.flags |= 0x80;
+    return r;
+}
+double c_box_volume(Box3 b) { return b.x * b.y * b.z; }
+Box3 c_box_make(double x, double y, double z) { return (Box3){x, y, z}; }
+double c_segment_length(Segment s) { return hypot(s.to.x - s.from.x, s.to.y - s.from.y); }
+// seven doubles use seven of the eight SSE registers, so the Vec2 goes on the stack
+double c_many(double a, double b, double c, double d, double e, double f, double g, Vec2 v) {
+    return a + b + c + d + e + f + g + v.x * 100 + v.y * 1000;
 }
 
 void c_log_value(int64_t x) {

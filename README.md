@@ -92,8 +92,8 @@ the compiler rejects any function that performs an effect it has not declared.
 - **A standard library.** Files behind the `fs.read`, `fs.write` and `fs.delete` effects; `Map`
   and `Set` that keep insertion order; dates, times and durations in `std.time`.
 - **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries with numbers
-  of every size, booleans, strings (as C strings) and lists of numbers (as a pointer and a
-  length).
+  of every size, booleans, strings (as C strings), lists of numbers (as a pointer and a length)
+  and C structs (by value, as clang passes them, or by pointer).
 
 ## Quick start
 
@@ -132,7 +132,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 494 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 501 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer

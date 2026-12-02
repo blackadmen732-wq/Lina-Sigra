@@ -257,6 +257,8 @@ pub struct AdtDef {
     pub kind: AdtKind,
     pub is_pub: bool,
     pub span: Span,
+    /// A struct declared in an `extern "C"` block: C's layout, usable by foreign functions.
+    pub c_layout: bool,
 }
 
 impl AdtDef {

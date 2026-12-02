@@ -27,13 +27,16 @@ pub struct Parser<'a> {
     braces: i32,
     /// Test items so far in this file, for their generated names.
     tests: u32,
+    /// Items found inside another item (structs declared in an `extern "C"` block), added to
+    /// the module after it.
+    lifted: Vec<Item>,
 }
 
 /// Parse one source file. Node ids are drawn from `next_id`, which is shared by all modules of a
 /// program so that ids are unique program-wide.
 pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
     let (toks, mut diags) = lexer::lex(text, file);
-    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0 };
+    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0, lifted: Vec::new() };
     let module = p.module();
     // A lexical error usually makes the rest of its line unparsable; report only the lexical
     // error for that line.
@@ -282,6 +285,7 @@ impl<'a> Parser<'a> {
                     self.recover(before);
                 }
             }
+            items.append(&mut self.lifted);
         }
         Module { items }
     }
@@ -612,7 +616,7 @@ impl<'a> Parser<'a> {
             let ty = p.type_expr()?;
             Ok(FieldDecl { name, ty, is_pub })
         })?;
-        Ok(StructDecl { name, generics, fields })
+        Ok(StructDecl { name, generics, fields, c_layout: false })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -699,11 +703,19 @@ impl<'a> Parser<'a> {
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            let fn_pub = self.eat(&Tok::Pub) || is_pub;
-            if !self.at(&Tok::Fn) {
-                self.unexpected("`fn` (an extern block declares foreign functions)")?;
+            let lo = self.span();
+            let item_pub = self.eat(&Tok::Pub) || is_pub;
+            if self.at(&Tok::Struct) {
+                // a struct with C's layout, for foreign signatures; it becomes an ordinary item
+                let mut s = self.struct_decl()?;
+                s.c_layout = true;
+                self.lifted.push(Item { kind: ItemKind::Struct(s), is_pub: item_pub, span: self.from(lo) });
+                continue;
             }
-            fns.push(self.fn_decl(fn_pub, false)?);
+            if !self.at(&Tok::Fn) {
+                self.unexpected("`fn` or `struct` (an extern block declares foreign functions and C structs)")?;
+            }
+            fns.push(self.fn_decl(item_pub, false)?);
         }
         Ok(ExternBlock { abi, abi_span, fns })
     }

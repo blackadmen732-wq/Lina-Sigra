@@ -248,6 +248,7 @@ impl<'a> Collector<'a> {
                     }
                     ItemKind::Struct(s) => {
                         let id = self.push_adt(m, &s.name, item.is_pub, AdtKind::Struct(Vec::new()));
+                        self.prog.adts[id as usize].c_layout = s.c_layout;
                         self.define(m, &s.name, ItemRef::Adt(id));
                     }
                     ItemKind::Enum(e) => {
@@ -303,7 +304,7 @@ impl<'a> Collector<'a> {
     }
 
     fn push_adt(&mut self, m: ModId, name: &ast::Ident, is_pub: bool, kind: AdtKind) -> AdtId {
-        self.prog.adts.push(AdtDef { name: name.name.clone(), module: m, generics: Vec::new(), kind, is_pub, span: name.span });
+        self.prog.adts.push(AdtDef { name: name.name.clone(), module: m, generics: Vec::new(), kind, is_pub, span: name.span, c_layout: false });
         self.prog.adts.len() as AdtId - 1
     }
 
@@ -388,6 +389,7 @@ impl<'a> Collector<'a> {
             let mut visiting = HashSet::new();
             self.eval_const(c as ConstId, &mut visiting);
         }
+        self.check_c_structs();
         self.check_main();
     }
 
@@ -425,9 +427,55 @@ impl<'a> Collector<'a> {
                 continue;
             }
             let ty = self.resolve_type(&f.ty, m, &generics, None);
+            if s.c_layout && !self.c_value(&ty) {
+                self.err(
+                    Diagnostic::error("E0401", f.ty.span(), format!("a field of a C struct cannot be `{}`", self.prog.display(&ty, &generics)))
+                        .note("a struct in an `extern \"C\"` block has C's layout, so its fields are numbers, `Bool` or other C structs"),
+                );
+            }
             fields.push(FieldDef { name: f.name.name.clone(), ty, is_pub: f.is_pub, span: f.name.span });
         }
+        if s.c_layout && !s.generics.is_empty() {
+            self.err(Diagnostic::error("E0401", s.name.span, "a C struct cannot be generic"));
+        }
         self.prog.adts[id as usize].kind = AdtKind::Struct(fields);
+    }
+
+    /// A type that C code can hold by value: a number, `Bool`, or a C struct.
+    fn c_value(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error => true,
+            Ty::Adt(a, args) => args.is_empty() && self.prog.adts[*a as usize].c_layout,
+            _ => false,
+        }
+    }
+
+    /// A C struct may not contain itself: C would need infinite memory, and Sigra's boxing of
+    /// recursive fields would change the layout.
+    fn check_c_structs(&mut self) {
+        for id in 0..self.prog.adts.len() as AdtId {
+            if !self.prog.adts[id as usize].c_layout {
+                continue;
+            }
+            let mut stack = vec![id];
+            let mut seen = HashSet::new();
+            let mut cyclic = false;
+            while let Some(a) = stack.pop() {
+                for f in self.prog.adts[a as usize].fields() {
+                    if let Ty::Adt(b, _) = &f.ty {
+                        if *b == id {
+                            cyclic = true;
+                        } else if self.prog.adts[*b as usize].c_layout && seen.insert(*b) {
+                            stack.push(*b);
+                        }
+                    }
+                }
+            }
+            if cyclic {
+                let (name, span) = (self.prog.adts[id as usize].name.clone(), self.prog.adts[id as usize].span);
+                self.err(Diagnostic::error("E0401", span, format!("the C struct `{}` contains itself", name)).help("C structs hold their fields by value; a pointer field needs the raw pointers of a later Bridge step"));
+            }
+        }
     }
 
     fn resolve_enum(&mut self, m: ModId, e: &ast::EnumDecl) {
@@ -512,24 +560,25 @@ impl<'a> Collector<'a> {
         let fd = self.prog.fns[id as usize].clone();
         let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error);
         for (p, ap) in fd.params.iter().zip(f.params.iter()) {
-            // numbers and Bool by value; a String as a C string; a list of numbers as a pointer
-            // and a length, which C may write through when the parameter is `mut`
+            // numbers, Bool and C structs by value (a `mut` C struct as a pointer); a String as a
+            // C string; a list of numbers as a pointer and a length, writable when `mut`
             let ok = match (&p.ty, p.mode) {
                 (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str => true,
+                (Ty::Adt(..), ParamMode::Borrow | ParamMode::Mut) => self.c_value(&p.ty),
                 (Ty::List(el), ParamMode::Borrow | ParamMode::Mut) => matches!(**el, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Error),
                 _ => false,
             };
             if !ok {
                 self.err(
                     Diagnostic::error("E0401", ap.span, format!("a foreign function cannot take `{}` here", self.prog.display(&p.ty, &fd.generics)))
-                        .note("Sigra Bridge passes numbers and `Bool` by value, a `String` as a C string (`const char *`), and a `List` of numbers as a pointer and a length (`mut` lets C change the elements); structs and other types need the next steps of the Bridge"),
+                        .note("Sigra Bridge passes numbers, `Bool` and structs declared in an `extern \"C\"` block by value (a `mut` struct as a pointer C may write through), a `String` as a C string (`const char *`), and a `List` of numbers as a pointer and a length (`mut` lets C change the elements)"),
                 );
             }
         }
-        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]);
+        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]) || (matches!(fd.ret, Ty::Adt(..)) && self.c_value(&fd.ret));
         if !ret_ok {
             let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
-            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool`, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer) or nothing"));
+            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool`, a C struct, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer) or nothing"));
         }
         if !fd.generics.is_empty() {
             self.err(Diagnostic::error("E0401", f.name.span, "foreign functions cannot be generic"));
