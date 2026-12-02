@@ -333,6 +333,8 @@ pub struct Body {
     pub used_effects: Vec<String>,
     /// Functions called directly from this body.
     pub calls: Vec<FnId>,
+    /// Every call in this body with its location, in source order (for code intelligence).
+    pub call_sites: Vec<(FnId, Span)>,
     /// Set by the ownership checker: match/if-let/while-let nodes (keyed by the scrutinee
     /// expression id) that take their scrutinee apart.
     pub consuming: std::collections::HashSet<NodeId>,

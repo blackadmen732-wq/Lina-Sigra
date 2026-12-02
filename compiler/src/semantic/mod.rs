@@ -39,3 +39,41 @@ pub fn analyze(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags) -
     }
     Ok(prog)
 }
+
+/// Analysis for tools such as `sigra symbols` and `sigra index`, which should describe a program
+/// even while it has errors. The diagnostics are exactly those `sigra check` reports. When a
+/// stage fails, the later stages that build tables still run, so that symbols and calls are
+/// available for code that does not compile yet, but their diagnostics are discarded because they
+/// may only be consequences of the first errors. Every stage sees only complete items (the parser
+/// drops an item it cannot parse). The ownership checker runs only on a well-typed program.
+///
+/// Returns the program and whether every stage completed without errors.
+pub fn analyze_tolerant(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags) -> Result<(Program, bool), String> {
+    let mut c = Collector::new(diags, loader);
+    c.load(entry)?;
+    let mut failed = c.diags.has_errors();
+    let kept = c.diags.list.len();
+    c.declare();
+    if failed {
+        c.diags.list.truncate(kept);
+    }
+    failed |= c.diags.has_errors();
+    let kept = c.diags.list.len();
+    c.resolve_signatures();
+    if failed {
+        c.diags.list.truncate(kept);
+    }
+    failed |= c.diags.has_errors();
+    let mut prog = c.prog;
+    let kept = diags.list.len();
+    typeck::check_all(&mut prog, diags);
+    if failed {
+        diags.list.truncate(kept);
+    }
+    failed |= diags.has_errors();
+    if !failed {
+        ownership::check_all(&mut prog, diags);
+        failed |= diags.has_errors();
+    }
+    Ok((prog, !failed))
+}

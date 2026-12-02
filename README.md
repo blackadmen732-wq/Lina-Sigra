@@ -87,8 +87,14 @@ cd compiler && cargo build --release
 | `sigra explain E0501` | Explain an error code (`--list` lists them all) |
 | `sigra inspect [--json] FILE [NAME]` | Signatures, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | The program's effect footprint, per function |
+| `sigra symbols [--json] FILE [QUERY]` | Every module, function, type, field and constant, with its location |
+| `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, and which types each function uses |
+| `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
+| `sigra index [--check] FILE` | All of this in one deterministic file (`.sigra/index.json`), and whether it is current |
 
-Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && cargo test --release`.
+The commands for tools and agents, and their JSON formats, are described in
+[`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). They also work on programs that do not
+compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && cargo test --release`.
 
 ## Status in numbers
 
@@ -106,6 +112,7 @@ Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && cargo test --r
 | --- | --- |
 | [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.3) |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Why the language is designed this way |
+| [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md) | The commands for agents and tools, and their JSON formats |
 | [`docs/AUDIT.md`](docs/AUDIT.md) | Audit of the 0.2 preview and what was kept |
 | [`PLAN.md`](PLAN.md) | The roadmap: Core, developer tools, Intelligence Fabric, Robotics |
 | `compiler/` | The compiler, in Rust, without third-party dependencies |

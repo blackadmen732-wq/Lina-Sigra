@@ -1298,6 +1298,7 @@ impl<'a> FnChecker<'a> {
             self.body.used_effects.push(eff.clone());
         }
         self.body.calls.push(f);
+        self.body.call_sites.push((f, span));
         if fd.kind == FnKind::Builtin(Builtin::ListJoin) {
             let el = targs[0].clone();
             if !self.unify(&el, &Ty::Str) {

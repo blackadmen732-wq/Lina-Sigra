@@ -20,7 +20,8 @@ pub fn cc() -> String {
     std::env::var("SIGRA_CC").unwrap_or_else(|_| "clang".to_string())
 }
 
-fn fnv1a(data: &[u8]) -> u64 {
+/// FNV-1a, 64 bits: a fast, stable content hash (not for security).
+pub fn fnv1a(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in data {
         h ^= *b as u64;

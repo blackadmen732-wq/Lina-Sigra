@@ -14,6 +14,9 @@
 //! - unused-code warnings (`W0801`) give review tools compiler-proven evidence instead of a
 //!   guess: a private function that is never reachable is reported only when the call graph
 //!   proves it.
+//!
+//! The structure queries (`sigra symbols`, `graph`, `impact` and `index`) live in
+//! [`crate::intel`]. The formats are documented in `docs/AGENT_INTERFACE.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

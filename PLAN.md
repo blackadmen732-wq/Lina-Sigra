@@ -22,7 +22,7 @@ The 0.3 foundation is built and tested. Python is no longer on the execution pat
 | --- | --- |
 | Language | Draft 0.3 specification: static types with local inference, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
-| Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects` |
+| Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, and code intelligence: `sigra symbols`, `sigra graph`, `sigra impact`, `sigra index` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
 | Sigra Bridge | Step 1: `extern "C"` calls with `Int`, `Float` and `Bool` into C, C++ and Rust, tested |
 | Tests | 16 unit tests, 370 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, and 26 tests of the 0.2 preview |
 | Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
@@ -87,8 +87,8 @@ necessary, verify before declaring success, stop when the objective is achieved.
 | Step | What | State |
 | --- | --- | --- |
 | D1 | Agent interface: JSON diagnostics with fixes, `explain`, `inspect`, `effects`, `fix` | Done (0.3) |
-| D2 | **Sigra Code Intelligence:** `sigra symbols --json`, a call and dependency graph (`inspect` already gives callers, callees and reachability), a persistent project index, dead-code reports with a deletion confidence (W0801 is the start) | Next |
-| D3 | **Quality Gate (Sigra Gate):** one command that runs checks, tests and contracts and reports the change in permissions between two versions ("this change adds `net.connect`"), plus a change budget (files and lines touched against the stated task) | After D2 |
+| D2 | **Sigra Code Intelligence:** `sigra symbols`, the call and dependency graph with call sites (`sigra graph`, also as Graphviz), change impact (`sigra impact`), and a deterministic project index with a staleness check (`sigra index`), all working on code that does not compile yet. Still to do: dead-code reports with a deletion confidence (W0801 is the start) | Done, except dead code |
+| D3 | **Quality Gate (Sigra Gate):** one command that runs checks, tests and contracts and compares two indexes to report what a change did: new effects ("this change adds `net.connect`"), changed signatures and contracts, plus a change budget (files and lines touched against the stated task) | Next |
 | D4 | **Stop protocol:** a task carries acceptance tests; the agent loop stops when they pass, and "no change needed" is a valid result. The agent benchmark includes tasks where the right answer is to do nothing | After D3 |
 | D5 | **Repair engine:** locate the fault from the failing test and the graph, propose the smallest patch, verify it with the Gate, stop. The approach of AutoCodeRover and Agentless, with `cargo fix`-style machine-applicable fixes as the first tier | After D4 |
 | D6 | **PR Guardian:** reviews a pull request with the compiler's facts (new effects, changed contracts, ownership errors, test results) and explains bugs. Runs as a GitHub integration; it never merges or pushes without a person's approval | After D5 |

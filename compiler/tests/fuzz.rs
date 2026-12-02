@@ -27,7 +27,8 @@ impl Rng {
     }
 }
 
-/// Analyse (and, if clean, lower and emit) one program. Returns false if the compiler panicked.
+/// Analyse (and, if clean, lower and emit) one program, then run the code intelligence views on
+/// it. Returns false if the compiler panicked.
 fn survives(src: &str) -> bool {
     let src = src.to_string();
     let r = std::thread::Builder::new()
@@ -36,13 +37,26 @@ fn survives(src: &str) -> bool {
             let path = PathBuf::from("/fuzz/main.sg");
             let mut files = HashMap::new();
             files.insert(path.clone(), src);
-            let mut loader = MemLoader(files);
+            let mut loader = MemLoader(files.clone());
             let mut diags = Diags::default();
             if let Ok(prog) = analyze(&path, &mut loader, &mut diags) {
                 if !diags.has_errors() && prog.main.is_some() {
                     let mut ir = sigra::ir::lower::lower_program(&prog);
                     sigra::optimizer::optimize(&mut ir);
                     let _ = sigra::backend::llvm::emit(&ir);
+                }
+            }
+            // The code intelligence tools analyse past errors, so they get their own run.
+            let mut loader = MemLoader(files);
+            let mut diags = Diags::default();
+            if let Ok((prog, complete)) = sigra::semantic::analyze_tolerant(&path, &mut loader, &mut diags) {
+                let model = sigra::intel::Model::build(&prog, &path, complete);
+                let _ = model.symbols_text(None);
+                let _ = model.graph_text();
+                let _ = model.graph_dot();
+                let _ = model.index_json(&diags).to_pretty();
+                for s in model.symbols.iter().filter(|s| s.target.is_some()) {
+                    let _ = model.impact(s, true);
                 }
             }
         })

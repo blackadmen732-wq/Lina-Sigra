@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
-//! The command-line driver: `sigra check | build | run | effects | inspect | explain`.
+//! The command-line driver: `sigra check | build | run | effects | inspect | symbols | graph |
+//! impact | index | fix | explain`.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,13 @@ usage:
                                           effects granted (console is granted by default)
   sigra effects [--json] FILE.sg          what the program can touch: its effect footprint
   sigra inspect [--json] FILE.sg [NAME]   functions and types as the compiler sees them
+  sigra symbols [--json] FILE.sg [QUERY]  every module, function, type, field and constant,
+                                          with signature and location
+  sigra graph [--json | --dot] FILE.sg    imports, calls with their call sites, type use
+  sigra impact [--json] FILE.sg NAME      what a change to a function or type can affect
+  sigra index [--out PATH] FILE.sg        write the project index (default: .sigra/index.json
+                                          next to FILE.sg; `--out -` prints it)
+      --check          report whether the index still matches the sources (exit 1 if not)
   sigra fix FILE.sg                       apply the compiler's machine-applicable fixes
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
@@ -47,6 +55,10 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("explain") => cmd_explain(&args[1..]),
         Some("effects") => cmd_effects(&args[1..]),
         Some("inspect") => cmd_inspect(&args[1..]),
+        Some("symbols") => cmd_symbols(&args[1..]),
+        Some("graph") => cmd_graph(&args[1..]),
+        Some("impact") => cmd_impact(&args[1..]),
+        Some("index") => cmd_index(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
@@ -97,6 +109,219 @@ pub fn analyze_quiet(path: &Path) -> Result<(Program, Diags), i32> {
     }
     diags.list.sort_by_key(|d| (d.span.file, d.span.lo));
     Ok((prog, diags))
+}
+
+/// Analysis for the code intelligence commands: the diagnostics `sigra check` would report, and
+/// the program as far as it could be analysed even when it has errors. The flag says whether
+/// analysis completed without errors.
+pub fn analyze_for_tools(path: &Path) -> Result<(Program, Diags, bool), i32> {
+    let mut diags = Diags::default();
+    let mut loader = FsLoader;
+    let (prog, complete) = match crate::semantic::analyze_tolerant(path, &mut loader, &mut diags) {
+        Ok(x) => x,
+        Err(msg) => {
+            eprintln!("sigra: {}", msg);
+            return Err(2);
+        }
+    };
+    if complete {
+        for w in crate::agent::unused_warnings(&prog) {
+            diags.push(w);
+        }
+    }
+    diags.list.sort_by_key(|d| (d.span.file, d.span.lo));
+    Ok((prog, diags, complete))
+}
+
+fn incomplete_note(file: &Path, complete: bool) {
+    if !complete {
+        eprintln!("sigra: note: {} has errors, so this may be incomplete; see `sigra check {}`", file.display(), file.display());
+    }
+}
+
+/// Split arguments into flags (checked against `known`) and positional arguments.
+fn flags_and_args(cmd: &str, args: &[String], known: &[&str]) -> Result<(Vec<String>, Vec<String>), i32> {
+    let (mut flags, mut pos) = (Vec::new(), Vec::new());
+    for a in args {
+        if a.starts_with("--") {
+            if !known.contains(&a.as_str()) {
+                eprintln!("sigra {}: unknown option `{}`", cmd, a);
+                return Err(2);
+            }
+            flags.push(a.clone());
+        } else {
+            pos.push(a.clone());
+        }
+    }
+    Ok((flags, pos))
+}
+
+fn cmd_symbols(args: &[String]) -> i32 {
+    let (flags, pos) = match flags_and_args("symbols", args, &["--json"]) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    if pos.is_empty() || pos.len() > 2 {
+        eprintln!("usage: sigra symbols [--json] FILE.sg [QUERY]");
+        return 2;
+    }
+    let file = PathBuf::from(&pos[0]);
+    let (prog, _, complete) = match analyze_for_tools(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    let model = crate::intel::Model::build(&prog, &file, complete);
+    let query = pos.get(1).map(|s| s.as_str());
+    if flags.iter().any(|f| f == "--json") {
+        print!("{}", model.symbols_json(query).to_pretty());
+    } else {
+        print!("{}", model.symbols_text(query));
+    }
+    incomplete_note(&file, complete);
+    0
+}
+
+fn cmd_graph(args: &[String]) -> i32 {
+    let (flags, pos) = match flags_and_args("graph", args, &["--json", "--dot"]) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    if pos.len() != 1 || flags.len() > 1 {
+        eprintln!("usage: sigra graph [--json | --dot] FILE.sg");
+        return 2;
+    }
+    let file = PathBuf::from(&pos[0]);
+    let (prog, _, complete) = match analyze_for_tools(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    let model = crate::intel::Model::build(&prog, &file, complete);
+    match flags.first().map(|s| s.as_str()) {
+        Some("--json") => print!("{}", model.graph_json().to_pretty()),
+        Some(_) => print!("{}", model.graph_dot()),
+        None => print!("{}", model.graph_text()),
+    }
+    incomplete_note(&file, complete);
+    0
+}
+
+fn cmd_impact(args: &[String]) -> i32 {
+    let (flags, pos) = match flags_and_args("impact", args, &["--json"]) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    if pos.len() != 2 {
+        eprintln!("usage: sigra impact [--json] FILE.sg NAME");
+        return 2;
+    }
+    let file = PathBuf::from(&pos[0]);
+    let (prog, _, complete) = match analyze_for_tools(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    let model = crate::intel::Model::build(&prog, &file, complete);
+    match model.find(&pos[1]) {
+        Ok(sym) => {
+            print!("{}", model.impact(sym, flags.iter().any(|f| f == "--json")));
+            incomplete_note(&file, complete);
+            0
+        }
+        Err(msg) => {
+            eprintln!("sigra impact: {}", msg);
+            incomplete_note(&file, complete);
+            1
+        }
+    }
+}
+
+fn cmd_index(args: &[String]) -> i32 {
+    let mut out: Option<String> = None;
+    let mut check = false;
+    let mut file: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => match take_value(args, &mut i, "--out") {
+                Ok(v) => out = Some(v),
+                Err(e) => {
+                    eprintln!("sigra index: {}", e);
+                    return 2;
+                }
+            },
+            "--check" => check = true,
+            s if s.starts_with("--") => {
+                eprintln!("sigra index: unknown option `{}`", s);
+                return 2;
+            }
+            s => {
+                if file.is_some() {
+                    eprintln!("usage: sigra index [--out PATH] [--check] FILE.sg");
+                    return 2;
+                }
+                file = Some(PathBuf::from(s));
+            }
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        eprintln!("usage: sigra index [--out PATH] [--check] FILE.sg");
+        return 2;
+    };
+    let (prog, diags, complete) = match analyze_for_tools(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    let model = crate::intel::Model::build(&prog, &file, complete);
+    let text = model.index_json(&diags).to_pretty();
+    if out.as_deref() == Some("-") {
+        if check {
+            eprintln!("sigra index: `--check` needs an index file, not `--out -`");
+            return 2;
+        }
+        print!("{}", text);
+        return 0;
+    }
+    let path = match out {
+        Some(p) => PathBuf::from(p),
+        None => file.parent().unwrap_or(Path::new("")).join(".sigra").join("index.json"),
+    };
+    if check {
+        return match std::fs::read_to_string(&path) {
+            Err(_) => {
+                eprintln!("sigra: there is no index at {}; create it with `sigra index {}`", path.display(), file.display());
+                1
+            }
+            Ok(old) if old == text => {
+                eprintln!("sigra: {} is up to date", path.display());
+                0
+            }
+            Ok(old) => {
+                let changed: Vec<String> = model.file_hashes().into_iter().filter(|(_, h)| !old.contains(h.as_str())).map(|(p, _)| p).collect();
+                if changed.is_empty() {
+                    eprintln!("sigra: {} is out of date (the program or the compiler changed); run `sigra index {}`", path.display(), file.display());
+                } else {
+                    eprintln!("sigra: {} is out of date: {} changed; run `sigra index {}`", path.display(), changed.join(", "), file.display());
+                }
+                1
+            }
+        };
+    }
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                eprintln!("sigra index: cannot create {}: {}", dir.display(), e);
+                return 2;
+            }
+        }
+    }
+    if let Err(e) = std::fs::write(&path, &text) {
+        eprintln!("sigra index: cannot write {}: {}", path.display(), e);
+        return 2;
+    }
+    let calls: usize = model.calls.values().map(|v| v.len()).sum();
+    eprintln!("sigra: wrote {} ({} symbols, {} calls)", path.display(), model.symbols.len(), calls);
+    incomplete_note(&file, complete);
+    0
 }
 
 /// Run analysis and print diagnostics. Returns the program if it has no errors.

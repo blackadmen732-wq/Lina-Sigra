@@ -12,6 +12,7 @@ pub mod conformance;
 pub mod driver;
 pub mod diag;
 pub mod frontend;
+pub mod intel;
 pub mod semantic;
 pub mod ir;
 pub mod optimizer;
