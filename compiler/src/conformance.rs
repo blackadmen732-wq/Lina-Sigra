@@ -169,7 +169,8 @@ pub fn run_case(case: &Case, dir: &Path) -> Option<String> {
         Ok(Err(e)) => return Some(format!("build failed: {}", e)),
         Err(_) => return Some("the compiler crashed during code generation".into()),
     }
-    let mut child = match Command::new(&exe).args(&case.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    // the program runs in the case's directory, so it finds the case's files by relative paths
+    let mut child = match Command::new(&exe).args(&case.args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => return Some(format!("cannot run the program: {}", e)),
     };

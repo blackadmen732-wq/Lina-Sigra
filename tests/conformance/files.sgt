@@ -1,0 +1,146 @@
+=== read a file
+fn main() uses console, fs.read {
+    match read_file("notes.txt") {
+        Ok(text) => {
+            for line in text.lines() {
+                println(f"> {line}")
+            }
+        }
+        Err(e) => println(e)
+    }
+}
+--- file notes.txt
+first line
+second line
+--- stdout
+> first line
+> second line
+
+=== write, append and read back
+fn main() -> Result<(), String> uses console, fs.read, fs.write {
+    write_file("out.txt", "one\n")?
+    append_file("out.txt", "two\n")?
+    let text = read_file("out.txt")?
+    print(text)
+    write_file("out.txt", "replaced\n")?
+    print(read_file("out.txt")?)
+    Ok(())
+}
+--- stdout
+one
+two
+replaced
+
+=== reading a missing file is an error that names the path
+fn main() uses console, fs.read {
+    match read_file("missing.txt") {
+        Ok(_) => println("found")
+        Err(e) => println(e)
+    }
+}
+--- stdout
+cannot read `missing.txt`: No such file or directory
+
+=== an error from main is reported with exit status 1
+fn main() -> Result<(), String> uses console, fs.read {
+    let text = read_file("missing.txt")?
+    println(text)
+    Ok(())
+}
+--- exit 1
+
+=== delete a file
+fn main() -> Result<(), String> uses console, fs {
+    write_file("temp.txt", "x")?
+    println(file_exists("temp.txt"))
+    delete_file("temp.txt")?
+    println(file_exists("temp.txt"))
+    match delete_file("temp.txt") {
+        Ok(_) => println("deleted twice")
+        Err(e) => println(e)
+    }
+    Ok(())
+}
+--- stdout
+true
+false
+cannot delete `temp.txt`: No such file or directory
+
+=== list a directory in a stable order
+fn main() -> Result<(), String> uses console, fs.read, fs.write {
+    create_dir("box")?
+    write_file("box/b.txt", "")?
+    write_file("box/a.txt", "")?
+    write_file("box/C.txt", "")?
+    create_dir("box/inner")?
+    println(list_dir("box")?)
+    match create_dir("box") {
+        Ok(_) => println("created twice")
+        Err(e) => println(e)
+    }
+    Ok(())
+}
+--- stdout
+["C.txt", "a.txt", "b.txt", "inner"]
+cannot create directory `box`: File exists
+
+=== reading a directory is an error
+fn main() uses console, fs.read {
+    match read_file(".") {
+        Ok(_) => println("read a directory")
+        Err(e) => println(e)
+    }
+}
+--- stdout
+cannot read `.`: it is a directory
+
+=== bad paths are errors, not crashes
+fn main() uses console, fs.read {
+    match read_file("") {
+        Ok(_) => println("read nothing")
+        Err(e) => println(e)
+    }
+    match read_file("a\0b") {
+        Ok(_) => println("read a NUL")
+        Err(e) => println(e)
+    }
+    println(file_exists(""))
+}
+--- stdout
+cannot read ``: the path is empty
+cannot read `a\0b`: the path contains a NUL byte
+false
+
+=== files keep their bytes
+fn main() -> Result<(), String> uses console, fs.read, fs.write {
+    write_file("data.bin", "a\tb\r\nc\u{e9}")?
+    let back = read_file("data.bin")?
+    println(back.len())
+    println(back == "a\tb\r\nc\u{e9}")
+    Ok(())
+}
+--- stdout
+8
+true
+
+=== reading needs fs.read
+fn main() uses console {
+    println(read_file("notes.txt"))
+}
+--- error E0601
+
+=== reading does not allow deleting
+fn main() uses console, fs.read {
+    println(delete_file("notes.txt"))
+}
+--- error E0601
+
+=== writing needs fs.write
+fn save(text: String) -> Result<(), String> uses fs.read {
+    write_file("out.txt", text)
+}
+
+fn main() uses console, fs.read {
+    println(save("x"))
+}
+--- error E0601

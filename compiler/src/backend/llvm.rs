@@ -890,6 +890,32 @@ impl<'e, 'a> FnCx<'e, 'a> {
         }
     }
 
+    /// Build a `Result<T, String>`: `Ok(okv)` when `ok` is true, otherwise `Err(errv)`. Only the
+    /// chosen payload is stored; the runtime leaves the other one empty.
+    fn result(&mut self, res_ty: TyId, ok: &str, okv: &str, ok_ty: TyId, errv: &str) -> String {
+        let lt = self.e.lty(res_ty);
+        let slot = self.alloca(&lt);
+        let (yes, no, done) = (self.bb(), self.bb(), self.bb());
+        self.line(format!("br i1 {}, label %{}, label %{}", ok, yes, no));
+        for (label, tag, v, vt) in [(&yes, 0u32, okv, ok_ty), (&no, 1u32, errv, T_STR)] {
+            self.start(label);
+            let tp = self.tmp();
+            self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 0", tp, lt, slot));
+            self.line(format!("store i32 {}, ptr {}", tag, tp));
+            let pl = self.tmp();
+            self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", pl, lt, slot));
+            let fp = self.tmp();
+            self.line(format!("{} = getelementptr %T{}.v{}, ptr {}, i32 0, i32 0", fp, res_ty, tag, pl));
+            let boxed = self.e.ty(res_ty).boxed[tag as usize][0];
+            self.store_field(&fp, v, vt, boxed);
+            self.line(format!("br label %{}", done));
+        }
+        self.start(&done);
+        let r = self.tmp();
+        self.line(format!("{} = load {}, ptr {}", r, lt, slot));
+        r
+    }
+
     fn option(&mut self, opt_ty: TyId, is_some: &str, payload: &str, payload_ty: TyId) -> String {
         let lt = self.e.lty(opt_ty);
         let slot = self.alloca(&lt);
@@ -1782,6 +1808,48 @@ impl<'e, 'a> FnCx<'e, 'a> {
             B::ClockNs => {
                 let r = self.tmp();
                 self.line(format!("{} = call i64 @sg_clock_ns()", r));
+                r
+            }
+            // ----- files
+            B::ReadFile | B::ListDir => {
+                let p = self.arg_ptr(&args[0], T_STR);
+                let (vt, name) = if b == B::ReadFile { ("%Str", "sg_read_file") } else { ("%List", "sg_list_dir") };
+                let (out, err) = (self.alloca(vt), self.alloca("%Str"));
+                let (x, ok, v, e) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.e.declare(format!("declare i8 @{}(ptr, ptr, ptr)", name));
+                self.line(format!("{} = call i8 @{}(ptr {}, ptr {}, ptr {})", x, name, out, err, p));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load {}, ptr {}", v, vt, out));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                let TyKind::Enum(vs) = self.e.ty(dest).kind.clone() else { unreachable!("a Result") };
+                self.result(dest, &ok, &v, vs[0].1[0], &e)
+            }
+            B::WriteFile | B::AppendFile | B::DeleteFile | B::CreateDir => {
+                let p = self.arg_ptr(&args[0], T_STR);
+                let err = self.alloca("%Str");
+                let (x, ok, e) = (self.tmp(), self.tmp(), self.tmp());
+                match b {
+                    B::WriteFile | B::AppendFile => {
+                        let t = self.arg_ptr(&args[1], T_STR);
+                        self.e.declare("declare i8 @sg_write_file(ptr, ptr, ptr, i32)".into());
+                        self.line(format!("{} = call i8 @sg_write_file(ptr {}, ptr {}, ptr {}, i32 {})", x, err, p, t, (b == B::AppendFile) as i32));
+                    }
+                    _ => {
+                        let name = if b == B::DeleteFile { "sg_delete_file" } else { "sg_create_dir" };
+                        self.e.declare(format!("declare i8 @{}(ptr, ptr)", name));
+                        self.line(format!("{} = call i8 @{}(ptr {}, ptr {})", x, name, err, p));
+                    }
+                }
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                self.result(dest, &ok, "0", T_UNIT, &e)
+            }
+            B::FileExists => {
+                let p = self.arg_ptr(&args[0], T_STR);
+                self.e.declare("declare i8 @sg_file_exists(ptr)".into());
+                let (x, r) = (self.tmp(), self.tmp());
+                self.line(format!("{} = call i8 @sg_file_exists(ptr {})", x, p));
+                self.line(format!("{} = trunc i8 {} to i1", r, x));
                 r
             }
             B::Exit => {

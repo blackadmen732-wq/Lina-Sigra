@@ -588,7 +588,7 @@ an `own` parameter, which the function may have consumed (E0501).
 
 ### 9.1 Effect names
 
-An effect names a kind of access to the world outside the program. The effects of Sigra 0.3:
+An effect names a kind of access to the world outside the program. The effects:
 
 | Effect | Covers | Built-ins that need it |
 | --- | --- | --- |
@@ -597,7 +597,10 @@ An effect names a kind of access to the world outside the program. The effects o
 | `clock` | reading time | `clock_ns` |
 | `process` | ending the process | `exit` |
 | `random` | entropy | (none yet) |
-| `fs`, `fs.read`, `fs.write`, `fs.delete` | files | (none yet) |
+| `fs.read` | reading files and directories | `read_file`, `file_exists`, `list_dir` *(0.4)* |
+| `fs.write` | creating and changing files | `write_file`, `append_file`, `create_dir` *(0.4)* |
+| `fs.delete` | deleting files | `delete_file` *(0.4)* |
+| `fs` | all of `fs.read`, `fs.write`, `fs.delete` | |
 | `net`, `net.connect`, `net.listen` | network | (none yet) |
 | `model` | calls to AI models | (none yet; see §15.6) |
 
@@ -654,6 +657,21 @@ In 0.3 contracts are checked at run time. Static proof of contracts is planned (
 | `exit(code: Int) -> Never` | process | end the program with this exit status |
 | `panic(message: String) -> Never` | none | stop the program (§12.3) |
 | `assert(c: Bool)`, `assert(c, message)` | none | panic if `c` is `false` |
+
+*(0.4)* Files. Paths are `String`s, relative to the working directory. A failure is an `Err` whose
+text names the operation, the path and the operating system's reason
+(`` cannot read `notes.txt`: No such file or directory ``); nothing panics. Contents are bytes:
+what is written is read back unchanged.
+
+| Function | Effect | Meaning |
+| --- | --- | --- |
+| `read_file(path) -> Result<String, String>` | fs.read | the whole file; reading a directory is an error |
+| `file_exists(path) -> Bool` | fs.read | whether a file or directory exists at `path` |
+| `list_dir(path) -> Result<List<String>, String>` | fs.read | the names in a directory, without `.` and `..`, sorted by bytes |
+| `write_file(path, text) -> Result<(), String>` | fs.write | create or replace the file with `text` |
+| `append_file(path, text) -> Result<(), String>` | fs.write | add `text` at the end of the file, creating it if needed |
+| `create_dir(path) -> Result<(), String>` | fs.write | create one directory; an existing one is an error |
+| `delete_file(path) -> Result<(), String>` | fs.delete | delete a file (not a directory) |
 
 ### 11.2 Int and Float
 

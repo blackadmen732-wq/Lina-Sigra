@@ -22,6 +22,14 @@ pub enum Builtin {
     Args,
     ClockNs,
     Exit,
+    // files
+    ReadFile,
+    WriteFile,
+    AppendFile,
+    DeleteFile,
+    FileExists,
+    ListDir,
+    CreateDir,
     // Int
     IntAbs,
     IntPow,
@@ -203,6 +211,20 @@ pub fn register(prog: &mut Program) {
     def(prog, "args", None, vec![], 0, None, vec![], Ty::list(Ty::Str), &["env"], B::Args);
     def(prog, "clock_ns", None, vec![], 0, None, vec![], Ty::Int, &["clock"], B::ClockNs);
     def(prog, "exit", None, vec![], 0, None, vec![("code", Borrow, Ty::Int)], Ty::Never, &["process"], B::Exit);
+
+    // files: each behind the narrowest effect, failing with a message that names the path
+    let res = |p: &Program, x: Ty| Ty::Adt(p.result, vec![x, Ty::Str]);
+    let path = ("path", Borrow, Ty::Str);
+    let r = res(prog, Ty::Str);
+    def(prog, "read_file", None, vec![], 0, None, vec![path.clone()], r, &["fs.read"], B::ReadFile);
+    let r = res(prog, Ty::Unit);
+    def(prog, "write_file", None, vec![], 0, None, vec![path.clone(), ("text", Borrow, Ty::Str)], r.clone(), &["fs.write"], B::WriteFile);
+    def(prog, "append_file", None, vec![], 0, None, vec![path.clone(), ("text", Borrow, Ty::Str)], r.clone(), &["fs.write"], B::AppendFile);
+    def(prog, "create_dir", None, vec![], 0, None, vec![path.clone()], r.clone(), &["fs.write"], B::CreateDir);
+    def(prog, "delete_file", None, vec![], 0, None, vec![path.clone()], r, &["fs.delete"], B::DeleteFile);
+    def(prog, "file_exists", None, vec![], 0, None, vec![path.clone()], Ty::Bool, &["fs.read"], B::FileExists);
+    let r = res(prog, Ty::list(Ty::Str));
+    def(prog, "list_dir", None, vec![], 0, None, vec![path], r, &["fs.read"], B::ListDir);
 
     // Int
     let int = Some(Owner::Builtin(BuiltinTy::Int));

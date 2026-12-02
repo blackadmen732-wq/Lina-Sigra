@@ -8,12 +8,15 @@
 // Panics print a message with the Sigra source location and exit with status 101.
 // Generated code calls these functions with pointers and scalars only.
 
+#include <dirent.h>
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -638,6 +641,177 @@ int64_t sg_clock_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+// ----- files -------------------------------------------------------------------------------
+//
+// Each function reports failure as a message naming the path and the operating system's reason,
+// written to `err`; the compiled code turns it into an `Err`.
+
+// "cannot <verb> `<path>`: <reason>", with control bytes in the path escaped as in debug form.
+static void file_error(sg_str *err, const char *verb, const sg_str *path, const char *reason) {
+    sg_str r = {NULL, 0, 0};
+    sg_str_append_raw(&r, "cannot ", 7);
+    sg_str_append_raw(&r, verb, (int64_t)strlen(verb));
+    sg_str_append_raw(&r, " `", 2);
+    for (int64_t i = 0; i < path->len && i < 1000; i++) {
+        uint8_t c = path->ptr[i];
+        char tmp[16];
+        if (c == 0) sg_str_append_raw(&r, "\\0", 2);
+        else if (c < 0x20 || c == 0x7f) sg_str_append_raw(&r, tmp, snprintf(tmp, sizeof tmp, "\\u{%x}", c));
+        else sg_str_append_raw(&r, (const char *)&c, 1);
+    }
+    sg_str_append_raw(&r, "`: ", 3);
+    sg_str_append_raw(&r, reason, (int64_t)strlen(reason));
+    *err = r;
+}
+
+// A NUL-terminated copy of a path, or NULL (with `err` set) if the path cannot be one.
+static char *c_path(const sg_str *path, sg_str *err, const char *verb) {
+    if (path->len == 0) {
+        file_error(err, verb, path, "the path is empty");
+        return NULL;
+    }
+    if (memchr(path->ptr, 0, (size_t)path->len)) {
+        file_error(err, verb, path, "the path contains a NUL byte");
+        return NULL;
+    }
+    char *p = sg_alloc(path->len + 1);
+    memcpy(p, path->ptr, (size_t)path->len);
+    p[path->len] = 0;
+    return p;
+}
+
+int8_t sg_read_file(sg_str *out, sg_str *err, const sg_str *path) {
+    *out = (sg_str){NULL, 0, 0};
+    *err = (sg_str){NULL, 0, 0};
+    char *p = c_path(path, err, "read");
+    if (!p) return 0;
+    FILE *f = fopen(p, "rb");
+    if (!f) {
+        file_error(err, "read", path, strerror(errno));
+        free(p);
+        return 0;
+    }
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
+        file_error(err, "read", path, "it is a directory");
+        fclose(f);
+        free(p);
+        return 0;
+    }
+    sg_str r = {NULL, 0, 0};
+    uint8_t chunk[65536];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) sg_str_append_raw(&r, (const char *)chunk, (int64_t)n);
+    int failed = ferror(f);
+    int saved = errno;
+    fclose(f);
+    free(p);
+    if (failed) {
+        sg_str_drop(&r);
+        file_error(err, "read", path, strerror(saved));
+        return 0;
+    }
+    *out = r;
+    return 1;
+}
+
+int8_t sg_write_file(sg_str *err, const sg_str *path, const sg_str *text, int32_t append) {
+    *err = (sg_str){NULL, 0, 0};
+    const char *verb = append ? "append to" : "write";
+    char *p = c_path(path, err, verb);
+    if (!p) return 0;
+    FILE *f = fopen(p, append ? "ab" : "wb");
+    free(p);
+    if (!f) {
+        file_error(err, verb, path, strerror(errno));
+        return 0;
+    }
+    int ok = text->len == 0 || fwrite(text->ptr, 1, (size_t)text->len, f) == (size_t)text->len;
+    int saved = errno;
+    if (fclose(f) != 0 && ok) {
+        ok = 0;
+        saved = errno;
+    }
+    if (!ok) {
+        file_error(err, verb, path, strerror(saved));
+        return 0;
+    }
+    return 1;
+}
+
+int8_t sg_delete_file(sg_str *err, const sg_str *path) {
+    *err = (sg_str){NULL, 0, 0};
+    char *p = c_path(path, err, "delete");
+    if (!p) return 0;
+    int r = unlink(p);
+    int saved = errno;
+    free(p);
+    if (r != 0) {
+        file_error(err, "delete", path, saved == EISDIR || saved == EPERM ? "it is a directory or not permitted" : strerror(saved));
+        return 0;
+    }
+    return 1;
+}
+
+int8_t sg_file_exists(const sg_str *path) {
+    sg_str err = {NULL, 0, 0};
+    char *p = c_path(path, &err, "check");
+    sg_str_drop(&err);
+    if (!p) return 0;
+    struct stat st;
+    int r = stat(p, &st);
+    free(p);
+    return r == 0;
+}
+
+int8_t sg_create_dir(sg_str *err, const sg_str *path) {
+    *err = (sg_str){NULL, 0, 0};
+    char *p = c_path(path, err, "create directory");
+    if (!p) return 0;
+    int r = mkdir(p, 0777);
+    int saved = errno;
+    free(p);
+    if (r != 0) {
+        file_error(err, "create directory", path, strerror(saved));
+        return 0;
+    }
+    return 1;
+}
+
+static int compare_names(const void *a, const void *b) {
+    const sg_str *x = a, *y = b;
+    int64_t n = x->len < y->len ? x->len : y->len;
+    int c = n ? memcmp(x->ptr, y->ptr, (size_t)n) : 0;
+    if (c) return c;
+    return (x->len > y->len) - (x->len < y->len);
+}
+
+// The names in a directory, without `.` and `..`, sorted by bytes so the order never depends on
+// the file system.
+int8_t sg_list_dir(sg_list *out, sg_str *err, const sg_str *path) {
+    *out = (sg_list){NULL, 0, 0};
+    *err = (sg_str){NULL, 0, 0};
+    char *p = c_path(path, err, "list");
+    if (!p) return 0;
+    DIR *d = opendir(p);
+    int saved = errno;
+    free(p);
+    if (!d) {
+        file_error(err, "list", path, strerror(saved));
+        return 0;
+    }
+    sg_list r = {NULL, 0, 0};
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        list_push_str(&r, (const uint8_t *)e->d_name, (int64_t)strlen(e->d_name));
+    }
+    closedir(d);
+    if (r.len > 1) qsort(r.ptr, (size_t)r.len, sizeof(sg_str), compare_names);
+    *out = r;
+    return 1;
 }
 
 // ----- lists -------------------------------------------------------------------------------
