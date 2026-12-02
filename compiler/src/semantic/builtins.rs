@@ -93,9 +93,31 @@ pub enum Builtin {
     // every type
     Clone,
     ToString,
+    // numeric conversions (checked) and the methods of sized integers
+    NumTo(NumTarget),
+    /// `try_to_X`: the conversion, or `None` where `to_X` would stop the program.
+    NumTryTo(NumTarget),
+    NumWrappingAdd,
+    NumWrappingSub,
+    NumWrappingMul,
+    NumAbs,
+    NumMin,
+    NumMax,
+    NumPow,
 }
 
 use Builtin as B;
+
+impl Builtin {
+    /// A method that several number types share; its first type argument in the IR is the type
+    /// of the receiver.
+    pub fn on_numbers(self) -> bool {
+        matches!(
+            self,
+            B::NumTo(_) | B::NumTryTo(_) | B::NumWrappingAdd | B::NumWrappingSub | B::NumWrappingMul | B::NumAbs | B::NumMin | B::NumMax | B::NumPow | B::FloatAbs | B::FloatSqrt | B::FloatFloor | B::FloatCeil | B::FloatRound | B::FloatTrunc | B::FloatMin | B::FloatMax | B::FloatIsNan
+        )
+    }
+}
 use ParamMode::{Borrow, Mut, Own};
 
 fn g(name: &str, bounds: Bounds) -> GenericDef {
@@ -123,6 +145,7 @@ fn def(
             match t {
                 BuiltinTy::Int => "Int",
                 BuiltinTy::Float => "Float",
+                BuiltinTy::Prim(p) => p.name(),
                 BuiltinTy::Bool => "Bool",
                 BuiltinTy::Str => "String",
                 BuiltinTy::List => "List",
@@ -213,6 +236,53 @@ pub fn register(prog: &mut Program) {
     }
     def(prog, "to_int", fl, vec![], 0, Some(Borrow), vec![], Ty::Int, &[], B::FloatToInt);
     def(prog, "is_nan", fl, vec![], 0, Some(Borrow), vec![], Ty::Bool, &[], B::FloatIsNan);
+
+    // conversions between numeric types: `to_int`, `to_float`, `to_int8`, ... `to_float32`.
+    // They are checked: a value that does not fit in the target type stops the program.
+    let mut targets: Vec<(String, NumTarget, Ty)> = vec![("to_int".into(), NumTarget::Int, Ty::Int), ("to_float".into(), NumTarget::Float, Ty::Float)];
+    targets.extend(Prim::ALL.iter().map(|p| (format!("to_{}", p.method()), NumTarget::Prim(*p), Ty::Prim(*p))));
+    let mut owners: Vec<(BuiltinTy, Ty)> = vec![(BuiltinTy::Int, Ty::Int), (BuiltinTy::Float, Ty::Float)];
+    owners.extend(Prim::ALL.iter().map(|p| (BuiltinTy::Prim(*p), Ty::Prim(*p))));
+    for (owner, oty) in &owners {
+        for (name, target, tty) in &targets {
+            // no conversion to the same type; Int.to_float and Float.to_int exist above
+            if tty == oty || (*owner == BuiltinTy::Int && name == "to_float") || (*owner == BuiltinTy::Float && name == "to_int") {
+                continue;
+            }
+            def(prog, name, Some(Owner::Builtin(*owner)), vec![], 0, Some(Borrow), vec![], tty.clone(), &[], B::NumTo(*target));
+            let ot = Ty::Adt(prog.option, vec![tty.clone()]);
+            def(prog, &format!("try_{}", name), Some(Owner::Builtin(*owner)), vec![], 0, Some(Borrow), vec![], ot, &[], B::NumTryTo(*target));
+        }
+    }
+    // wrapping arithmetic on every integer type: the result modulo 2^bits, never an overflow
+    let mut ints: Vec<(BuiltinTy, Ty)> = vec![(BuiltinTy::Int, Ty::Int)];
+    ints.extend(Prim::ALL.iter().filter(|p| !p.is_float()).map(|p| (BuiltinTy::Prim(*p), Ty::Prim(*p))));
+    for (owner, t) in &ints {
+        for (name, b) in [("wrapping_add", B::NumWrappingAdd), ("wrapping_sub", B::NumWrappingSub), ("wrapping_mul", B::NumWrappingMul)] {
+            def(prog, name, Some(Owner::Builtin(*owner)), vec![], 0, Some(Borrow), vec![("other", Borrow, t.clone())], t.clone(), &[], b);
+        }
+    }
+    // sized integers
+    for p in Prim::ALL.into_iter().filter(|p| !p.is_float()) {
+        let o = Some(Owner::Builtin(BuiltinTy::Prim(p)));
+        let t = Ty::Prim(p);
+        if p.is_signed() {
+            def(prog, "abs", o, vec![], 0, Some(Borrow), vec![], t.clone(), &[], B::NumAbs);
+        }
+        def(prog, "min", o, vec![], 0, Some(Borrow), vec![("other", Borrow, t.clone())], t.clone(), &[], B::NumMin);
+        def(prog, "max", o, vec![], 0, Some(Borrow), vec![("other", Borrow, t.clone())], t.clone(), &[], B::NumMax);
+        def(prog, "pow", o, vec![], 0, Some(Borrow), vec![("exponent", Borrow, Ty::Int)], t, &[], B::NumPow);
+    }
+    // Float32: the rounding and comparison methods of Float
+    let f32o = Some(Owner::Builtin(BuiltinTy::Prim(Prim::F32)));
+    let f32t = Ty::Prim(Prim::F32);
+    for (name, b) in [("abs", B::FloatAbs), ("sqrt", B::FloatSqrt), ("floor", B::FloatFloor), ("ceil", B::FloatCeil), ("round", B::FloatRound), ("trunc", B::FloatTrunc)] {
+        def(prog, name, f32o, vec![], 0, Some(Borrow), vec![], f32t.clone(), &[], b);
+    }
+    for (name, b) in [("min", B::FloatMin), ("max", B::FloatMax)] {
+        def(prog, name, f32o, vec![], 0, Some(Borrow), vec![("other", Borrow, f32t.clone())], f32t.clone(), &[], b);
+    }
+    def(prog, "is_nan", f32o, vec![], 0, Some(Borrow), vec![], Ty::Bool, &[], B::FloatIsNan);
 
     // String
     let s = Some(Owner::Builtin(BuiltinTy::Str));

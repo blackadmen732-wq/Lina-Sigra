@@ -145,6 +145,16 @@ Choices that follow from "familiar":
 - Error codes look like Rust's (`error[E0501]`), and every code has a long explanation
   (`sigra explain E0501`).
 
+**Numbers** (0.4). `Int` (64-bit) and `Float` are the defaults, so most code never names a width.
+The sized types (`Int8` to `UInt64`, `Float32`) exist for data formats, hashing and C libraries.
+Three rules keep them safe and easy to read. A literal takes the type its context expects, so
+`x + 1` needs no suffix or cast. Two different number types never meet in one operator, so a
+reader never has to work out a promotion rule. Every conversion is a named method whose failure
+is visible: `to_uint8()` stops the program when the value does not fit, and `try_to_uint8()`
+returns an `Option`. Overflow stops the program in every type, and the `wrapping_*` methods ask
+for modular arithmetic explicitly. This is stricter than C, which promotes and wraps silently, and
+close to Rust, without Rust's `as` casts, which truncate silently.
+
 ## 5. Compiler architecture
 
 ```

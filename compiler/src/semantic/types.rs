@@ -13,10 +13,114 @@ pub type ConstId = u32;
 pub type ModId = u32;
 pub type LocalId = u32;
 
+/// The sized numbers besides `Int` (64-bit signed) and `Float` (IEEE 754 binary64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Prim {
+    I8,
+    I16,
+    I32,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+}
+
+impl Prim {
+    pub const ALL: [Prim; 8] = [Prim::I8, Prim::I16, Prim::I32, Prim::U8, Prim::U16, Prim::U32, Prim::U64, Prim::F32];
+
+    /// The type's name in Sigra.
+    pub fn name(self) -> &'static str {
+        match self {
+            Prim::I8 => "Int8",
+            Prim::I16 => "Int16",
+            Prim::I32 => "Int32",
+            Prim::U8 => "UInt8",
+            Prim::U16 => "UInt16",
+            Prim::U32 => "UInt32",
+            Prim::U64 => "UInt64",
+            Prim::F32 => "Float32",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Prim> {
+        Prim::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// The suffix of the conversion method to this type: `to_int8`, `to_float32`.
+    pub fn method(self) -> &'static str {
+        match self {
+            Prim::I8 => "int8",
+            Prim::I16 => "int16",
+            Prim::I32 => "int32",
+            Prim::U8 => "uint8",
+            Prim::U16 => "uint16",
+            Prim::U32 => "uint32",
+            Prim::U64 => "uint64",
+            Prim::F32 => "float32",
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        self == Prim::F32
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Prim::I8 | Prim::I16 | Prim::I32 | Prim::F32)
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Prim::I8 | Prim::U8 => 8,
+            Prim::I16 | Prim::U16 => 16,
+            Prim::I32 | Prim::U32 | Prim::F32 => 32,
+            Prim::U64 => 64,
+        }
+    }
+
+    /// The smallest and largest value of an integer type.
+    pub fn range(self) -> (i128, i128) {
+        match self {
+            Prim::I8 => (i8::MIN as i128, i8::MAX as i128),
+            Prim::I16 => (i16::MIN as i128, i16::MAX as i128),
+            Prim::I32 => (i32::MIN as i128, i32::MAX as i128),
+            Prim::U8 => (0, u8::MAX as i128),
+            Prim::U16 => (0, u16::MAX as i128),
+            Prim::U32 => (0, u32::MAX as i128),
+            Prim::U64 => (0, u64::MAX as i128),
+            Prim::F32 => (0, 0),
+        }
+    }
+
+    /// The code of a conversion target in the runtime: 0 is `Int`, then the sized integers.
+    pub fn kind_code(self) -> i32 {
+        match self {
+            Prim::I8 => 1,
+            Prim::I16 => 2,
+            Prim::I32 => 3,
+            Prim::U8 => 4,
+            Prim::U16 => 5,
+            Prim::U32 => 6,
+            Prim::U64 => 7,
+            Prim::F32 => -1,
+        }
+    }
+}
+
+/// The target of a numeric conversion method (`to_int`, `to_float`, `to_uint8`, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NumTarget {
+    Int,
+    Float,
+    Prim(Prim),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Int,
     Float,
+    /// A sized number: `Int8` ... `UInt64`, `Float32`.
+    Prim(Prim),
     Bool,
     /// The `String` type.
     Str,
@@ -180,6 +284,7 @@ pub struct DeclRef {
 pub enum BuiltinTy {
     Int,
     Float,
+    Prim(Prim),
     Bool,
     Str,
     List,
@@ -232,6 +337,7 @@ impl FnDef {
             (Some(_), Some(Owner::Builtin(b))) => Some(match b {
                 BuiltinTy::Int => Ty::Int,
                 BuiltinTy::Float => Ty::Float,
+                BuiltinTy::Prim(p) => Ty::Prim(p),
                 BuiltinTy::Bool => Ty::Bool,
                 BuiltinTy::Str => Ty::Str,
                 BuiltinTy::List => Ty::list(Ty::Param(0)),
@@ -402,7 +508,7 @@ impl Program {
 
     fn is_copy_rec(&self, ty: &Ty, generics: &[GenericDef], seen: &mut Vec<(AdtId, Vec<Ty>)>) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error => true,
+            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error => true,
             Ty::Str | Ty::List(_) | Ty::Var(_) => false,
             Ty::Param(i) => generics.get(*i as usize).map_or(false, |g| g.bounds.contains(Bounds::COPY)),
             Ty::Adt(id, args) => {
@@ -434,7 +540,7 @@ impl Program {
         if bound.contains(Bounds::COPY) && !self.is_copy(ty, generics) {
             return false;
         }
-        if bound.contains(Bounds::ORD) && !matches!(ty, Ty::Int | Ty::Float | Ty::Str | Ty::Bool) {
+        if bound.contains(Bounds::ORD) && !matches!(ty, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Str | Ty::Bool) {
             return false;
         }
         // Clone, Eq and Show hold for every type in Sigra 0.3, provided type arguments do.
@@ -453,6 +559,7 @@ impl Program {
         match ty {
             Ty::Int => "Int".into(),
             Ty::Float => "Float".into(),
+            Ty::Prim(p) => p.name().into(),
             Ty::Bool => "Bool".into(),
             Ty::Str => "String".into(),
             Ty::Unit => "()".into(),

@@ -1,9 +1,10 @@
 # Lina Sigra Language Specification
 
-**Draft 0.3** (2026-12-01). Copyright (c) 2026 Jahf Mark Aldonza. Licensed under Apache-2.0.
+**Draft 0.4, in progress** (2026-12-02). Copyright (c) 2026 Jahf Mark Aldonza. Licensed under
+Apache-2.0.
 
-This document defines the Lina Sigra programming language as implemented by the 0.3 compiler in
-`compiler/`. Sections marked **Normative** are rules a conforming implementation must follow;
+This document defines the Lina Sigra programming language as implemented by the compiler in
+`compiler/`: the 0.3 language and the parts of 0.4 done so far, which are marked *(0.4)*. Sections marked **Normative** are rules a conforming implementation must follow;
 the conformance suite in `tests/conformance/` checks them, and every rule below is covered by at
 least one case there. Section 15 describes **planned** features and is not normative. The design
 reasons behind these rules are in `docs/DESIGN.md`.
@@ -102,17 +103,18 @@ ordinary names.
 ### 1.6 Literals
 
 - **Integers**: decimal `42`, `1_000_000`; hexadecimal `0xFF`; octal `0o17`; binary `0b1010`.
-  `_` may separate digits. A literal must fit in `Int`, otherwise E0104 (more than 128 bits) or
-  E0415 (out of `Int` range). A `-` directly before a literal forms a negative literal, so
-  `-9223372036854775808` is valid; `-5.abs()` means `-(5.abs())`.
+  `_` may separate digits. A literal must fit in its type (`Int` unless the context expects a
+  sized integer type, §3.6), otherwise E0104 (more than 128 bits) or E0415 (out of range). A `-`
+  directly before a literal forms a negative literal, so `-9223372036854775808` is valid;
+  `-5.abs()` means `-(5.abs())`.
 - **Floats**: digits with a fractional part and/or an exponent: `2.5`, `1e9`, `2.5e-3`. Both
   sides of `.` need digits (`1.` is not a float), so `0..10` is a range.
 - **Booleans**: `true`, `false`.
 - **Strings**: `"..."` on one line (E0102 otherwise). Escapes: `\n \r \t \0 \\ \" \'` and
   `\u{X}` with 1 to 6 hex digits naming a Unicode scalar value. Anything else after `\` is E0103.
 - **Format strings**: `f"..."` interpolates expressions in braces: `{expr}` (display form),
-  `{expr:?}` (debug form, §12.4) and `{expr:.N}` (a `Float` with N decimals, 0 ≤ N ≤ 17; E0414 for
-  other types). `{{` and `}}` are literal braces. Unbalanced braces or other specifications are
+  `{expr:?}` (debug form, §12.4) and `{expr:.N}` (a `Float` or `Float32` with N decimals,
+  0 ≤ N ≤ 17; E0414 for other types). `{{` and `}}` are literal braces. Unbalanced braces or other specifications are
   E0106.
 - **Unit**: `()`.
 
@@ -171,6 +173,10 @@ every module. It defines `Option<T>` and `Result<T, E>` and their methods (§11.
 | --- | --- |
 | `Int` | 64-bit signed integers (two's complement) |
 | `Float` | IEEE 754 binary64 |
+| `Int8`, `Int16`, `Int32` | signed integers of 8, 16 and 32 bits *(0.4, §3.6)* |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | unsigned integers of 8, 16, 32 and 64 bits *(0.4)* |
+| `Float32` | IEEE 754 binary32 *(0.4)* |
+| `Int64`, `Float64` | other names for `Int` and `Float` *(0.4)* |
 | `Bool` | `true`, `false` |
 | `String` | a sequence of bytes, conventionally UTF-8 (§11.3) |
 | `()` | the unit value `()` |
@@ -195,7 +201,7 @@ semantics are unchanged. An enum needs at least one variant.
 
 ### 3.3 Copy and move types
 
-A type is **Copy** if it is `Int`, `Float`, `Bool`, `()`, or a struct or enum whose fields are all
+A type is **Copy** if it is a number type, `Bool`, `()`, or a struct or enum whose fields are all
 Copy, and it is not recursive. `String`, `List<T>` and every type containing one are **move** types.
 Copy values are duplicated when used by value; move values are moved (§8).
 
@@ -212,7 +218,7 @@ A type parameter may require **bounds**, built-in capabilities in Sigra 0.3:
 | `Copy` | values are copied, not moved | Copy types (§3.3) |
 | `Clone` | `.clone()` makes a deep copy | every type |
 | `Eq` | `==` and `!=` | every type |
-| `Ord` | `<`, `<=`, `>`, `>=`, sorting | `Int`, `Float`, `String`, `Bool` |
+| `Ord` | `<`, `<=`, `>`, `>=`, sorting | the number types, `String`, `Bool` |
 | `Show` | printing and `f"{x}"` | every type |
 
 Inside a generic function, an operation on a type parameter needs the matching bound
@@ -224,7 +230,37 @@ must satisfy the bounds (E0409). Bounds declared on a struct or enum apply in it
 Types of local variables, list literals, `None`, `[]` and generic calls are inferred within a
 function body by unification. A type that is not determined by the end of the function is E0404
 ("annotate it"). There are no implicit conversions: `Int` and `Float` never mix (E0401, E0403);
-convert with `.to_float()` or `.to_int()`.
+convert with `.to_float()` or `.to_int()`. The same holds for the sized number types (§3.6).
+
+A generic struct or enum value built where a type is expected takes that type's arguments before
+its fields are checked: in `let x: Option<UInt8> = Some(3)` the literal is a `UInt8`.
+
+### 3.6 Sized numbers *(0.4)*
+
+The sized integer types `Int8`, `Int16`, `Int32`, `UInt8`, `UInt16`, `UInt32` and `UInt64` hold
+the integers of their range (`Int8`: -128 to 127; `UInt8`: 0 to 255; `UInt64`: 0 to
+18446744073709551615). `Float32` holds IEEE 754 binary32 values. `Int` and `Float` stay the
+default number types.
+
+- **Literals take the expected type.** A number literal (with or without a leading `-`) has the
+  sized type the context expects: the declared type of a variable, constant, parameter, field or
+  return value, the element type of a list, or the type of the other operand of a binary operator
+  (`x + 1` with `x: UInt8` adds two `UInt8`s). Otherwise an integer literal is an `Int` and a float
+  literal a `Float`. A literal outside its type's range is E0415; an integer literal where a
+  `Float32` is expected is E0401 (write `1.0`).
+- **No mixing.** Both operands of a binary operator have the same type: `Int8 + Int16`,
+  `Int + UInt8` and `Float32 * Float` are E0403, and a sized value is never accepted where another
+  number type is expected (E0401). Conversions are explicit methods (§11.2).
+- **Checked conversions.** `x.to_int8()` ... `x.to_uint64()`, `x.to_int()`, `x.to_float()` and
+  `x.to_float32()` convert between any two number types. A value that does not fit in the target
+  type panics (§12.3); floats convert to integers by truncation toward zero, and `NaN` fits no
+  integer type; integers convert to floats by rounding to the nearest value; a finite `Float`
+  beyond `Float32`'s range panics. Each `to_X()` has a `try_to_X()` that returns `None` instead of
+  panicking.
+- **Arithmetic** follows §6.4 and §6.5 in the operand type: overflow of the type's range panics,
+  and `wrapping_add`, `wrapping_sub` and `wrapping_mul` (§11.2) compute modulo 2^bits instead.
+- **Ranges** (`a..b`) and list indices are `Int`; convert a sized value with `.to_int()`.
+- **Foreign functions** take and return every number type with its C type (§13).
 
 ---
 
@@ -268,8 +304,11 @@ unique per type (E0303).
 ### 4.3 Constants
 
 `const NAME: Type = expression` where the expression uses only literals, operators and other
-constants (E0416). Constants of type `Int`, `Float`, `Bool` and `String` are evaluated at compile
-time; overflow is E0415. The type annotation may be omitted.
+constants (E0416). Constants of a number type, `Bool` and `String` are evaluated at compile time
+with the typing rules of code: literals take the declared type, both operands of an operator have
+the same type, and a result outside its type's range (or a division by zero) is E0415. A value of
+another type than the declared one is E0401. The type annotation may be omitted; the constant then
+has its value's type.
 
 ### 4.4 Foreign functions
 
@@ -362,13 +401,13 @@ Struct literals are not allowed directly in the condition of `if`, `while`, `for
 
 | Operator | Operand types | Result |
 | --- | --- | --- |
-| `+ - * / %` | `Int, Int` or `Float, Float` | same |
+| `+ - * / %` | two numbers of the same type | same |
 | `+` | `String, String` | a new `String` |
-| `& \| ^ << >>` | `Int, Int` | `Int` |
+| `& \| ^ << >>` | two integers of the same type (`Int` or a sized integer) | same |
 | `== !=` | `T, T` (any type: structural) | `Bool` |
-| `< <= > >=` | `Int`, `Float`, `String` (byte-wise), `Bool` (`false < true`) | `Bool` |
+| `< <= > >=` | numbers of the same type, `String` (byte-wise), `Bool` (`false < true`) | `Bool` |
 | `&& \|\| !` | `Bool` | `Bool` |
-| unary `-` | `Int`, `Float` | same |
+| unary `-` | `Int`, `Float`, `Int8`, `Int16`, `Int32`, `Float32` | same |
 
 Other combinations are E0403. Conditions (`if`, `while`, guards, contracts) must be `Bool` (E0407):
 there is no truthiness.
@@ -379,16 +418,23 @@ there is no truthiness.
 
 ### 6.4 Integer arithmetic
 
-- `+`, `-`, `*` and unary `-` that overflow the 64-bit range **panic** (§12.3).
+These rules hold for `Int` and, in their own range and width, for every sized integer type.
+
+- `+`, `-`, `*` and unary `-` whose result is outside the type's range **panic** (§12.3): for
+  `Int` the 64-bit range, for `UInt8` 0 to 255, and so on. Unsigned types have no unary `-`.
 - `/` truncates toward zero: `-7 / 2 == -3`. `%` has the sign of the dividend: `-7 % 2 == -1`.
-- Division or remainder by zero panics; `-9223372036854775808 / -1` and
-  `-9223372036854775808 % -1` panic (overflow).
-- `<<` and `>>` panic unless the shift amount is between 0 and 63; `>>` is arithmetic.
+- Division or remainder by zero panics; the smallest value of a signed type divided by `-1` (or
+  its remainder by `-1`) panics (overflow), e.g. `-9223372036854775808 / -1`.
+- `<<` and `>>` panic unless the shift amount is between 0 and the type's width minus one (63 for
+  `Int`, 7 for `UInt8`); `<<` discards the bits shifted out; `>>` is arithmetic for signed types
+  and logical for unsigned ones.
 - `&`, `|`, `^` are bitwise on the two's-complement representation.
+- Comparisons of unsigned values compare them as unsigned numbers.
 
 ### 6.5 Float arithmetic
 
-IEEE 754 binary64 with round-to-nearest-even. Operations are not fused (no implicit
+IEEE 754 binary64 (`Float`) or binary32 (`Float32`, every result rounded to single precision) with
+round-to-nearest-even. Operations are not fused (no implicit
 multiply-add), so results are the same on every platform. Division by zero gives `inf`, `-inf` or
 `NaN`; nothing panics. `NaN == NaN` is `false`; `NaN != NaN` is `true`; ordering with `NaN` is
 `false`.
@@ -619,6 +665,20 @@ In 0.3 contracts are checked at run time. Static proof of contracts is planned (
 `is_nan()`, `to_int()` (truncates toward zero; panics for `NaN` or values outside the `Int` range).
 `round()` rounds halves away from zero.
 
+*(0.4)* The sized integers have `min(o)`, `max(o)` and `pow(e)` (panics on overflow of the type or
+a negative `e`, which is an `Int`); the signed ones also `abs()` (panics for the smallest value).
+`Float32` has `abs() sqrt() floor() ceil() round() trunc() min(o) max(o) is_nan()`, computed in
+single precision.
+
+*(0.4)* Every number type converts to every other one with `to_int()`, `to_float()`,
+`to_int8()`, `to_int16()`, `to_int32()`, `to_uint8()`, `to_uint16()`, `to_uint32()`,
+`to_uint64()` and `to_float32()`, and with the `try_to_...()` form of each, which returns an
+`Option` (§3.6). There is no method converting a type to itself.
+
+*(0.4)* `Int` and the sized integers have `wrapping_add(o)`, `wrapping_sub(o)` and
+`wrapping_mul(o)`: the exact result reduced modulo 2^bits into the type's range. They never panic;
+`UInt8` 0 `.wrapping_sub(1)` is 255.
+
 ### 11.3 String
 
 A `String` is a sequence of bytes. String literals are UTF-8; methods work on bytes, and
@@ -690,17 +750,19 @@ of range, `unwrap`/`expect` on `None` or `Err`, `panic(..)`, failed `assert`s, f
 
 The **display** form (`println(x)`, `f"{x}"`, `x.to_string()`):
 
-- `Int`: decimal. `Bool`: `true`/`false`. `()`: `()`. `String`: its text, unquoted.
+- `Int` and the sized integers: decimal. `Bool`: `true`/`false`. `()`: `()`. `String`: its text,
+  unquoted.
 - `Float`: the shortest decimal that reads back as the same value; positional notation for
   decimal exponents from -4 to 15, otherwise scientific (`1e+16`, `2.5e-05`); integral values keep
-  `.0` (`100.0`); `NaN`, `inf`, `-inf`; `-0.0`.
+  `.0` (`100.0`); `NaN`, `inf`, `-inf`; `-0.0`. `Float32` likewise, with the shortest decimal that
+  reads back as the same `Float32` (`0.1`, not `0.10000000149011612`).
 - `List`: `[a, b, c]`, with elements in debug form.
 - Struct: `Name { field: value, ... }`; enum: `Type.Variant(values)` or `Type.Variant`; `Option`
   and `Result` variants print without the type (`Some(3)`, `None`, `Err("x")`). Fields and payloads
   use the debug form.
 
 The **debug** form (`f"{x:?}"`, and nested values) is the same except that strings are quoted and
-escaped (`"a\nb"`). `f"{x:.N}"` prints a `Float` with exactly N decimals: the exact value of the
+escaped (`"a\nb"`). `f"{x:.N}"` prints a `Float` (or `Float32`) with exactly N decimals: the exact value of the
 Float rounded to the nearest such decimal, ties to even (`f"{2.5:.0}"` is `2`; `f"{2.675:.2}"` is
 `2.67`, because the Float nearest to 2.675 is slightly below it). `NaN` and the infinities print
 as in the display form.
@@ -730,9 +792,16 @@ extern "C" {
 ```
 
 An `extern "C"` block declares functions implemented in another language and called through the C
-ABI. Only `"C"` is supported (E0201). In 0.3 parameters and results are `Int` (C `int64_t`), `Float`
-(`double`) and `Bool` (C `bool`), passed by value, and a function may return nothing; anything else
-is E0401. Foreign functions are not generic.
+ABI. Only `"C"` is supported (E0201). Parameters and results are numbers and `Bool`, passed by
+value, and a function may return nothing; anything else is E0401. Foreign functions are not
+generic. The types correspond to C types as follows:
+
+| Sigra | C |
+| --- | --- |
+| `Int`, `Int8`, `Int16`, `Int32` | `int64_t`, `int8_t`, `int16_t`, `int32_t` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
+| `Float`, `Float32` | `double`, `float` |
+| `Bool` | `bool` |
 
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
 **trust boundary**: the compiler cannot check the foreign code, so a declaration must state the
@@ -794,7 +863,7 @@ every independent error it finds, and never crashes on invalid input.
 | E0412 | invalid index or iteration |
 | E0413 | invalid pattern |
 | E0414 | invalid format specification |
-| E0415 | integer out of range |
+| E0415 | number out of range for its type |
 | E0416 | invalid constant |
 | E0501 | use of moved value |
 | E0502 | cannot move out of a borrowed value |
@@ -820,9 +889,9 @@ They are not implemented in 0.3 and may change.
 
 ### 15.1 Numeric types
 
-Fixed-width integers `I8 I16 I32 I64 U8 U16 U32 U64`, `F32`, and a `Decimal` type for money, with
-checked conversions (`x.to(U8)` panics or returns `Option`), never implicit ones. `Int` and
-`Float` stay as the defaults.
+The sized integer and float types are part of the language since 0.4 (§3.6). Still planned: a
+`Decimal` type for money, ranges over sized integers, and `checked_add`-style methods that return
+an `Option`.
 
 ### 15.2 First-class references and regions
 

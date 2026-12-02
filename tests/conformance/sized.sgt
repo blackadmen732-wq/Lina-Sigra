@@ -1,0 +1,626 @@
+=== number literals take the sized type they are expected to have
+fn main() uses console {
+    let a: Int8 = -128
+    let b: Int16 = 32767
+    let c: Int32 = -2147483648
+    let d: UInt8 = 255
+    let e: UInt16 = 0xFFFF
+    let f: UInt32 = 4294967295
+    let g: UInt64 = 18446744073709551615
+    let h: Float32 = 0.1
+    println(f"{a} {b} {c} {d} {e} {f} {g} {h}")
+}
+--- stdout
+-128 32767 -2147483648 255 65535 4294967295 18446744073709551615 0.1
+
+=== Int64 and Float64 are other names for Int and Float
+fn twice(x: Int64) -> Int {
+    x * 2
+}
+
+fn main() uses console {
+    let y: Float64 = 1.5
+    let z: Float = y
+    println(twice(21))
+    println(z)
+}
+--- stdout
+42
+1.5
+
+=== arithmetic stays in the operands' type
+fn main() uses console {
+    let a: Int8 = 100
+    let b: Int8 = -28
+    let c: UInt16 = 60000
+    println(a + b)
+    println(b - a)
+    println(c / 7)
+    println(c % 7)
+    println(c + 5535)
+    let x: Int32 = -7
+    println(x / 2)
+    println(x % 2)
+}
+--- stdout
+72
+-128
+8571
+3
+65535
+-3
+-1
+
+=== a literal operand takes the other operand's type
+fn main() uses console {
+    let x: UInt8 = 200
+    println(x + 55)
+    println(55 + x)
+    println(x > 199)
+    println(201 > x)
+    println(x == 200)
+    var y: UInt8 = 1
+    y += 2
+    y *= 3
+    println(y)
+}
+--- stdout
+255
+255
+true
+true
+true
+9
+
+=== unsigned numbers compare, divide and shift as unsigned
+fn main() uses console {
+    let big: UInt64 = 18446744073709551615
+    println(big > 1)
+    println(big / 2)
+    println(big % 10)
+    println(big >> 63)
+    let u: UInt8 = 255
+    println(u >> 1)
+    println(u & 15)
+    println(u ^ 1)
+    println(u << 1)
+}
+--- stdout
+true
+9223372036854775807
+5
+1
+127
+15
+254
+254
+
+=== signed numbers shift arithmetically
+fn main() uses console {
+    let n: Int8 = -128
+    println(n >> 1)
+    println(n >> 7)
+    let m: Int16 = 64
+    println(m << 9)
+}
+--- stdout
+-64
+-1
+-32768
+
+=== Float32 arithmetic rounds to single precision
+fn main() uses console {
+    let a: Float32 = 1.0
+    let third = a / 3.0
+    println(third)
+    println(third.to_float())
+    let big: Float32 = 16777217.0
+    println(big)
+    let f: Float32 = 0.1
+    println(f * 3.0)
+    println(f"{f:.3} {f:?}")
+    println(-f)
+}
+--- stdout
+0.33333334
+0.3333333432674408
+16777216.0
+0.3
+0.100 0.1
+-0.1
+
+=== widening conversions are exact
+fn main() uses console {
+    let a: Int8 = -5
+    let b: UInt8 = 250
+    let c: UInt32 = 4000000000
+    println(a.to_int16())
+    println(a.to_int())
+    println(b.to_uint16())
+    println(b.to_int32())
+    println(c.to_uint64())
+    println(c.to_int())
+    let f: Float32 = 0.5
+    println(f.to_float())
+}
+--- stdout
+-5
+-5
+250
+250
+4000000000
+4000000000
+0.5
+
+=== narrowing conversions keep values that fit
+fn main() uses console {
+    println(127.to_int8())
+    println((-32768).to_int16())
+    println(255.to_uint8())
+    let big: UInt64 = 9223372036854775807
+    println(big.to_int())
+    println(3.99.to_int8())
+    println((-3.99).to_int8())
+    println(0.999.to_uint8())
+    println(255.9.to_uint8())
+    println(1.5.to_float32())
+}
+--- stdout
+127
+-32768
+255
+9223372036854775807
+3
+-3
+0
+255
+1.5
+
+=== integers convert to floats by rounding
+fn main() uses console {
+    let big: UInt64 = 18446744073709551615
+    println(big.to_float())
+    println(big.to_float32())
+    let n: Int32 = 16777217
+    println(n.to_float32())
+    println(7.to_float32())
+}
+--- stdout
+1.8446744073709552e+19
+1.8446744e+19
+16777216.0
+7.0
+
+=== try_to conversions give None where to would stop the program
+fn main() uses console {
+    println(300.try_to_uint8())
+    println(255.try_to_uint8())
+    println((-1).try_to_uint64())
+    let big: UInt64 = 18446744073709551615
+    println(big.try_to_int())
+    println(1e10.try_to_int32())
+    println((0.0 / 0.0).try_to_int16())
+    println(1e300.try_to_float32())
+    println(2.5.try_to_float32())
+    println(65.try_to_float32())
+}
+--- stdout
+None
+Some(255)
+None
+None
+None
+None
+None
+Some(2.5)
+Some(65.0)
+
+=== wrapping arithmetic never overflows
+fn main() uses console {
+    let a: Int8 = 127
+    println(a.wrapping_add(1))
+    let b: UInt8 = 0
+    println(b.wrapping_sub(1))
+    let c: UInt32 = 4000000000
+    println(c.wrapping_mul(3))
+    println(9223372036854775807.wrapping_add(1))
+    let max: UInt64 = 18446744073709551615
+    println(max.wrapping_add(2))
+}
+--- stdout
+-128
+255
+3410065408
+-9223372036854775808
+1
+
+=== an FNV-1a hash with UInt32
+fn fnv(text: String) -> UInt32 {
+    var h: UInt32 = 2166136261
+    for i in 0..text.len() {
+        h = (h ^ text.byte(i).to_uint32()).wrapping_mul(16777619)
+    }
+    h
+}
+
+fn main() uses console {
+    println(fnv("hello"))
+    println(fnv(""))
+}
+--- stdout
+1335831723
+2166136261
+
+=== methods of sized integers
+fn main() uses console {
+    let a: Int16 = -300
+    println(a.abs())
+    println(a.min(5))
+    println(a.max(5))
+    let u: UInt16 = 3
+    println(u.pow(10))
+    let x: UInt64 = 18446744073709551615
+    let y: UInt64 = 1
+    println(x.min(y))
+    println(x.max(y))
+}
+--- stdout
+300
+-300
+5
+59049
+1
+18446744073709551615
+
+=== methods of Float32
+fn main() uses console {
+    let f: Float32 = -2.25
+    println(f.abs())
+    println(f.floor())
+    println(f.ceil())
+    println(f.round())
+    println(f.trunc())
+    let g: Float32 = 2.0
+    println(g.sqrt())
+    println(f.min(g))
+    println(f.max(g))
+    println(f.is_nan())
+}
+--- stdout
+2.25
+-3.0
+-2.0
+-2.0
+-2.0
+1.4142135
+-2.25
+2.0
+false
+
+=== sized numbers in structs, enums, options and lists
+struct Pixel {
+    r: UInt8,
+    g: UInt8,
+    b: UInt8,
+    alpha: Float32,
+    id: UInt64,
+}
+
+enum Reading {
+    Temp(Int16),
+    Count(UInt32),
+    Nothing,
+}
+
+fn main() uses console {
+    let p = Pixel { r: 255, g: 128, b: 0, alpha: 0.5, id: 18446744073709551615 }
+    let q = Pixel { r: 255, g: 128, b: 0, alpha: 0.5, id: 18446744073709551615 }
+    println(p)
+    println(p == q)
+    println([Reading.Temp(-40), Reading.Count(4000000000), Reading.Nothing])
+    let o: Option<Float32> = Some(0.1)
+    println(o)
+    let r: Result<UInt8, String> = Ok(200)
+    println(r)
+    let small: List<Int8> = [-1, 5, -128, 127]
+    println(f"{small:?}")
+}
+--- stdout
+Pixel { r: 255, g: 128, b: 0, alpha: 0.5, id: 18446744073709551615 }
+true
+[Reading.Temp(-40), Reading.Count(4000000000), Reading.Nothing]
+Some(0.1)
+Ok(200)
+[-1, 5, -128, 127]
+
+=== sorting and generic code order sized numbers by value
+fn biggest<T: Ord + Copy>(xs: List<T>) -> T {
+    var best = xs[0]
+    for x in xs {
+        if x > best {
+            best = x
+        }
+    }
+    best
+}
+
+fn main() uses console {
+    let xs: List<UInt64> = [1, 18446744073709551615, 9223372036854775808]
+    println(biggest(xs))
+    var ys = xs.clone()
+    ys.sort()
+    println(ys)
+    let small: List<Int8> = [-1, 5, -128, 127]
+    var zs = small.clone()
+    zs.sort()
+    println(zs)
+    println(biggest(small))
+}
+--- stdout
+18446744073709551615
+[1, 9223372036854775808, 18446744073709551615]
+[-128, -1, 5, 127]
+127
+
+=== match on a sized integer
+fn kind(b: UInt8) -> String {
+    match b {
+        0 => "zero"
+        255 => "full"
+        _ => "partial"
+    }
+}
+
+fn main() uses console {
+    println(kind(0))
+    println(kind(255))
+    println(kind(7))
+}
+--- stdout
+zero
+full
+partial
+
+=== constants of sized types
+const MASK: UInt8 = 0xF0
+const LOW: UInt8 = MASK >> 4 | 1
+const SHIFTED: Int8 = 64 << 1
+const LIMIT: UInt64 = 18446744073709551615
+const HALF: Float32 = 1.0 / 3.0
+const MIN8: Int8 = -128
+
+fn main() uses console {
+    println(f"{MASK} {LOW} {SHIFTED} {LIMIT} {HALF} {MIN8}")
+    println(LIMIT > 1)
+}
+--- stdout
+240 15 -128 18446744073709551615 0.33333334 -128
+true
+
+=== UInt8 addition overflows
+fn main() uses console {
+    let x: UInt8 = 200
+    let y: UInt8 = 100
+    println(x + y)
+}
+--- panic integer overflow in `+` (UInt8)
+
+=== UInt32 subtraction below zero overflows
+fn main() uses console {
+    let x: UInt32 = 1
+    let y: UInt32 = 2
+    println(x - y)
+}
+--- panic integer overflow in `-` (UInt32)
+
+=== Int16 multiplication overflows
+fn main() uses console {
+    let x: Int16 = 256
+    println(x * x)
+}
+--- panic integer overflow in `*` (Int16)
+
+=== dividing the smallest Int8 by -1 overflows
+fn main() uses console {
+    let x: Int8 = -128
+    let y: Int8 = -1
+    println(x / y)
+}
+--- panic integer overflow in division (Int8)
+
+=== sized division by zero stops the program
+fn main() uses console {
+    let x: UInt16 = 7
+    let y: UInt16 = 0
+    println(x % y)
+}
+--- panic remainder by zero
+
+=== a shift by the width of the type stops the program
+fn main() uses console {
+    let x: UInt8 = 1
+    let n: UInt8 = 8
+    println(x << n)
+}
+--- panic shift amount must be between 0 and 7
+
+=== negating the smallest Int32 overflows
+fn main() uses console {
+    let x: Int32 = -2147483648
+    println(-x)
+}
+--- panic integer overflow: negation of the smallest Int32
+
+=== abs of the smallest Int16 overflows
+fn main() uses console {
+    let x: Int16 = -32768
+    println(x.abs())
+}
+--- panic integer overflow: abs of the smallest Int16
+
+=== pow overflows the sized type
+fn main() uses console {
+    let x: UInt8 = 2
+    println(x.pow(8))
+}
+--- panic integer overflow in `pow` (UInt8)
+
+=== a narrowing conversion that does not fit stops the program
+fn main() uses console {
+    let n = 300
+    println(n.to_uint8())
+}
+--- panic 300 does not fit in `UInt8` (0 to 255)
+
+=== a negative value does not fit in an unsigned type
+fn main() uses console {
+    let x: Int8 = -1
+    println(x.to_uint32())
+}
+--- panic -1 does not fit in `UInt32` (0 to 4294967295)
+
+=== a UInt64 above Int's range does not fit in an Int
+fn main() uses console {
+    let x: UInt64 = 18446744073709551615
+    println(x.to_int())
+}
+--- panic 18446744073709551615 does not fit in `Int` (-9223372036854775808 to 9223372036854775807)
+
+=== a Float conversion that does not fit stops the program
+fn main() uses console {
+    let f = 200.5
+    println(f.to_int8())
+}
+--- panic Float 200.5 does not fit in `Int8` (-128 to 127)
+
+=== NaN does not convert to an integer
+fn main() uses console {
+    let nan = 0.0 / 0.0
+    println(nan.to_uint16())
+}
+--- panic Float NaN does not fit in `UInt16` (0 to 65535)
+
+=== a Float32 that does not fit in an Int
+fn main() uses console {
+    let f: Float32 = 1e20
+    println(f.to_int())
+}
+--- panic Float32 1e+20 does not fit in `Int` (-9223372036854775808 to 9223372036854775807)
+
+=== a Float too large for Float32 stops the program
+fn main() uses console {
+    let f = 1e300
+    println(f.to_float32())
+}
+--- panic this Float does not fit in `Float32` (whose largest value is about 3.4e38)
+
+=== a literal that does not fit in its sized type
+fn main() {
+    let x: UInt8 = 256
+}
+--- error E0415
+
+=== a negative literal for an unsigned type
+fn main() {
+    let x: UInt16 = -1
+}
+--- error E0415
+
+=== a Float32 literal beyond its range
+fn main() {
+    let x: Float32 = 1e39
+}
+--- error E0415
+
+=== a pattern that does not fit in the matched type
+fn main() uses console {
+    let c: UInt8 = 1
+    match c {
+        300 => println("never")
+        _ => println("other")
+    }
+}
+--- error E0415
+
+=== operands of different sized types
+fn main() {
+    let a: Int8 = 1
+    let b: Int16 = 2
+    let c = a + b
+}
+--- error E0403
+
+=== an Int and a sized integer do not mix
+fn main() {
+    let a: UInt8 = 1
+    let n = 5
+    let c = a + n
+}
+--- error E0403
+
+=== unsigned numbers cannot be negated
+fn main() {
+    let a: UInt8 = 1
+    let b = -a
+}
+--- error E0403
+
+=== Float32 has no bitwise operators
+fn main() {
+    let f: Float32 = 1.0
+    let g = f & f
+}
+--- error E0403
+
+=== an Int literal is not a Float32
+fn main() {
+    let f: Float32 = 1
+}
+--- error E0401
+
+=== sized numbers never convert implicitly
+fn main() {
+    let x: Int32 = 5
+    let y: Int = x
+}
+--- error E0401
+
+=== a sized constant that overflows its type
+const A: UInt8 = 255
+const B: UInt8 = A + 1
+
+fn main() {}
+--- error E0415
+
+=== a constant whose value has another sized type
+const A: Int8 = 5
+const B: Int = A + 1
+
+fn main() {}
+--- error E0401
+
+=== fixed decimals need a float
+fn main() uses console {
+    let x: UInt8 = 3
+    println(f"{x:.2}")
+}
+--- error E0414
+
+=== a match on a sized integer needs a wildcard
+fn main() uses console {
+    let c: UInt8 = 1
+    match c {
+        1 => println("one")
+    }
+}
+--- error E0408
+
+=== methods cannot be added to sized number types
+impl UInt8 {
+    fn twice(self) -> UInt8 {
+        self * 2
+    }
+}
+
+fn main() {}
+--- error E0302

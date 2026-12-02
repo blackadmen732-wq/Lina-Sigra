@@ -207,7 +207,8 @@ fn fold(rv: &Rvalue, types: &[IrType]) -> Option<Const> {
             _ => None,
         },
         Rvalue::Un(UnOp::Not, _, Operand::Const(Const::Bool(b)), _) => Some(Const::Bool(!b)),
-        Rvalue::Un(UnOp::Neg, _, Operand::Const(Const::Int(x)), _) => x.checked_neg().map(Const::Int),
+        // only `Int` folds: a sized integer's range is narrower than the constant's
+        Rvalue::Un(UnOp::Neg, t, Operand::Const(Const::Int(x)), _) if types[*t as usize].kind == TyKind::Int => x.checked_neg().map(Const::Int),
         Rvalue::Un(UnOp::Neg, _, Operand::Const(Const::Float(x)), _) => Some(Const::Float(-x)),
         _ => None,
     }

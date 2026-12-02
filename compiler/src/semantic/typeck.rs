@@ -166,7 +166,16 @@ impl<'a> FnChecker<'a> {
             match (&fs, &es) {
                 (Ty::Int, Ty::Float) => d = d.help("write a Float literal like `1.0`, or convert with `.to_float()`"),
                 (Ty::Float, Ty::Int) => d = d.help("convert with `.to_int()` (truncates toward zero)"),
-                (Ty::Int | Ty::Float | Ty::Bool, Ty::Str) => d = d.help("format it with `.to_string()` or `f\"{x}\"`"),
+                (Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool, Ty::Str) => d = d.help("format it with `.to_string()` or `f\"{x}\"`"),
+                (Ty::Int | Ty::Float | Ty::Prim(_), Ty::Int | Ty::Float | Ty::Prim(_)) => {
+                    let to = match &es {
+                        Ty::Int => "int",
+                        Ty::Float => "float",
+                        Ty::Prim(p) => p.method(),
+                        _ => unreachable!(),
+                    };
+                    d = d.help(format!("numbers never convert implicitly; convert with `.to_{}()` (stops the program if the value does not fit) or `.try_to_{}()` (gives an `Option`)", to, to));
+                }
                 (Ty::Adt(o, _), _) if *o == self.prog.option && !matches!(es, Ty::Adt(..)) => d = d.help("this is an `Option`; take the value out with `match`, `if let`, `.unwrap_or(..)` or `?`"),
                 (Ty::Adt(r, _), _) if *r == self.prog.result && !matches!(es, Ty::Adt(..)) => d = d.help("this is a `Result`; handle the error with `match` or propagate it with `?`"),
                 _ => {}
@@ -471,6 +480,12 @@ impl<'a> FnChecker<'a> {
                             (_, Ty::Int) | (_, Ty::Float) => {
                                 self.check_expr(value, Some(&ts));
                             }
+                            (o, Ty::Prim(p)) => {
+                                self.check_expr(value, Some(&ts));
+                                if p.is_float() && matches!(o, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr) {
+                                    self.err(Diagnostic::error("E0403", s.span, format!("`{}=` does not apply to `Float32`", o.symbol())));
+                                }
+                            }
                             (_, Ty::Error) => {
                                 self.check_expr(value, None);
                             }
@@ -656,6 +671,25 @@ impl<'a> FnChecker<'a> {
     fn check_expr_inner(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int(v) => {
+                // an integer literal takes the sized type it is expected to have
+                match expected.map(|x| self.shallow(x)) {
+                    Some(Ty::Prim(p)) if !p.is_float() => {
+                        let (lo, hi) = p.range();
+                        if *v < lo || *v > hi {
+                            self.err(Diagnostic::error("E0415", e.span, format!("{} does not fit in `{}`, whose values go from {} to {}", v, p.name(), lo, hi)));
+                        }
+                        return Ty::Prim(p);
+                    }
+                    Some(Ty::Prim(Prim::F32)) => {
+                        self.err(
+                            Diagnostic::error("E0401", e.span, "mismatched types: expected `Float32`, found `Int`")
+                                .label("this is an `Int` literal")
+                                .fix(e.span, format!("{}.0", v), "write a Float literal"),
+                        );
+                        return Ty::Prim(Prim::F32);
+                    }
+                    _ => {}
+                }
                 if *v < i64::MIN as i128 || *v > i64::MAX as i128 {
                     self.err(Diagnostic::error("E0415", e.span, "integer literal does not fit in `Int` (64-bit, -9223372036854775808 to 9223372036854775807)"));
                 }
@@ -672,7 +706,15 @@ impl<'a> FnChecker<'a> {
                 }
                 Ty::Int
             }
-            ExprKind::Float(_) => Ty::Float,
+            ExprKind::Float(v) => match expected.map(|x| self.shallow(x)) {
+                Some(Ty::Prim(Prim::F32)) => {
+                    if v.is_finite() && (*v as f32).is_infinite() {
+                        self.err(Diagnostic::error("E0415", e.span, format!("{:e} does not fit in `Float32`, whose largest value is about 3.4e38", v)));
+                    }
+                    Ty::Prim(Prim::F32)
+                }
+                _ => Ty::Float,
+            },
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Str(_) => Ty::Str,
             ExprKind::Unit => Ty::Unit,
@@ -682,7 +724,7 @@ impl<'a> FnChecker<'a> {
                         let t = self.check_expr(x, None);
                         if let crate::frontend::lexer::FSpec::Fixed(_) = spec {
                             let s = self.shallow(&t);
-                            if !matches!(s, Ty::Float | Ty::Error) {
+                            if !matches!(s, Ty::Float | Ty::Prim(Prim::F32) | Ty::Error) {
                                 let shown = self.show(&t);
                                 self.err(Diagnostic::error("E0414", x.span, format!("`{{x:.N}}` needs a `Float`, but this is `{}`", shown)));
                             }
@@ -726,8 +768,8 @@ impl<'a> FnChecker<'a> {
                 let bt = self.check_expr(base, None);
                 self.field_of(e, &bt, name)
             }
-            ExprKind::Call { callee, args } => self.check_call(e, callee, args),
-            ExprKind::MethodCall { receiver, method, args } => self.check_method_call(e, receiver, method, args),
+            ExprKind::Call { callee, args } => self.check_call(e, callee, args, expected),
+            ExprKind::MethodCall { receiver, method, args } => self.check_method_call(e, receiver, method, args, expected),
             ExprKind::Index { base, index } => {
                 let bt = self.check_expr(base, None);
                 self.check_expr(index, Some(&Ty::Int));
@@ -765,10 +807,15 @@ impl<'a> FnChecker<'a> {
                     Ty::Bool
                 }
                 UnOp::Neg => {
-                    let t = self.check_expr(expr, expected.filter(|x| matches!(self.shallow(x), Ty::Int | Ty::Float)));
+                    let t = self.check_expr(expr, expected.filter(|x| matches!(self.shallow(x), Ty::Int | Ty::Float | Ty::Prim(_))));
                     match self.shallow(&t) {
                         Ty::Int => Ty::Int,
                         Ty::Float => Ty::Float,
+                        Ty::Prim(p) if p.is_signed() => Ty::Prim(p),
+                        Ty::Prim(p) => {
+                            self.err(Diagnostic::error("E0403", e.span, format!("`-` cannot be applied to `{}`: unsigned numbers have no negative values", p.name())).help("subtract from zero in a signed type instead, e.g. `0 - x.to_int()`"));
+                            Ty::Error
+                        }
                         Ty::Error | Ty::Never => Ty::Error,
                         other => {
                             let shown = self.prog.display(&other, &self.generics);
@@ -779,7 +826,7 @@ impl<'a> FnChecker<'a> {
                 }
             },
             ExprKind::Binary { op, lhs, rhs } => self.check_binary(e, *op, lhs, rhs, expected),
-            ExprKind::StructLit { path, fields } => self.check_struct_lit(e, path, fields),
+            ExprKind::StructLit { path, fields } => self.check_struct_lit(e, path, fields, expected),
             ExprKind::List(items) => {
                 let elem = match expected.map(|x| self.shallow(x)) {
                     Some(Ty::List(el)) => *el,
@@ -1144,7 +1191,7 @@ impl<'a> FnChecker<'a> {
 
     // ----- calls ---------------------------------------------------------------------------
 
-    fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Arg]) -> Ty {
+    fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Arg], expected: Option<&Ty>) -> Ty {
         let r = match &callee.kind {
             ExprKind::Name(n) => {
                 if self.lookup(&n.name).is_some() {
@@ -1177,10 +1224,10 @@ impl<'a> FnChecker<'a> {
             }
         };
         self.body.res.insert(callee.id, Res::Path);
-        self.call_path(e, r, args, callee.span)
+        self.call_path(e, r, args, callee.span, expected)
     }
 
-    fn call_path(&mut self, e: &Expr, r: PathRes, args: &[Arg], span: Span) -> Ty {
+    fn call_path(&mut self, e: &Expr, r: PathRes, args: &[Arg], span: Span, expected: Option<&Ty>) -> Ty {
         match r {
             PathRes::Fn(f) => {
                 let fd = self.prog.func(f);
@@ -1196,7 +1243,7 @@ impl<'a> FnChecker<'a> {
                 self.body.res.insert(e.id, Res::Fn { id: f, targs });
                 t
             }
-            PathRes::Variant(adt, v) => self.construct_variant(e, adt, v, args),
+            PathRes::Variant(adt, v) => self.construct_variant(e, adt, v, args, expected),
             PathRes::Adt(a) => {
                 let name = self.prog.adt(a).name.clone();
                 self.err(Diagnostic::error("E0405", span, format!("`{}` is a type; create a value with `{} {{ ... }}`", name, name)));
@@ -1221,10 +1268,11 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    fn construct_variant(&mut self, e: &Expr, adt: AdtId, v: u32, args: &[Arg]) -> Ty {
+    fn construct_variant(&mut self, e: &Expr, adt: AdtId, v: u32, args: &[Arg], expected: Option<&Ty>) -> Ty {
         let a = self.prog.adt(adt);
         let var = a.variants()[v as usize].clone();
         let targs: Vec<Ty> = (0..a.generics.len()).map(|_| self.fresh()).collect();
+        self.take_expected_args(adt, &targs, expected);
         if var.fields.len() != args.len() {
             let n = var.fields.len();
             self.err(Diagnostic::error("E0402", e.span, format!("variant `{}` holds {} value{}, but {} were given", var.name, n, if n == 1 { "" } else { "s" }, args.len())));
@@ -1309,12 +1357,12 @@ impl<'a> FnChecker<'a> {
         (fd.ret.subst(&targs), targs)
     }
 
-    fn check_method_call(&mut self, e: &Expr, receiver: &Expr, method: &Ident, args: &[Arg]) -> Ty {
+    fn check_method_call(&mut self, e: &Expr, receiver: &Expr, method: &Ident, args: &[Arg], expected: Option<&Ty>) -> Ty {
         // `module.f(..)`, `Type.f(..)`, `Enum.Variant(..)`
         if let Some(r) = self.resolve_path(receiver) {
             self.body.res.insert(receiver.id, Res::Path);
             let member = self.path_member(r, method);
-            return self.call_path(e, member, args, method.span);
+            return self.call_path(e, member, args, method.span, expected);
         }
         let rt = self.check_expr(receiver, None);
         let rs = self.shallow(&rt);
@@ -1368,6 +1416,7 @@ impl<'a> FnChecker<'a> {
                 let bt = match t {
                     Ty::Int => Some(BuiltinTy::Int),
                     Ty::Float => Some(BuiltinTy::Float),
+                    Ty::Prim(p) => Some(BuiltinTy::Prim(*p)),
                     Ty::Bool => Some(BuiltinTy::Bool),
                     Ty::Str => Some(BuiltinTy::Str),
                     Ty::List(_) => Some(BuiltinTy::List),
@@ -1390,6 +1439,7 @@ impl<'a> FnChecker<'a> {
             Ty::Str => self.prog.builtin_methods.get(&(BuiltinTy::Str, name.to_string())).map(|f| (*f, vec![])),
             Ty::Int => self.prog.builtin_methods.get(&(BuiltinTy::Int, name.to_string())).map(|f| (*f, vec![])),
             Ty::Float => self.prog.builtin_methods.get(&(BuiltinTy::Float, name.to_string())).map(|f| (*f, vec![])),
+            Ty::Prim(p) => self.prog.builtin_methods.get(&(BuiltinTy::Prim(*p), name.to_string())).map(|f| (*f, vec![])),
             Ty::Bool => self.prog.builtin_methods.get(&(BuiltinTy::Bool, name.to_string())).map(|f| (*f, vec![])),
             Ty::Var(_) | Ty::Error | Ty::Never => return None,
             _ => None,
@@ -1411,28 +1461,30 @@ impl<'a> FnChecker<'a> {
                 Ty::Bool
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
-                let lt = self.check_expr(lhs, None);
+                // a number literal takes the type of the other operand, so that one goes first
+                let (first, second) = if is_num_lit(lhs) && !is_num_lit(rhs) { (rhs, lhs) } else { (lhs, rhs) };
+                let lt = self.check_expr(first, None);
                 let ls = self.shallow(&lt);
-                if matches!(op, Lt | Le | Gt | Ge) && !matches!(ls, Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Error | Ty::Never | Ty::Var(_) | Ty::Param(_)) {
+                if matches!(op, Lt | Le | Gt | Ge) && !matches!(ls, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Str | Ty::Bool | Ty::Error | Ty::Never | Ty::Var(_) | Ty::Param(_)) {
                     // report the operator once, without also comparing the right operand's type
                     let shown = self.prog.display(&ls, &self.generics);
-                    self.err(Diagnostic::error("E0403", e.span, format!("`{}` values cannot be ordered with `{}`", shown, op.symbol())).help("ordering works on Int, Float, String and Bool; compare a field instead"));
-                    self.check_expr(rhs, None);
+                    self.err(Diagnostic::error("E0403", e.span, format!("`{}` values cannot be ordered with `{}`", shown, op.symbol())).help("ordering works on numbers, String and Bool; compare a field instead"));
+                    self.check_expr(second, None);
                     return Ty::Bool;
                 }
                 let hint = if matches!(ls, Ty::Var(_)) { None } else { Some(lt.clone()) };
-                let rt = self.check_expr(rhs, hint.as_ref());
+                let rt = self.check_expr(second, hint.as_ref());
                 if hint.is_none() {
                     self.unify(&lt, &rt);
                 }
                 let t = self.shallow(&lt);
                 if matches!(op, Lt | Le | Gt | Ge) {
                     match &t {
-                        Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Error | Ty::Never | Ty::Var(_) => {}
+                        Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Str | Ty::Bool | Ty::Error | Ty::Never | Ty::Var(_) => {}
                         Ty::Param(_) => self.obligations.push((t.clone(), Bounds::ORD, e.span)),
                         other => {
                             let shown = self.prog.display(other, &self.generics);
-                            self.err(Diagnostic::error("E0403", e.span, format!("`{}` values cannot be ordered with `{}`", shown, op.symbol())).help("ordering works on Int, Float, String and Bool; compare a field instead"));
+                            self.err(Diagnostic::error("E0403", e.span, format!("`{}` values cannot be ordered with `{}`", shown, op.symbol())).help("ordering works on numbers, String and Bool; compare a field instead"));
                         }
                     }
                 } else {
@@ -1441,9 +1493,24 @@ impl<'a> FnChecker<'a> {
                 Ty::Bool
             }
             Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr => {
-                let hint = expected.map(|x| self.shallow(x)).filter(|x| matches!(x, Ty::Int | Ty::Float | Ty::Str));
-                let lt = self.check_expr(lhs, hint.as_ref());
-                let rt = self.check_expr(rhs, None);
+                let hint = expected.map(|x| self.shallow(x)).filter(|x| matches!(x, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Str));
+                // a number literal takes the sized type of the other operand: `x + 1` with `x: UInt8`
+                let (lt, rt) = if is_num_lit(lhs) && !is_num_lit(rhs) {
+                    let rt = self.check_expr(rhs, None);
+                    let lhint = match self.shallow(&rt) {
+                        Ty::Prim(p) => Some(Ty::Prim(p)),
+                        _ => hint.clone(),
+                    };
+                    (self.check_expr(lhs, lhint.as_ref()), rt)
+                } else {
+                    let lt = self.check_expr(lhs, hint.as_ref());
+                    let rhint = match self.shallow(&lt) {
+                        Ty::Prim(p) if is_num_lit(rhs) => Some(Ty::Prim(p)),
+                        _ => None,
+                    };
+                    let rt = self.check_expr(rhs, rhint.as_ref());
+                    (lt, rt)
+                };
                 let (mut a, mut b) = (self.shallow(&lt), self.shallow(&rt));
                 if matches!(a, Ty::Var(_)) && !matches!(b, Ty::Var(_)) {
                     self.unify(&lt, &rt);
@@ -1458,6 +1525,7 @@ impl<'a> FnChecker<'a> {
                     (Ty::Never, x) | (x, Ty::Never) => x.clone(),
                     (Ty::Int, Ty::Int) => Ty::Int,
                     (Ty::Float, Ty::Float) if !bitwise => Ty::Float,
+                    (Ty::Prim(p), Ty::Prim(q)) if p == q && !(bitwise && p.is_float()) => Ty::Prim(*p),
                     (Ty::Str, Ty::Str) if op == Add => Ty::Str,
                     _ => {
                         let (x, y) = (self.prog.display(&a, &self.generics), self.prog.display(&b, &self.generics));
@@ -1466,7 +1534,12 @@ impl<'a> FnChecker<'a> {
                             (Ty::Int, Ty::Float) => d.help("convert the Int with `.to_float()`"),
                             (Ty::Float, Ty::Int) => d.help("convert the Int with `.to_float()`, or the Float with `.to_int()`"),
                             (Ty::Str, _) | (_, Ty::Str) => d.help("build text with an f-string: `f\"{a}{b}\"`, or convert with `.to_string()`"),
-                            _ if bitwise => d.help("bitwise operators need two Ints"),
+                            (Ty::Prim(p), Ty::Prim(q)) if p == q => d.help("bitwise operators need integers"),
+                            (Ty::Prim(p), _) | (_, Ty::Prim(p)) => d.help(format!(
+                                "both operands must have the same type; convert one with a method such as `.to_{}()` or `.to_int()`",
+                                p.method()
+                            )),
+                            _ if bitwise => d.help("bitwise operators need two integers of the same type"),
                             _ => d,
                         };
                         self.err(d);
@@ -1477,7 +1550,23 @@ impl<'a> FnChecker<'a> {
         }
     }
 
-    fn check_struct_lit(&mut self, e: &Expr, path: &Expr, fields: &[FieldInit]) -> Ty {
+    /// A generic type built where a type is expected takes the expected type arguments first,
+    /// so that its fields are checked against them: `let x: Option<UInt8> = Some(3)`.
+    fn take_expected_args(&mut self, adt: AdtId, targs: &[Ty], expected: Option<&Ty>) {
+        if targs.is_empty() {
+            return;
+        }
+        if let Some(Ty::Adt(id, eargs)) = expected.map(|x| self.shallow(x)) {
+            if id == adt && eargs.len() == targs.len() {
+                for (t, x) in targs.iter().zip(eargs.iter()) {
+                    // a fresh variable takes any type, so this cannot fail
+                    self.unify(t, x);
+                }
+            }
+        }
+    }
+
+    fn check_struct_lit(&mut self, e: &Expr, path: &Expr, fields: &[FieldInit], expected: Option<&Ty>) -> Ty {
         let r = self.resolve_path(path);
         self.body.res.insert(path.id, Res::Path);
         let adt_id = match r {
@@ -1513,7 +1602,9 @@ impl<'a> FnChecker<'a> {
                 _ => vec![],
             }
         } else {
-            (0..adt.generics.len()).map(|_| self.fresh()).collect()
+            let fresh: Vec<Ty> = (0..adt.generics.len()).map(|_| self.fresh()).collect();
+            self.take_expected_args(adt_id, &fresh, expected);
+            fresh
         };
         let mut seen: Vec<bool> = vec![false; defs.len()];
         for fi in fields {
@@ -1562,6 +1653,16 @@ impl<'a> FnChecker<'a> {
                 self.body.binding.insert(p.id, lid);
             }
             PatKind::Int(v) => {
+                if let Ty::Prim(prim) = self.shallow(expected) {
+                    if !prim.is_float() {
+                        let (lo, hi) = prim.range();
+                        if *v < lo || *v > hi {
+                            self.err(Diagnostic::error("E0415", p.span, format!("{} does not fit in `{}`, whose values go from {} to {}", v, prim.name(), lo, hi)));
+                        }
+                        self.record(p.id, &Ty::Prim(prim));
+                        return;
+                    }
+                }
                 if *v < i64::MIN as i128 || *v > i64::MAX as i128 {
                     self.err(Diagnostic::error("E0415", p.span, "integer pattern does not fit in `Int`"));
                 }
@@ -1696,5 +1797,14 @@ fn erase_vars(t: Ty) -> Ty {
         Ty::List(e) => Ty::list(erase_vars(*e)),
         Ty::Adt(id, args) => Ty::Adt(id, args.into_iter().map(erase_vars).collect()),
         other => other,
+    }
+}
+
+/// A number literal, possibly negated: it takes the type the context expects.
+fn is_num_lit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary { op: UnOp::Neg, expr } => is_num_lit(expr),
+        _ => false,
     }
 }

@@ -16,15 +16,16 @@ Three rules apply to every milestone:
 
 ## Where it stands (2026-12-02)
 
-The 0.3 foundation is built and tested. Python is no longer on the execution path.
+The 0.3 foundation is built and tested. Python is no longer on the execution path. Work on 0.4
+has started: sized numbers are done.
 
 | Area | State |
 | --- | --- |
-| Language | Draft 0.3 specification: static types with local inference, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
+| Language | Draft specification (0.3, plus the 0.4 parts done): static types with local inference, sized numbers (`Int8`..`UInt64`, `Float32`) with checked conversions, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
 | Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, code intelligence (`sigra symbols`, `sigra graph`, `sigra impact`, `sigra deadcode`, `sigra index`), the test runner `sigra test`, the quality gate `sigra gate` and the stop protocol `sigra task` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
-| Sigra Bridge | Step 1: `extern "C"` calls with `Int`, `Float` and `Bool` into C, C++ and Rust, tested |
-| Tests | 21 unit tests, 383 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
+| Sigra Bridge | Step 1: `extern "C"` calls with numbers of every size and `Bool` into C, C++ and Rust, tested |
+| Tests | 21 unit tests, 433 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
 | Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
 | License | Apache-2.0, with a DCO sign-off for contributions |
 
@@ -45,8 +46,13 @@ The 0.3 foundation is built and tested. Python is no longer on the execution pat
 Ordered by the owner's priorities: types and compiler first, then interop, then the agent
 interface.
 
-1. **Sized numbers:** `Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, with explicit conversions
-   (spec §15.1).
+1. **Sized numbers** (done): `Int8`, `Int16`, `Int32`, `UInt8`..`UInt64` and `Float32`, with
+   `Int64` and `Float64` as other names for `Int` and `Float` (spec §3.6). Literals take the type
+   the context expects; types never mix; conversions are explicit and checked (`to_uint8()`
+   panics, `try_to_uint8()` returns an `Option`); overflow panics in every type, and
+   `wrapping_add`/`sub`/`mul` wrap on request. Constants, patterns, the C ABI (`int8_t` ..
+   `uint64_t`, `float`) and display (shortest `Float32` form) follow. 50 conformance cases.
+   Left for later: ranges over sized integers, `checked_add`-style methods, `Decimal`.
 2. **Standard library:** files behind `fs.read`/`fs.write`/`fs.delete`, dates and durations,
    maps and sets, list concatenation (`extend`), a string builder, environment variables.
 3. **Sigra Bridge step 2:** strings and byte buffers across the C ABI, structs with C layout,

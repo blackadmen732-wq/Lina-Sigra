@@ -19,7 +19,7 @@ use crate::semantic::types::*;
 
 pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
 
-const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List"];
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
 
 pub struct Source {
     pub path: String,
@@ -492,18 +492,18 @@ impl<'a> Collector<'a> {
 
     fn check_extern_signature(&mut self, id: FnId, f: &ast::FnDecl) {
         let fd = self.prog.fns[id as usize].clone();
-        let ok = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Error);
+        let ok = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error);
         for (p, ap) in fd.params.iter().zip(f.params.iter()) {
             if !ok(&p.ty) || p.mode != ParamMode::Borrow {
                 self.err(
-                    Diagnostic::error("E0401", ap.span, format!("foreign function parameters must be `Int`, `Float` or `Bool` passed by value; `{}` is not supported yet", self.prog.display(&p.ty, &fd.generics)))
-                        .note("Sigra Bridge 0.3 passes 64-bit integers, doubles and booleans through the C ABI; strings, lists and structs need ownership-aware bindings, planned for 0.4"),
+                    Diagnostic::error("E0401", ap.span, format!("foreign function parameters must be numbers or `Bool` passed by value; `{}` is not supported yet", self.prog.display(&p.ty, &fd.generics)))
+                        .note("Sigra Bridge passes integers, floats and booleans through the C ABI; strings, lists and structs need ownership-aware bindings, planned for 0.4"),
                 );
             }
         }
         if !ok(&fd.ret) && fd.ret != Ty::Unit {
             let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
-            self.err(Diagnostic::error("E0401", span, "foreign functions may return `Int`, `Float`, `Bool` or nothing"));
+            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool` or nothing"));
         }
         if !fd.generics.is_empty() {
             self.err(Diagnostic::error("E0401", f.name.span, "foreign functions cannot be generic"));
@@ -577,18 +577,13 @@ impl<'a> Collector<'a> {
         }
         let c = self.prog.consts[id as usize].clone();
         let ItemKind::Const(decl) = &self.prog.modules[c.module as usize].ast.items[c.item].kind.clone() else { return None };
-        let value = self.const_expr(&decl.value, c.module, visiting);
+        // the declared type comes first: literals in the value take it (`const MASK: UInt8 = 0xF0`)
+        let declared = decl.ty.as_ref().map(|te| self.resolve_type(te, c.module, &[], None));
+        let value = self.const_expr(&decl.value, c.module, visiting, declared.as_ref());
         visiting.remove(&id);
-        let value = value?;
-        let vty = match &value {
-            ConstValue::Int(_) => Ty::Int,
-            ConstValue::Float(_) => Ty::Float,
-            ConstValue::Bool(_) => Ty::Bool,
-            ConstValue::Str(_) => Ty::Str,
-        };
-        let ty = match &decl.ty {
-            Some(te) => {
-                let t = self.resolve_type(te, c.module, &[], None);
+        let (value, vty) = value?;
+        let ty = match declared {
+            Some(t) => {
                 if t != vty && !t.is_error() {
                     let d = Diagnostic::error("E0401", decl.value.span, format!("mismatched types: the constant is declared `{}` but its value is `{}`", self.prog.display(&t, &[]), self.prog.display(&vty, &[])));
                     self.err(d);
@@ -604,27 +599,61 @@ impl<'a> Collector<'a> {
         Some(value)
     }
 
-    fn const_expr(&mut self, e: &ast::Expr, m: ModId, visiting: &mut HashSet<ConstId>) -> Option<ConstValue> {
+    /// The value and type of a constant named in another constant's value.
+    fn const_ref(&mut self, c: ConstId, visiting: &mut HashSet<ConstId>) -> Option<(ConstValue, Ty)> {
+        let v = self.eval_const(c, visiting)?;
+        Some((v, self.prog.consts[c as usize].ty.clone()))
+    }
+
+    /// Evaluate a constant expression. Constants are typed like the code: a number literal takes
+    /// the sized type it is expected to have, both operands of an operator have the same type,
+    /// and every result must fit in its type.
+    fn const_expr(&mut self, e: &ast::Expr, m: ModId, visiting: &mut HashSet<ConstId>, hint: Option<&Ty>) -> Option<(ConstValue, Ty)> {
         use ConstValue as V;
         let bad = |s: &mut Self, msg: &str| {
             s.err(Diagnostic::error("E0416", e.span, msg.to_string()).help("constants are built from literals, operators and other constants"));
             None
         };
+        let overflow = |s: &mut Self, t: &Ty| {
+            let name = s.prog.display(t, &[]);
+            s.err(Diagnostic::error("E0415", e.span, format!("constant expression overflows `{}` or divides by zero", name)));
+            None
+        };
         match &e.kind {
             ExprKind::Int(v) => {
-                if *v < i64::MIN as i128 || *v > i64::MAX as i128 {
-                    self.err(Diagnostic::error("E0415", e.span, "integer literal does not fit in `Int` (64-bit)"));
+                let t = match hint {
+                    Some(Ty::Prim(p)) if !p.is_float() => Ty::Prim(*p),
+                    _ => Ty::Int,
+                };
+                let (lo, hi) = int_range(&t).expect("an integer type");
+                if *v < lo || *v > hi {
+                    let msg = match &t {
+                        Ty::Prim(p) => format!("{} does not fit in `{}`, whose values go from {} to {}", v, p.name(), lo, hi),
+                        _ => "integer literal does not fit in `Int` (64-bit)".to_string(),
+                    };
+                    self.err(Diagnostic::error("E0415", e.span, msg));
                     return None;
                 }
-                Some(V::Int(*v as i64))
+                // a UInt64 above Int's range is kept as its two's-complement bits
+                Some((V::Int(*v as i64), t))
             }
-            ExprKind::Float(f) => Some(V::Float(*f)),
-            ExprKind::Bool(b) => Some(V::Bool(*b)),
-            ExprKind::Str(s) => Some(V::Str(s.clone())),
+            ExprKind::Float(f) => {
+                if hint == Some(&Ty::Prim(Prim::F32)) {
+                    let r = *f as f32;
+                    if f.is_finite() && r.is_infinite() {
+                        self.err(Diagnostic::error("E0415", e.span, format!("{:e} does not fit in `Float32`, whose largest value is about 3.4e38", f)));
+                        return None;
+                    }
+                    return Some((V::Float(r as f64), Ty::Prim(Prim::F32)));
+                }
+                Some((V::Float(*f), Ty::Float))
+            }
+            ExprKind::Bool(b) => Some((V::Bool(*b), Ty::Bool)),
+            ExprKind::Str(s) => Some((V::Str(s.clone()), Ty::Str)),
             ExprKind::Name(n) => {
                 let r = self.prog.modules[m as usize].items.get(&n.name).copied().or_else(|| self.prog.modules[0].items.get(&n.name).copied());
                 match r {
-                    Some(ItemRef::Const(c)) => self.eval_const(c, visiting),
+                    Some(ItemRef::Const(c)) => self.const_ref(c, visiting),
                     _ => bad(self, &format!("`{}` is not a constant", n.name)),
                 }
             }
@@ -635,84 +664,116 @@ impl<'a> Collector<'a> {
                             if !self.prog.consts[c as usize].is_pub {
                                 self.err(Diagnostic::error("E0307", name.span, format!("constant `{}` is private to module `{}`", name.name, mname.name)));
                             }
-                            return self.eval_const(c, visiting);
+                            return self.const_ref(c, visiting);
                         }
                     }
                 }
                 bad(self, "not a constant")
             }
             ExprKind::Unary { op, expr } => {
-                let v = self.const_expr(expr, m, visiting)?;
+                let (v, t) = self.const_expr(expr, m, visiting, hint)?;
                 match (op, v) {
-                    (ast::UnOp::Neg, V::Int(i)) => match i.checked_neg() {
-                        Some(r) => Some(V::Int(r)),
-                        None => {
-                            self.err(Diagnostic::error("E0415", e.span, "constant overflows `Int`"));
-                            None
+                    (ast::UnOp::Neg, V::Int(i)) => {
+                        if let Ty::Prim(p) = &t {
+                            if !p.is_signed() {
+                                self.err(Diagnostic::error("E0403", e.span, format!("`-` cannot be applied to `{}`: unsigned numbers have no negative values", p.name())));
+                                return None;
+                            }
                         }
-                    },
-                    (ast::UnOp::Neg, V::Float(f)) => Some(V::Float(-f)),
-                    (ast::UnOp::Not, V::Bool(b)) => Some(V::Bool(!b)),
+                        let r = -int_value(i, &t);
+                        let (lo, hi) = int_range(&t).expect("an integer type");
+                        if r < lo || r > hi {
+                            return overflow(self, &t);
+                        }
+                        Some((V::Int(r as i64), t))
+                    }
+                    (ast::UnOp::Neg, V::Float(f)) => Some((V::Float(-f), t)),
+                    (ast::UnOp::Not, V::Bool(b)) => Some((V::Bool(!b), t)),
                     _ => bad(self, "invalid operand for this operator in a constant"),
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                let a = self.const_expr(lhs, m, visiting)?;
-                let b = self.const_expr(rhs, m, visiting)?;
                 use ast::BinOp::*;
-                let overflow = |s: &mut Self| {
-                    s.err(Diagnostic::error("E0415", e.span, "constant expression overflows `Int` or divides by zero"));
-                    None
+                // operands of arithmetic take the constant's type; a literal takes its partner's
+                let operand_hint = if matches!(op, Eq | Ne | Lt | Le | Gt | Ge | And | Or) { None } else { hint };
+                let ((a, ta), (b, tb)) = if is_num_lit(lhs) && !is_num_lit(rhs) {
+                    let r = self.const_expr(rhs, m, visiting, operand_hint)?;
+                    let l = self.const_expr(lhs, m, visiting, Some(&r.1))?;
+                    (l, r)
+                } else {
+                    let l = self.const_expr(lhs, m, visiting, operand_hint)?;
+                    let r = self.const_expr(rhs, m, visiting, Some(&l.1))?;
+                    (l, r)
                 };
+                if ta != tb {
+                    let msg = format!("operands of different types in a constant: `{}` and `{}`", self.prog.display(&ta, &[]), self.prog.display(&tb, &[]));
+                    return bad(self, &msg);
+                }
+                let t = ta;
                 match (a, b) {
                     (V::Int(x), V::Int(y)) => {
+                        let (lo, hi) = int_range(&t).expect("an integer type");
+                        let bits = int_bits(&t);
+                        let (x, y) = (int_value(x, &t), int_value(y, &t));
                         let r = match op {
-                            Add => x.checked_add(y),
-                            Sub => x.checked_sub(y),
+                            Add => Some(x + y),
+                            Sub => Some(x - y),
                             Mul => x.checked_mul(y),
-                            Div => x.checked_div(y),
-                            Rem => x.checked_rem(y),
+                            // `MIN % -1` overflows at run time, so it does here too
+                            Div | Rem if y == 0 || (x == lo && y == -1 && lo < 0) => None,
+                            Div => Some(x / y),
+                            Rem => Some(x % y),
                             BitAnd => Some(x & y),
                             BitOr => Some(x | y),
                             BitXor => Some(x ^ y),
-                            Shl => (0..64).contains(&y).then(|| x << y),
-                            Shr => (0..64).contains(&y).then(|| x >> y),
-                            Eq => return Some(V::Bool(x == y)),
-                            Ne => return Some(V::Bool(x != y)),
-                            Lt => return Some(V::Bool(x < y)),
-                            Le => return Some(V::Bool(x <= y)),
-                            Gt => return Some(V::Bool(x > y)),
-                            Ge => return Some(V::Bool(x >= y)),
+                            // bits shifted out of the type are lost, as at run time
+                            Shl => (0..bits as i128).contains(&y).then(|| wrap_bits((x as u128) << y, bits, lo < 0)),
+                            Shr => (0..bits as i128).contains(&y).then(|| x >> y),
+                            Eq => return Some((V::Bool(x == y), Ty::Bool)),
+                            Ne => return Some((V::Bool(x != y), Ty::Bool)),
+                            Lt => return Some((V::Bool(x < y), Ty::Bool)),
+                            Le => return Some((V::Bool(x <= y), Ty::Bool)),
+                            Gt => return Some((V::Bool(x > y), Ty::Bool)),
+                            Ge => return Some((V::Bool(x >= y), Ty::Bool)),
                             And | Or => return bad(self, "`&&` and `||` need Bool operands"),
                         };
                         match r {
-                            Some(v) => Some(V::Int(v)),
-                            None => overflow(self),
+                            Some(v) if v >= lo && v <= hi => Some((V::Int(v as i64), t)),
+                            _ => overflow(self, &t),
                         }
                     }
-                    (V::Float(x), V::Float(y)) => Some(match op {
-                        Add => V::Float(x + y),
-                        Sub => V::Float(x - y),
-                        Mul => V::Float(x * y),
-                        Div => V::Float(x / y),
-                        Rem => V::Float(x % y),
-                        Eq => V::Bool(x == y),
-                        Ne => V::Bool(x != y),
-                        Lt => V::Bool(x < y),
-                        Le => V::Bool(x <= y),
-                        Gt => V::Bool(x > y),
-                        Ge => V::Bool(x >= y),
-                        _ => return bad(self, "invalid operator for Float in a constant"),
-                    }),
-                    (V::Bool(x), V::Bool(y)) => Some(V::Bool(match op {
-                        And => x && y,
-                        Or => x || y,
-                        Eq => x == y,
-                        Ne => x != y,
-                        _ => return bad(self, "invalid operator for Bool in a constant"),
-                    })),
-                    (V::Str(x), V::Str(y)) if *op == Add => Some(V::Str(x + &y)),
-                    _ => bad(self, "operands of different types in a constant"),
+                    (V::Float(x), V::Float(y)) => {
+                        // Float32 arithmetic rounds every result to single precision
+                        let single = t == Ty::Prim(Prim::F32);
+                        let round = |v: f64| if single { v as f32 as f64 } else { v };
+                        let v = match op {
+                            Add => round(x + y),
+                            Sub => round(x - y),
+                            Mul => round(x * y),
+                            Div => round(x / y),
+                            Rem => round(x % y),
+                            Eq => return Some((V::Bool(x == y), Ty::Bool)),
+                            Ne => return Some((V::Bool(x != y), Ty::Bool)),
+                            Lt => return Some((V::Bool(x < y), Ty::Bool)),
+                            Le => return Some((V::Bool(x <= y), Ty::Bool)),
+                            Gt => return Some((V::Bool(x > y), Ty::Bool)),
+                            Ge => return Some((V::Bool(x >= y), Ty::Bool)),
+                            _ => return bad(self, "invalid operator for a float in a constant"),
+                        };
+                        Some((V::Float(v), t))
+                    }
+                    (V::Bool(x), V::Bool(y)) => Some((
+                        V::Bool(match op {
+                            And => x && y,
+                            Or => x || y,
+                            Eq => x == y,
+                            Ne => x != y,
+                            _ => return bad(self, "invalid operator for Bool in a constant"),
+                        }),
+                        Ty::Bool,
+                    )),
+                    (V::Str(x), V::Str(y)) if *op == Add => Some((V::Str(x + &y), Ty::Str)),
+                    _ => bad(self, "invalid operator for these operands in a constant"),
                 }
             }
             _ => bad(self, "this expression is not allowed in a constant"),
@@ -784,14 +845,21 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
             }
             return Ty::Param(i as u32);
         }
+        if let Some(p) = Prim::from_name(name) {
+            if !arity(diags, name, 0) {
+                return Ty::Error;
+            }
+            return Ty::Prim(p);
+        }
         match name {
-            "Int" | "Float" | "Bool" | "String" => {
+            // `Int64` and `Float64` are other names for `Int` and `Float`
+            "Int" | "Float" | "Bool" | "String" | "Int64" | "Float64" => {
                 if !arity(diags, name, 0) {
                     return Ty::Error;
                 }
                 return match name {
-                    "Int" => Ty::Int,
-                    "Float" => Ty::Float,
+                    "Int" | "Int64" => Ty::Int,
+                    "Float" | "Float64" => Ty::Float,
                     "Bool" => Ty::Bool,
                     _ => Ty::Str,
                 };
@@ -867,4 +935,48 @@ fn adt_type(prog: &Program, diags: &mut Diags, id: AdtId, args: &[TypeExpr], spa
         return Ty::Error;
     }
     Ty::Adt(id, args.iter().map(|a| resolve_type(prog, diags, a, m, generics, self_ty)).collect())
+}
+
+/// The range of an integer type.
+fn int_range(t: &Ty) -> Option<(i128, i128)> {
+    match t {
+        Ty::Int => Some((i64::MIN as i128, i64::MAX as i128)),
+        Ty::Prim(p) if !p.is_float() => Some(p.range()),
+        _ => None,
+    }
+}
+
+fn int_bits(t: &Ty) -> u32 {
+    match t {
+        Ty::Prim(p) => p.bits(),
+        _ => 64,
+    }
+}
+
+/// The value of an integer constant of type `t` (a `UInt64` is stored as its bits).
+fn int_value(v: i64, t: &Ty) -> i128 {
+    if *t == Ty::Prim(Prim::U64) {
+        v as u64 as i128
+    } else {
+        v as i128
+    }
+}
+
+/// The low `bits` bits of `v`, read as a signed or unsigned number.
+fn wrap_bits(v: u128, bits: u32, signed: bool) -> i128 {
+    let m = v & ((1u128 << bits) - 1);
+    if signed && m >> (bits - 1) == 1 {
+        m as i128 - (1i128 << bits)
+    } else {
+        m as i128
+    }
+}
+
+/// A number literal, possibly negated.
+fn is_num_lit(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary { op: ast::UnOp::Neg, expr } => is_num_lit(expr),
+        _ => false,
+    }
 }

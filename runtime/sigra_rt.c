@@ -103,6 +103,7 @@ int64_t sg_int_pow(int64_t base, int64_t exp, const char *file, int32_t line, in
 }
 
 static int float_repr(char *out, size_t cap, double v);
+static int float_repr_n(char *out, size_t cap, double v, int single);
 
 int64_t sg_float_to_int(double x, const char *file, int32_t line, int32_t col) {
     if (isnan(x) || x >= 9223372036854775808.0 || x < -9223372036854775808.0) {
@@ -112,6 +113,72 @@ int64_t sg_float_to_int(double x, const char *file, int32_t line, int32_t col) {
         sg_panic(text, n, file, line, col);
     }
     return (int64_t)x;
+}
+
+// The integer types by their kind code: 0 is Int, 1 to 7 are Int8, Int16, Int32, UInt8, UInt16,
+// UInt32 and UInt64 (the compiler's `Prim::kind_code`).
+typedef struct {
+    const char *name;
+    int is_unsigned;
+    long long lo;
+    unsigned long long hi;
+} int_kind;
+
+static const int_kind INT_KINDS[8] = {
+    {"Int", 0, INT64_MIN, INT64_MAX},
+    {"Int8", 0, INT8_MIN, INT8_MAX},
+    {"Int16", 0, INT16_MIN, INT16_MAX},
+    {"Int32", 0, INT32_MIN, INT32_MAX},
+    {"UInt8", 1, 0, UINT8_MAX},
+    {"UInt16", 1, 0, UINT16_MAX},
+    {"UInt32", 1, 0, UINT32_MAX},
+    {"UInt64", 1, 0, UINT64_MAX},
+};
+
+static const int_kind *int_kind_of(int32_t kind) { return &INT_KINDS[kind >= 0 && kind < 8 ? kind : 0]; }
+
+// An integer conversion whose value does not fit in the target type.
+NORETURN void sg_panic_int_conv(int64_t v, int32_t src_unsigned, int32_t kind, const char *file, int32_t line, int32_t col) {
+    const int_kind *k = int_kind_of(kind);
+    char num[32], text[160];
+    if (src_unsigned) snprintf(num, sizeof num, "%llu", (unsigned long long)v);
+    else snprintf(num, sizeof num, "%lld", (long long)v);
+    int n = snprintf(text, sizeof text, "%s does not fit in `%s` (%lld to %llu)", num, k->name, k->lo, k->hi);
+    sg_panic(text, n, file, line, col);
+}
+
+// A float that does not fit in an integer type (the compiled code checks; this reports).
+NORETURN void sg_panic_float_conv(double x, int32_t single, int32_t kind, const char *file, int32_t line, int32_t col) {
+    const int_kind *k = int_kind_of(kind);
+    char num[64], text[160];
+    float_repr_n(num, sizeof num, x, single);
+    int n = snprintf(text, sizeof text, "%s %s does not fit in `%s` (%lld to %llu)", single ? "Float32" : "Float", num, k->name, k->lo, k->hi);
+    sg_panic(text, n, file, line, col);
+}
+
+// `pow` of a sized integer: the base is given sign- or zero-extended to 64 bits, and the result
+// must fit in the type.
+int64_t sg_num_pow(int64_t base, int64_t exp, int32_t kind, const char *file, int32_t line, int32_t col) {
+    const int_kind *k = int_kind_of(kind);
+    if (exp < 0) panicf(file, line, col, "negative exponent %lld in pow", (long long)exp, 0);
+    char what[64];
+    snprintf(what, sizeof what, "integer overflow in `pow` (%s)", k->name);
+    if (k->is_unsigned) {
+        uint64_t r = 1, b = (uint64_t)base;
+        while (exp > 0) {
+            if ((exp & 1) && (__builtin_mul_overflow(r, b, &r) || r > k->hi)) sg_panic(what, (int64_t)strlen(what), file, line, col);
+            exp >>= 1;
+            if (exp > 0 && (__builtin_mul_overflow(b, b, &b) || b > k->hi)) sg_panic(what, (int64_t)strlen(what), file, line, col);
+        }
+        return (int64_t)r;
+    }
+    int64_t r = 1, b = base;
+    while (exp > 0) {
+        if ((exp & 1) && (__builtin_mul_overflow(r, b, &r) || r < k->lo || r > (long long)k->hi)) sg_panic(what, (int64_t)strlen(what), file, line, col);
+        exp >>= 1;
+        if (exp > 0 && (__builtin_mul_overflow(b, b, &b) || b > (long long)k->hi)) sg_panic(what, (int64_t)strlen(what), file, line, col);
+    }
+    return r;
 }
 
 // ----- strings -----------------------------------------------------------------------------
@@ -396,17 +463,25 @@ void sg_show_int(sg_str *buf, int64_t v) {
     sg_str_append_raw(buf, tmp, n);
 }
 
-// Shortest representation that reads back as the same double, in Python's repr style:
-// positional notation for exponents from -4 to 15, otherwise scientific; integral values keep
-// a ".0" so a Float never looks like an Int.
-static int float_repr(char *out, size_t cap, double v) {
+void sg_show_uint(sg_str *buf, int64_t v) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)(uint64_t)v);
+    sg_str_append_raw(buf, tmp, n);
+}
+
+static int float_repr(char *out, size_t cap, double v) { return float_repr_n(out, cap, v, 0); }
+
+// Shortest representation that reads back as the same double (or, with `single`, as the same
+// single-precision float), in Python's repr style: positional notation for exponents from -4 to
+// 15, otherwise scientific; integral values keep a ".0" so a Float never looks like an Int.
+static int float_repr_n(char *out, size_t cap, double v, int single) {
     if (isnan(v)) return snprintf(out, cap, "NaN");
     if (isinf(v)) return snprintf(out, cap, v > 0 ? "inf" : "-inf");
     char e[48];
     int p;
     for (p = 1; p <= 17; p++) {
         snprintf(e, sizeof e, "%.*e", p - 1, v);
-        if (strtod(e, NULL) == v) break;
+        if (single ? strtof(e, NULL) == (float)v : strtod(e, NULL) == v) break;
     }
     // e looks like "-d.ddde+XX"
     char digits[32];
@@ -457,6 +532,19 @@ void sg_show_float(sg_str *buf, double v, int32_t mode) {
         else n = snprintf(tmp, sizeof tmp, "%.*f", (int)(mode - 100), v);
     } else {
         n = float_repr(tmp, sizeof tmp, v);
+    }
+    sg_str_append_raw(buf, tmp, n);
+}
+
+void sg_show_float32(sg_str *buf, float v, int32_t mode) {
+    char tmp[400];
+    int n;
+    if (mode >= 100) {
+        if (isnan(v)) n = snprintf(tmp, sizeof tmp, "NaN");
+        else if (isinf(v)) n = snprintf(tmp, sizeof tmp, v > 0 ? "inf" : "-inf");
+        else n = snprintf(tmp, sizeof tmp, "%.*f", (int)(mode - 100), (double)v);
+    } else {
+        n = float_repr_n(tmp, sizeof tmp, (double)v, 1);
     }
     sg_str_append_raw(buf, tmp, n);
 }

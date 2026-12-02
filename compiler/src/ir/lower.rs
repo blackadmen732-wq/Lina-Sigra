@@ -141,6 +141,7 @@ impl<'a> Lowerer<'a> {
         let kind = match &ty {
             Ty::Int => TyKind::Int,
             Ty::Float => TyKind::Float,
+            Ty::Prim(p) => TyKind::Prim(*p),
             Ty::Bool => TyKind::Bool,
             Ty::Unit => TyKind::Unit,
             Ty::Str => TyKind::Str,
@@ -180,7 +181,8 @@ enum ArmBody<'x> {
 
 enum Check {
     Tag(Place, u32),
-    Int(Place, i64),
+    /// The place, the integer type it has, and the value.
+    Int(Place, TyId, i64),
     Bool(Place, bool),
     Str(Place, String),
 }
@@ -1033,7 +1035,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Rvalue::Use(Operand::Copy(Place::local(res)))
             }
             _ => {
-                let scalar = matches!(self.kind(lt), TyKind::Int | TyKind::Float | TyKind::Bool | TyKind::Unit);
+                let scalar = matches!(self.kind(lt), TyKind::Int | TyKind::Float | TyKind::Prim(_) | TyKind::Bool | TyKind::Unit);
                 let bop = bin_of(op);
                 if scalar {
                     let a = self.operand(lhs);
@@ -1218,6 +1220,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
             _ => {
                 let a = self.lower_args(fd, targs, receiver, args);
                 let _ = e;
+                let mut tys = tys;
+                // number methods are shared between number types: the backend needs the receiver's
+                if tys.is_empty() && b.on_numbers() {
+                    if let Some(r) = receiver {
+                        tys.push(self.ety(r));
+                    }
+                }
                 Rvalue::Op(Op::Builtin(b, tys), a, loc)
             }
         }
@@ -1318,7 +1327,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     binds.push((*l, place, ty));
                 }
             }
-            PatKind::Int(v) => checks.push(Check::Int(place, *v as i64)),
+            PatKind::Int(v) => checks.push(Check::Int(place, ty, *v as i64)),
             PatKind::Bool(b) => checks.push(Check::Bool(place, *b)),
             PatKind::Str(s) => checks.push(Check::Str(place, s.clone())),
             PatKind::Variant { args, .. } => {
@@ -1414,7 +1423,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         s.emit(Stmt::Assign(Place::local(tag), Rvalue::Tag(p)));
                         s.bool_tmp(Rvalue::Bin(BinOp::Eq, T_INT, Operand::Copy(Place::local(tag)), Operand::Const(Const::Int(v as i64)), loc))
                     }
-                    Check::Int(p, v) => s.bool_tmp(Rvalue::Bin(BinOp::Eq, T_INT, Operand::Copy(p), Operand::Const(Const::Int(v)), loc)),
+                    Check::Int(p, t, v) => s.bool_tmp(Rvalue::Bin(BinOp::Eq, t, Operand::Copy(p), Operand::Const(Const::Int(v)), loc)),
                     Check::Bool(p, b) => s.bool_tmp(Rvalue::Bin(BinOp::Eq, T_BOOL, Operand::Copy(p), Operand::Const(Const::Bool(b)), loc)),
                     Check::Str(p, text) => {
                         let lit = s.local("pattern", T_STR, false);

@@ -16,8 +16,8 @@ The compiler is written for two readers: people and AI agents. Every diagnostic 
 a precise location and, where possible, a fix that a tool can apply. `sigra check --json` reports
 them as data, so an agent learns facts from the compiler instead of guessing.
 
-**Status: 0.3, an early compiler.** The language follows a [draft specification](spec/SPEC.md)
-and may change before 1.0.
+**Status: 0.3, an early compiler, with the first parts of 0.4.** The language follows a
+[draft specification](spec/SPEC.md) and may change before 1.0.
 
 ```sigra
 struct Account {
@@ -82,11 +82,15 @@ the compiler rejects any function that performs an effect it has not declared.
   float printing are defined.
 - **Familiar syntax.** Braces, `fn`, `let`/`var`, `match`, `Option`/`Result` with `?`, generics with
   bounds, f-strings. No semicolons, no null, no exceptions.
+- **Numbers of every size.** `Int` and `Float` by default; `Int8` to `Int32`, `UInt8` to `UInt64`
+  and `Float32` for data formats, hashing and C libraries. A literal takes the type it needs
+  (`x + 1` with `x: UInt8`), types never mix silently, and conversions are explicit and checked:
+  `n.to_uint8()` stops the program if `n` does not fit, `n.try_to_uint8()` returns an `Option`.
 - **Tests in the language.** `test "what it checks" { ... }` items are type-checked with the code
   and run by `sigra test`, each in its own process. `panics "text"` tests that a contract or a
   check stops a bad call.
 - **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries (Sigra Bridge,
-  step 1: scalar arguments).
+  step 1: numbers of every size and booleans).
 
 ## Quick start
 
@@ -125,7 +129,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 383 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 433 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer
@@ -137,7 +141,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 | Path | Contents |
 | --- | --- |
-| [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.3) |
+| [`spec/SPEC.md`](spec/SPEC.md) | The language specification (draft 0.4, in progress) |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | Why the language is designed this way |
 | [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md) | The commands for agents and tools, and their JSON formats |
 | [`docs/AUDIT.md`](docs/AUDIT.md) | Audit of the 0.2 preview and what was kept |

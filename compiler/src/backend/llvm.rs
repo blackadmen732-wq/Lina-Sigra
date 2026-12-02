@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! LLVM backend: Sigra IR to textual LLVM IR.
 //!
-//! Layout: `Int` is i64, `Float` double, `Bool` i1, `()` i8. `String` and `List<T>` are
+//! Layout: `Int` is i64, `Float` double, `Bool` i1, `()` i8; the sized numbers are i8, i16, i32
+//! and i64 (signedness lives in the operations, not the type) and `Float32` is float. `String` and `List<T>` are
 //! `{ ptr, i64 len, i64 cap }` (a `cap` of 0 marks static string data that is never freed).
 //! Structs are LLVM structs; enums are `{ i32 tag, [N x i64] payload }` with one payload
 //! struct type per variant. Fields of recursive types are stored behind heap pointers.
@@ -12,7 +13,7 @@
 //! aggregates is needed. Integer overflow, division by zero, out-of-range shifts and list bounds
 //! are checked inline and branch to a no-return panic call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::frontend::lexer::FSpec;
@@ -35,6 +36,64 @@ pub struct Emitter<'a> {
     strings: HashMap<String, String>,
     glue_todo: Vec<(Glue, TyId)>,
     glue_done: HashSet<(Glue, TyId)>,
+    /// Declarations of intrinsics and runtime functions used by this program beyond the fixed set.
+    decls: BTreeSet<String>,
+}
+
+/// An integer type as the backend sees it.
+#[derive(Clone, Copy)]
+struct IntInfo {
+    bits: u32,
+    signed: bool,
+    /// The runtime's number for the type: 0 for `Int`, otherwise `Prim::kind_code`.
+    code: i32,
+    name: &'static str,
+}
+
+impl IntInfo {
+    fn lty(self) -> String {
+        format!("i{}", self.bits)
+    }
+    fn range(self) -> (i128, i128) {
+        if self.signed {
+            (-(1i128 << (self.bits - 1)), (1i128 << (self.bits - 1)) - 1)
+        } else {
+            (0, (1i128 << self.bits) - 1)
+        }
+    }
+    /// A value of this type written as an LLVM constant (the two's-complement bit pattern of
+    /// `v`, read as a signed number, which is how LLVM prints constants).
+    fn constant(self, v: i64) -> String {
+        if self.bits >= 64 {
+            return v.to_string();
+        }
+        let m = (v as i128) & ((1i128 << self.bits) - 1);
+        let s = if m >= 1i128 << (self.bits - 1) { m - (1i128 << self.bits) } else { m };
+        s.to_string()
+    }
+    /// The overflow message for an operator: `Int` keeps its historic wording.
+    fn overflow(self, what: &str) -> String {
+        if self.code == 0 {
+            format!("integer overflow in {}", what)
+        } else {
+            format!("integer overflow in {} ({})", what, self.name)
+        }
+    }
+}
+
+fn float_lty(bits: u32) -> &'static str {
+    if bits == 32 {
+        "float"
+    } else {
+        "double"
+    }
+}
+
+/// An LLVM float constant. A `float` constant must be written as the double with the same value,
+/// so the value is first rounded to single precision.
+fn float_const(v: f64, bits: u32) -> String {
+    let v = if bits == 32 { v as f32 as f64 } else { v };
+    format!("0x{:016X}", v.to_bits())
 }
 
 fn llvm_str_bytes(s: &[u8]) -> String {
@@ -51,7 +110,7 @@ fn llvm_str_bytes(s: &[u8]) -> String {
 
 /// Emit a complete LLVM module for the program.
 pub fn emit(p: &IrProgram) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new() };
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new() };
     for i in 0..p.funcs.len() {
         e.function(i as FuncId);
     }
@@ -84,6 +143,9 @@ pub fn emit(p: &IrProgram) -> String {
         }
     }
     out.push_str(RUNTIME_DECLS);
+    for d in &e.decls {
+        let _ = writeln!(out, "{}", d);
+    }
     for x in &p.externs {
         let ret = if x.ret == T_UNIT { "void".to_string() } else { e.abi_ret(x.ret) };
         let params: Vec<String> = x.params.iter().map(|t| e.abi_ty(*t)).collect();
@@ -103,6 +165,8 @@ impl<'a> Emitter<'a> {
         match &self.ty(t).kind {
             TyKind::Int => "i64".into(),
             TyKind::Float => "double".into(),
+            TyKind::Prim(p) if p.is_float() => "float".into(),
+            TyKind::Prim(p) => format!("i{}", p.bits()),
             TyKind::Bool => "i1".into(),
             TyKind::Unit => "i8".into(),
             TyKind::Str => "%Str".into(),
@@ -111,25 +175,60 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Parameter type as seen by C code (booleans are zero-extended bytes).
+    /// Parameter type as seen by C code: booleans and integers narrower than 32 bits are
+    /// extended by the caller, as the C ABI expects.
     fn abi_ty(&self, t: TyId) -> String {
-        match &self.ty(t).kind {
-            TyKind::Bool => "i1 zeroext".into(),
-            _ => self.lty(t),
+        match self.abi_ext(t) {
+            Some(ext) => format!("{} {}", self.lty(t), ext),
+            None => self.lty(t),
         }
     }
 
     /// Return type as seen by C code.
     fn abi_ret(&self, t: TyId) -> String {
+        match self.abi_ext(t) {
+            Some(ext) => format!("{} {}", ext, self.lty(t)),
+            None => self.lty(t),
+        }
+    }
+
+    fn abi_ext(&self, t: TyId) -> Option<&'static str> {
         match &self.ty(t).kind {
-            TyKind::Bool => "zeroext i1".into(),
-            _ => self.lty(t),
+            TyKind::Bool => Some("zeroext"),
+            TyKind::Prim(p) if !p.is_float() && p.bits() < 32 => Some(if p.is_signed() { "signext" } else { "zeroext" }),
+            _ => None,
+        }
+    }
+
+    /// The integer view of a type: `Int` and the sized integers.
+    fn int_info(&self, t: TyId) -> Option<IntInfo> {
+        match &self.ty(t).kind {
+            TyKind::Int => Some(IntInfo { bits: 64, signed: true, code: 0, name: "Int" }),
+            TyKind::Prim(p) if !p.is_float() => Some(IntInfo { bits: p.bits(), signed: p.is_signed(), code: p.kind_code(), name: p.name() }),
+            _ => None,
+        }
+    }
+
+    /// The width of a float type: 64 for `Float`, 32 for `Float32`.
+    fn float_bits(&self, t: TyId) -> Option<u32> {
+        match &self.ty(t).kind {
+            TyKind::Float => Some(64),
+            TyKind::Prim(p) if p.is_float() => Some(32),
+            _ => None,
+        }
+    }
+
+    /// Declare an intrinsic or runtime function outside the fixed set (once).
+    fn declare(&mut self, d: String) {
+        if !RUNTIME_DECLS.contains(d.as_str()) {
+            self.decls.insert(d);
         }
     }
 
     fn size_align(&self, t: TyId) -> (u64, u64) {
         match &self.ty(t).kind {
             TyKind::Int | TyKind::Float => (8, 8),
+            TyKind::Prim(p) => ((p.bits() / 8) as u64, (p.bits() / 8) as u64),
             TyKind::Bool | TyKind::Unit => (1, 1),
             TyKind::Str | TyKind::List(_) => (24, 8),
             TyKind::Struct(fs) => {
@@ -209,6 +308,8 @@ impl<'a> Emitter<'a> {
         match &self.ty(t).kind {
             TyKind::Int | TyKind::Unit => "0".into(),
             TyKind::Float => "0.0".into(),
+            TyKind::Prim(p) if p.is_float() => "0.0".into(),
+            TyKind::Prim(_) => "0".into(),
             TyKind::Bool => "false".into(),
             _ => "zeroinitializer".into(),
         }
@@ -358,6 +459,8 @@ impl<'a> Emitter<'a> {
                         c.line(format!("{} = load {}, ptr %b", y, lt));
                         let (lt_op, gt_op) = match kind {
                             TyKind::Float => ("fcmp olt", "fcmp ogt"),
+                            TyKind::Prim(p) if p.is_float() => ("fcmp olt", "fcmp ogt"),
+                            TyKind::Prim(p) if !p.is_signed() => ("icmp ult", "icmp ugt"),
                             TyKind::Bool => ("icmp ult", "icmp ugt"),
                             _ => ("icmp slt", "icmp sgt"),
                         };
@@ -693,10 +796,13 @@ impl<'e, 'a> FnCx<'e, 'a> {
         }
     }
 
-    fn constant(&mut self, c: &Const, _want: TyId) -> String {
+    fn constant(&mut self, c: &Const, want: TyId) -> String {
         match c {
-            Const::Int(v) => v.to_string(),
-            Const::Float(f) => format!("0x{:016X}", f.to_bits()),
+            Const::Int(v) => match self.e.int_info(want) {
+                Some(i) => i.constant(*v),
+                None => v.to_string(),
+            },
+            Const::Float(f) => float_const(*f, self.e.float_bits(want).unwrap_or(64)),
             Const::Bool(b) => b.to_string(),
             Const::Unit => "0".into(),
             Const::Str(s) => {
@@ -828,12 +934,17 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let r = self.tmp();
                 match (op, &self.e.ty(*t).kind) {
                     (UnOp::Not, _) => self.line(format!("{} = xor i1 {}, true", r, x)),
-                    (UnOp::Neg, TyKind::Float) => self.line(format!("{} = fneg double {}", r, x)),
                     (UnOp::Neg, _) => {
-                        let ov = self.tmp();
-                        self.line(format!("{} = icmp eq i64 {}, -9223372036854775808", ov, x));
-                        self.check(&ov, "integer overflow: negation of the smallest Int", *loc);
-                        self.line(format!("{} = sub i64 0, {}", r, x));
+                        if let Some(fb) = self.e.float_bits(*t) {
+                            self.line(format!("{} = fneg {} {}", r, float_lty(fb), x));
+                        } else {
+                            let i = self.e.int_info(*t).expect("negation of a number");
+                            let (lt, (min, _)) = (i.lty(), i.range());
+                            let ov = self.tmp();
+                            self.line(format!("{} = icmp eq {} {}, {}", ov, lt, x, min));
+                            self.check(&ov, &format!("integer overflow: negation of the smallest {}", i.name), *loc);
+                            self.line(format!("{} = sub {} 0, {}", r, lt, x));
+                        }
                     }
                 }
                 r
@@ -928,86 +1039,208 @@ impl<'e, 'a> FnCx<'e, 'a> {
     }
 
     fn binop(&mut self, op: BinOp, t: TyId, x: &str, y: &str, loc: Loc) -> String {
-        let kind = self.e.ty(t).kind.clone();
         let r = self.tmp();
-        match kind {
-            TyKind::Float => {
-                let s = match op {
-                    BinOp::Add => format!("fadd double {}, {}", x, y),
-                    BinOp::Sub => format!("fsub double {}, {}", x, y),
-                    BinOp::Mul => format!("fmul double {}, {}", x, y),
-                    BinOp::Div => format!("fdiv double {}, {}", x, y),
-                    BinOp::Rem => format!("frem double {}, {}", x, y),
-                    BinOp::Eq => format!("fcmp oeq double {}, {}", x, y),
-                    BinOp::Ne => format!("fcmp une double {}, {}", x, y),
-                    BinOp::Lt => format!("fcmp olt double {}, {}", x, y),
-                    BinOp::Le => format!("fcmp ole double {}, {}", x, y),
-                    BinOp::Gt => format!("fcmp ogt double {}, {}", x, y),
-                    BinOp::Ge => format!("fcmp oge double {}, {}", x, y),
-                    _ => format!("fadd double {}, {}", x, y),
+        if let Some(fb) = self.e.float_bits(t) {
+            let ft = float_lty(fb);
+            let s = match op {
+                BinOp::Add => "fadd",
+                BinOp::Sub => "fsub",
+                BinOp::Mul => "fmul",
+                BinOp::Div => "fdiv",
+                BinOp::Rem => "frem",
+                BinOp::Eq => "fcmp oeq",
+                BinOp::Ne => "fcmp une",
+                BinOp::Lt => "fcmp olt",
+                BinOp::Le => "fcmp ole",
+                BinOp::Gt => "fcmp ogt",
+                BinOp::Ge => "fcmp oge",
+                _ => "fadd",
+            };
+            self.line(format!("{} = {} {} {}, {}", r, s, ft, x, y));
+            return r;
+        }
+        let Some(i) = self.e.int_info(t) else {
+            // Bool and ()
+            let lt = self.e.lty(t);
+            let s = match op {
+                BinOp::Eq => format!("icmp eq {} {}, {}", lt, x, y),
+                BinOp::Ne => format!("icmp ne {} {}, {}", lt, x, y),
+                BinOp::Lt => format!("icmp ult {} {}, {}", lt, x, y),
+                BinOp::Le => format!("icmp ule {} {}, {}", lt, x, y),
+                BinOp::Gt => format!("icmp ugt {} {}, {}", lt, x, y),
+                BinOp::Ge => format!("icmp uge {} {}, {}", lt, x, y),
+                BinOp::BitAnd => format!("and {} {}, {}", lt, x, y),
+                BinOp::BitOr => format!("or {} {}, {}", lt, x, y),
+                _ => format!("xor {} {}, {}", lt, x, y),
+            };
+            self.line(format!("{} = {}", r, s));
+            return r;
+        };
+        let lt = i.lty();
+        let sg = if i.signed { "s" } else { "u" };
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let (name, sym) = match op {
+                    BinOp::Add => ("add", "+"),
+                    BinOp::Sub => ("sub", "-"),
+                    _ => ("mul", "*"),
                 };
-                self.line(format!("{} = {}", r, s));
+                let f = format!("llvm.{}{}.with.overflow.{}", sg, name, lt);
+                self.e.declare(format!("declare {{ {lt}, i1 }} @{f}({lt}, {lt})", lt = lt, f = f));
+                let (pair, ov) = (self.tmp(), self.tmp());
+                self.line(format!("{} = call {{ {lt}, i1 }} @{}({lt} {}, {lt} {})", pair, f, x, y, lt = lt));
+                self.line(format!("{} = extractvalue {{ {}, i1 }} {}, 1", ov, lt, pair));
+                self.check(&ov, &i.overflow(&format!("`{}`", sym)), loc);
+                self.line(format!("{} = extractvalue {{ {}, i1 }} {}, 0", r, lt, pair));
             }
-            TyKind::Bool | TyKind::Unit => {
-                let lt = self.e.lty(t);
-                let s = match op {
-                    BinOp::Eq => format!("icmp eq {} {}, {}", lt, x, y),
-                    BinOp::Ne => format!("icmp ne {} {}, {}", lt, x, y),
-                    BinOp::Lt => format!("icmp ult {} {}, {}", lt, x, y),
-                    BinOp::Le => format!("icmp ule {} {}, {}", lt, x, y),
-                    BinOp::Gt => format!("icmp ugt {} {}, {}", lt, x, y),
-                    BinOp::Ge => format!("icmp uge {} {}, {}", lt, x, y),
-                    BinOp::BitAnd => format!("and {} {}, {}", lt, x, y),
-                    BinOp::BitOr => format!("or {} {}, {}", lt, x, y),
-                    _ => format!("xor {} {}, {}", lt, x, y),
-                };
-                self.line(format!("{} = {}", r, s));
-            }
-            _ => match op {
-                BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                    let name = match op {
-                        BinOp::Add => "sadd",
-                        BinOp::Sub => "ssub",
-                        _ => "smul",
-                    };
-                    let (pair, ov) = (self.tmp(), self.tmp());
-                    self.line(format!("{} = call {{ i64, i1 }} @llvm.{}.with.overflow.i64(i64 {}, i64 {})", pair, name, x, y));
-                    self.line(format!("{} = extractvalue {{ i64, i1 }} {}, 1", ov, pair));
-                    let sym = match op {
-                        BinOp::Add => "+",
-                        BinOp::Sub => "-",
-                        _ => "*",
-                    };
-                    self.check(&ov, &format!("integer overflow in `{}`", sym), loc);
-                    self.line(format!("{} = extractvalue {{ i64, i1 }} {}, 0", r, pair));
-                }
-                BinOp::Div | BinOp::Rem => {
-                    let z = self.tmp();
-                    self.line(format!("{} = icmp eq i64 {}, 0", z, y));
-                    self.check(&z, if op == BinOp::Div { "division by zero" } else { "remainder by zero" }, loc);
+            BinOp::Div | BinOp::Rem => {
+                let z = self.tmp();
+                self.line(format!("{} = icmp eq {} {}, 0", z, lt, y));
+                self.check(&z, if op == BinOp::Div { "division by zero" } else { "remainder by zero" }, loc);
+                if i.signed {
                     let (m, n1, both) = (self.tmp(), self.tmp(), self.tmp());
-                    self.line(format!("{} = icmp eq i64 {}, -9223372036854775808", m, x));
-                    self.line(format!("{} = icmp eq i64 {}, -1", n1, y));
+                    self.line(format!("{} = icmp eq {} {}, {}", m, lt, x, i.range().0));
+                    self.line(format!("{} = icmp eq {} {}, -1", n1, lt, y));
                     self.line(format!("{} = and i1 {}, {}", both, m, n1));
-                    self.check(&both, if op == BinOp::Div { "integer overflow in division" } else { "integer overflow in remainder" }, loc);
-                    self.line(format!("{} = {} i64 {}, {}", r, if op == BinOp::Div { "sdiv" } else { "srem" }, x, y));
+                    self.check(&both, &i.overflow(if op == BinOp::Div { "division" } else { "remainder" }), loc);
                 }
-                BinOp::Shl | BinOp::Shr => {
-                    let bad = self.tmp();
-                    self.line(format!("{} = icmp uge i64 {}, 64", bad, y));
-                    self.check(&bad, "shift amount must be between 0 and 63", loc);
-                    self.line(format!("{} = {} i64 {}, {}", r, if op == BinOp::Shl { "shl" } else { "ashr" }, x, y));
+                let inst = if op == BinOp::Div { "div" } else { "rem" };
+                self.line(format!("{} = {}{} {} {}, {}", r, sg, inst, lt, x, y));
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let bad = self.tmp();
+                self.line(format!("{} = icmp uge {} {}, {}", bad, lt, y, i.bits));
+                self.check(&bad, &format!("shift amount must be between 0 and {}", i.bits - 1), loc);
+                let inst = match (op, i.signed) {
+                    (BinOp::Shl, _) => "shl",
+                    (_, true) => "ashr",
+                    _ => "lshr",
+                };
+                self.line(format!("{} = {} {} {}, {}", r, inst, lt, x, y));
+            }
+            BinOp::BitAnd => self.line(format!("{} = and {} {}, {}", r, lt, x, y)),
+            BinOp::BitOr => self.line(format!("{} = or {} {}, {}", r, lt, x, y)),
+            BinOp::BitXor => self.line(format!("{} = xor {} {}, {}", r, lt, x, y)),
+            BinOp::Eq => self.line(format!("{} = icmp eq {} {}, {}", r, lt, x, y)),
+            BinOp::Ne => self.line(format!("{} = icmp ne {} {}, {}", r, lt, x, y)),
+            BinOp::Lt => self.line(format!("{} = icmp {}lt {} {}, {}", r, sg, lt, x, y)),
+            BinOp::Le => self.line(format!("{} = icmp {}le {} {}, {}", r, sg, lt, x, y)),
+            BinOp::Gt => self.line(format!("{} = icmp {}gt {} {}, {}", r, sg, lt, x, y)),
+            BinOp::Ge => self.line(format!("{} = icmp {}ge {} {}, {}", r, sg, lt, x, y)),
+        }
+        r
+    }
+
+    /// Convert `x` from one number type to another. Integers convert exactly or stop the
+    /// program; floats convert to integers by truncation toward zero, checked; integers convert
+    /// to floats by rounding; a `Float` too large for `Float32` stops the program.
+    ///
+    /// With `try_it`, nothing stops the program: the result comes with an i1 that is false
+    /// where the conversion would have failed (and the value is then meaningless).
+    fn convert(&mut self, src: TyId, dst: TyId, x: &str, loc: Loc, try_it: bool) -> (String, String) {
+        match (self.e.int_info(src), self.e.float_bits(src), self.e.int_info(dst), self.e.float_bits(dst)) {
+            (Some(s), _, Some(d), _) => {
+                let ((slo, shi), (dlo, dhi)) = (s.range(), d.range());
+                let mut ok = "true".to_string();
+                if slo < dlo || shi > dhi {
+                    let wide = self.tmp();
+                    self.line(format!("{} = {} {} {} to i128", wide, if s.signed { "sext" } else { "zext" }, s.lty(), x));
+                    let (lo, hi, bad) = (self.tmp(), self.tmp(), self.tmp());
+                    self.line(format!("{} = icmp slt i128 {}, {}", lo, wide, dlo));
+                    self.line(format!("{} = icmp sgt i128 {}, {}", hi, wide, dhi));
+                    self.line(format!("{} = or i1 {}, {}", bad, lo, hi));
+                    if try_it {
+                        let k = self.tmp();
+                        self.line(format!("{} = xor i1 {}, true", k, bad));
+                        ok = k;
+                    } else {
+                        let (no, fine) = (self.bb(), self.bb());
+                        self.line(format!("br i1 {}, label %{}, label %{}", bad, no, fine));
+                        self.start(&no);
+                        let v64 = self.tmp();
+                        self.line(format!("{} = trunc i128 {} to i64", v64, wide));
+                        let la = self.loc_args(loc);
+                        self.e.declare("declare void @sg_panic_int_conv(i64, i32, i32, ptr, i32, i32) noreturn".into());
+                        self.line(format!("call void @sg_panic_int_conv(i64 {}, i32 {}, i32 {}, {})", v64, !s.signed as i32, d.code, la));
+                        self.line("unreachable".into());
+                        self.start(&fine);
+                    }
                 }
-                BinOp::BitAnd => self.line(format!("{} = and i64 {}, {}", r, x, y)),
-                BinOp::BitOr => self.line(format!("{} = or i64 {}, {}", r, x, y)),
-                BinOp::BitXor => self.line(format!("{} = xor i64 {}, {}", r, x, y)),
-                BinOp::Eq => self.line(format!("{} = icmp eq i64 {}, {}", r, x, y)),
-                BinOp::Ne => self.line(format!("{} = icmp ne i64 {}, {}", r, x, y)),
-                BinOp::Lt => self.line(format!("{} = icmp slt i64 {}, {}", r, x, y)),
-                BinOp::Le => self.line(format!("{} = icmp sle i64 {}, {}", r, x, y)),
-                BinOp::Gt => self.line(format!("{} = icmp sgt i64 {}, {}", r, x, y)),
-                BinOp::Ge => self.line(format!("{} = icmp sge i64 {}, {}", r, x, y)),
-            },
+                (self.resize(x, s, d.bits), ok)
+            }
+            (Some(s), _, _, Some(db)) => {
+                let r = self.tmp();
+                self.line(format!("{} = {} {} {} to {}", r, if s.signed { "sitofp" } else { "uitofp" }, s.lty(), x, float_lty(db)));
+                (r, "true".into())
+            }
+            (_, Some(sb), Some(d), _) => {
+                let xd = if sb == 32 {
+                    let w = self.tmp();
+                    self.line(format!("{} = fpext float {} to double", w, x));
+                    w
+                } else {
+                    x.to_string()
+                };
+                // truncate toward zero, then check the bounds (exact powers of two as doubles);
+                // the ordered comparisons are false for NaN
+                let (lo, hi) = d.range();
+                let (t, a, b, ok) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = call double @llvm.trunc.f64(double {})", t, xd));
+                self.line(format!("{} = fcmp oge double {}, {}", a, t, float_const(lo as f64, 64)));
+                self.line(format!("{} = fcmp olt double {}, {}", b, t, float_const((hi + 1) as f64, 64)));
+                self.line(format!("{} = and i1 {}, {}", ok, a, b));
+                if !try_it {
+                    let (no, fine) = (self.bb(), self.bb());
+                    self.line(format!("br i1 {}, label %{}, label %{}", ok, fine, no));
+                    self.start(&no);
+                    let la = self.loc_args(loc);
+                    self.e.declare("declare void @sg_panic_float_conv(double, i32, i32, ptr, i32, i32) noreturn".into());
+                    self.line(format!("call void @sg_panic_float_conv(double {}, i32 {}, i32 {}, {})", xd, (sb == 32) as i32, d.code, la));
+                    self.line("unreachable".into());
+                    self.start(&fine);
+                }
+                let (raw, v) = (self.tmp(), self.tmp());
+                self.line(format!("{} = {} double {} to {}", raw, if d.signed { "fptosi" } else { "fptoui" }, t, d.lty()));
+                self.line(format!("{} = freeze {} {}", v, d.lty(), raw));
+                (v, if try_it { ok } else { "true".into() })
+            }
+            (_, Some(sb), _, Some(db)) => {
+                let r = self.tmp();
+                if sb < db {
+                    self.line(format!("{} = fpext float {} to double", r, x));
+                    return (r, "true".into());
+                }
+                self.line(format!("{} = fptrunc double {} to float", r, x));
+                // a finite value that becomes infinite does not fit
+                self.e.declare("declare float @llvm.fabs.f32(float)".into());
+                let (ra, inf, xa, fin, bad) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = call float @llvm.fabs.f32(float {})", ra, r));
+                self.line(format!("{} = fcmp oeq float {}, 0x7FF0000000000000", inf, ra));
+                self.line(format!("{} = call double @llvm.fabs.f64(double {})", xa, x));
+                self.line(format!("{} = fcmp one double {}, 0x7FF0000000000000", fin, xa));
+                self.line(format!("{} = and i1 {}, {}", bad, inf, fin));
+                if try_it {
+                    let k = self.tmp();
+                    self.line(format!("{} = xor i1 {}, true", k, bad));
+                    return (r, k);
+                }
+                self.check(&bad, "this Float does not fit in `Float32` (whose largest value is about 3.4e38)", loc);
+                (r, "true".into())
+            }
+            _ => (x.to_string(), "true".into()),
+        }
+    }
+
+    /// Change the width of an integer of type `s` to `bits`, extending by its signedness.
+    fn resize(&mut self, x: &str, s: IntInfo, bits: u32) -> String {
+        if bits == s.bits {
+            return x.to_string();
+        }
+        let r = self.tmp();
+        if bits < s.bits {
+            self.line(format!("{} = trunc {} {} to i{}", r, s.lty(), x, bits));
+        } else {
+            self.line(format!("{} = {} {} {} to i{}", r, if s.signed { "sext" } else { "zext" }, s.lty(), x, bits));
         }
         r
     }
@@ -1093,6 +1326,15 @@ impl<'e, 'a> FnCx<'e, 'a> {
         }
     }
 
+    /// The float type a shared float method works on: `Float`, or `Float32` when the receiver is
+    /// one. Returns the type, its LLVM name and the intrinsic suffix.
+    fn float_of(&self, tys: &[TyId]) -> (TyId, &'static str, &'static str) {
+        match tys.first() {
+            Some(t) if self.e.float_bits(*t) == Some(32) => (*t, "float", "f32"),
+            _ => (T_FLOAT, "double", "f64"),
+        }
+    }
+
     fn out_str(&mut self, call: impl FnOnce(&str) -> String) -> String {
         let out = self.alloca("%Str");
         let c = call(&out);
@@ -1149,17 +1391,29 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 r
             }
             B::FloatAbs | B::FloatSqrt | B::FloatFloor | B::FloatCeil | B::FloatRound | B::FloatTrunc => {
-                let x = self.arg_val(&args[0], T_FLOAT);
+                let (t, ft, sfx) = self.float_of(tys);
+                let x = self.arg_val(&args[0], t);
                 let name = match b {
-                    B::FloatAbs => "llvm.fabs.f64",
-                    B::FloatSqrt => "llvm.sqrt.f64",
-                    B::FloatFloor => "llvm.floor.f64",
-                    B::FloatCeil => "llvm.ceil.f64",
-                    B::FloatRound => "llvm.round.f64",
-                    _ => "llvm.trunc.f64",
+                    B::FloatAbs => "fabs",
+                    B::FloatSqrt => "sqrt",
+                    B::FloatFloor => "floor",
+                    B::FloatCeil => "ceil",
+                    B::FloatRound => "round",
+                    _ => "trunc",
                 };
+                self.e.declare(format!("declare {ft} @llvm.{}.{}({ft})", name, sfx, ft = ft));
                 let r = self.tmp();
-                self.line(format!("{} = call double @{}(double {})", r, name, x));
+                self.line(format!("{} = call {ft} @llvm.{}.{}({ft} {})", r, name, sfx, x, ft = ft));
+                r
+            }
+            B::FloatMin | B::FloatMax => {
+                let (t, ft, sfx) = self.float_of(tys);
+                let x = self.arg_val(&args[0], t);
+                let y = self.arg_val(&args[1], t);
+                let name = if b == B::FloatMin { "minnum" } else { "maxnum" };
+                self.e.declare(format!("declare {ft} @llvm.{}.{}({ft}, {ft})", name, sfx, ft = ft));
+                let r = self.tmp();
+                self.line(format!("{} = call {ft} @llvm.{}.{}({ft} {}, {ft} {})", r, name, sfx, x, y, ft = ft));
                 r
             }
             B::FloatSin | B::FloatCos | B::FloatTan | B::FloatAtan | B::FloatExp | B::FloatLn | B::FloatLog10 => {
@@ -1177,15 +1431,10 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call double @{}(double {})", r, name, x));
                 r
             }
-            B::FloatAtan2 | B::FloatPow | B::FloatMin | B::FloatMax => {
+            B::FloatAtan2 | B::FloatPow => {
                 let x = self.arg_val(&args[0], T_FLOAT);
                 let y = self.arg_val(&args[1], T_FLOAT);
-                let name = match b {
-                    B::FloatAtan2 => "atan2",
-                    B::FloatPow => "pow",
-                    B::FloatMin => "llvm.minnum.f64",
-                    _ => "llvm.maxnum.f64",
-                };
+                let name = if b == B::FloatAtan2 { "atan2" } else { "pow" };
                 let r = self.tmp();
                 self.line(format!("{} = call double @{}(double {}, double {})", r, name, x, y));
                 r
@@ -1197,10 +1446,77 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 r
             }
             B::FloatIsNan => {
-                let x = self.arg_val(&args[0], T_FLOAT);
+                let (t, ft, _) = self.float_of(tys);
+                let x = self.arg_val(&args[0], t);
                 let r = self.tmp();
-                self.line(format!("{} = fcmp uno double {}, {}", r, x, x));
+                self.line(format!("{} = fcmp uno {} {}, {}", r, ft, x, x));
                 r
+            }
+            // ----- conversions and the sized integers
+            B::NumTo(_) => {
+                let src = tys[0];
+                let x = self.arg_val(&args[0], src);
+                self.convert(src, dest, &x, loc, false).0
+            }
+            B::NumTryTo(_) => {
+                let src = tys[0];
+                let TyKind::Enum(vs) = self.e.ty(dest).kind.clone() else { unreachable!("try_to returns an Option") };
+                let target = vs[0].1[0];
+                let x = self.arg_val(&args[0], src);
+                let (v, ok) = self.convert(src, target, &x, loc, true);
+                self.option(dest, &ok, &v, target)
+            }
+            B::NumWrappingAdd | B::NumWrappingSub | B::NumWrappingMul => {
+                let t = tys[0];
+                let lt = self.e.lty(t);
+                let x = self.arg_val(&args[0], t);
+                let y = self.arg_val(&args[1], t);
+                let inst = match b {
+                    B::NumWrappingAdd => "add",
+                    B::NumWrappingSub => "sub",
+                    _ => "mul",
+                };
+                let r = self.tmp();
+                self.line(format!("{} = {} {} {}, {}", r, inst, lt, x, y));
+                r
+            }
+            B::NumAbs => {
+                let t = tys[0];
+                let i = self.e.int_info(t).expect("abs of an integer");
+                let lt = i.lty();
+                let x = self.arg_val(&args[0], t);
+                let ov = self.tmp();
+                self.line(format!("{} = icmp eq {} {}, {}", ov, lt, x, i.range().0));
+                self.check(&ov, &format!("integer overflow: abs of the smallest {}", i.name), loc);
+                let (neg, n, r) = (self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = icmp slt {} {}, 0", neg, lt, x));
+                self.line(format!("{} = sub {} 0, {}", n, lt, x));
+                self.line(format!("{} = select i1 {}, {lt} {}, {lt} {}", r, neg, n, x, lt = lt));
+                r
+            }
+            B::NumMin | B::NumMax => {
+                let t = tys[0];
+                let i = self.e.int_info(t).expect("min of integers");
+                let lt = i.lty();
+                let x = self.arg_val(&args[0], t);
+                let y = self.arg_val(&args[1], t);
+                let (c, r) = (self.tmp(), self.tmp());
+                let pred = format!("{}{}", if i.signed { "s" } else { "u" }, if b == B::NumMin { "lt" } else { "gt" });
+                self.line(format!("{} = icmp {} {} {}, {}", c, pred, lt, x, y));
+                self.line(format!("{} = select i1 {}, {lt} {}, {lt} {}", r, c, x, y, lt = lt));
+                r
+            }
+            B::NumPow => {
+                let t = tys[0];
+                let i = self.e.int_info(t).expect("pow of an integer");
+                let x = self.arg_val(&args[0], t);
+                let n = self.arg_val(&args[1], T_INT);
+                let x64 = self.resize(&x, i, 64);
+                self.e.declare("declare i64 @sg_num_pow(i64, i64, i32, ptr, i32, i32)".into());
+                let v = self.tmp();
+                self.line(format!("{} = call i64 @sg_num_pow(i64 {}, i64 {}, i32 {}, {})", v, x64, n, i.code, la));
+                let wide = IntInfo { bits: 64, ..i };
+                self.resize(&v, wide, i.bits)
             }
             // ----- String
             B::StrLen | B::StrIsEmpty => {
@@ -1565,12 +1881,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
         let kind = self.e.ty(t).kind.clone();
         let lt = self.e.lty(t);
         match kind {
-            TyKind::Int | TyKind::Bool | TyKind::Unit | TyKind::Float => {
+            TyKind::Int | TyKind::Bool | TyKind::Unit | TyKind::Float | TyKind::Prim(_) => {
                 let (x, y, r) = (self.tmp(), self.tmp(), self.tmp());
                 self.line(format!("{} = load {}, ptr {}", x, lt, a));
                 self.line(format!("{} = load {}, ptr {}", y, lt, b));
-                if kind == TyKind::Float {
-                    self.line(format!("{} = fcmp oeq double {}, {}", r, x, y));
+                if self.e.float_bits(t).is_some() {
+                    self.line(format!("{} = fcmp oeq {} {}, {}", r, lt, x, y));
                 } else {
                     self.line(format!("{} = icmp eq {} {}, {}", r, lt, x, y));
                 }
@@ -1670,6 +1986,24 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let x = self.tmp();
                 self.line(format!("{} = load double, ptr {}", x, v));
                 self.line(format!("call void @sg_show_float(ptr %buf, double {}, i32 %mode)", x));
+            }
+            TyKind::Prim(p) if p.is_float() => {
+                let x = self.tmp();
+                self.line(format!("{} = load float, ptr {}", x, v));
+                self.e.declare("declare void @sg_show_float32(ptr, float, i32)".into());
+                self.line(format!("call void @sg_show_float32(ptr %buf, float {}, i32 %mode)", x));
+            }
+            TyKind::Prim(_) => {
+                let i = self.e.int_info(t).expect("an integer");
+                let x = self.tmp();
+                self.line(format!("{} = load {}, ptr {}", x, lt, v));
+                let w = self.resize(&x, i, 64);
+                if i.bits == 64 && !i.signed {
+                    self.e.declare("declare void @sg_show_uint(ptr, i64)".into());
+                    self.line(format!("call void @sg_show_uint(ptr %buf, i64 {})", w));
+                } else {
+                    self.line(format!("call void @sg_show_int(ptr %buf, i64 {})", w));
+                }
             }
             TyKind::Bool => {
                 let (x, y) = (self.tmp(), self.tmp());

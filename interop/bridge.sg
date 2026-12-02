@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Sigra Bridge, step 1: one Sigra program calling C, C++, Rust and the C maths library through
-// the C ABI. The `extern "C"` declarations are the trust boundary: the compiler checks every
+// the C ABI, with integers and floats of every size. The `extern "C"` declarations are the trust boundary: the compiler checks every
 // call against them, and `sigra effects` lists them, but it cannot check the foreign code.
 // A foreign function that has effects must say so (`c_log_value` prints).
 
@@ -11,9 +11,13 @@ extern "C" {
     fn c_is_even(x: Int) -> Bool
     fn c_scale(x: Float, factor: Float) -> Float
     fn c_log_value(x: Int) uses console
+    fn c_saturate_u8(x: Int16) -> UInt8
+    fn c_negate_i8(x: Int8) -> Int8
+    fn c_halve_f32(x: Float32) -> Float32
     fn cpp_median3(a: Int, b: Int, c: Int) -> Int
     fn rust_gcd(a: Int, b: Int) -> Int
     fn rust_is_prime(n: Int) -> Bool
+    fn rust_fnv_step(hash: UInt32, byte: UInt8) -> UInt32
     fn hypot(x: Float, y: Float) -> Float
 }
 
@@ -32,4 +36,12 @@ fn main() uses console {
     }
     println(f"primes below 30 = {primes}")
     println(f"hypot(3.0, 4.0) = {hypot(3.0, 4.0)}")
+    println(f"saturate(300) = {c_saturate_u8(300)}, saturate(-7) = {c_saturate_u8(-7)}")
+    println(f"negate(5) = {c_negate_i8(5)}, halve(3.0) = {c_halve_f32(3.0)}")
+    let word = "fox"
+    var hash: UInt32 = 2166136261
+    for i in 0..word.len() {
+        hash = rust_fnv_step(hash, word.byte(i).to_uint8())
+    }
+    println(f"fnv1a(\"fox\") = {hash}")
 }

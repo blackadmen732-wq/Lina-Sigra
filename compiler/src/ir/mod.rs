@@ -21,6 +21,7 @@ use std::fmt::Write as _;
 
 use crate::frontend::lexer::FSpec;
 use crate::semantic::builtins::Builtin;
+pub use crate::semantic::types::Prim;
 
 pub type TyId = u32;
 pub type FuncId = u32;
@@ -37,6 +38,8 @@ pub const T_STR: TyId = 4;
 pub enum TyKind {
     Int,
     Float,
+    /// A sized number: `Int8` ... `UInt64`, `Float32`.
+    Prim(Prim),
     Bool,
     Unit,
     Str,
