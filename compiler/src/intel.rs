@@ -24,131 +24,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::diag::{json_string, Diags, FileId, Span};
+use crate::diag::{Diags, FileId, Span};
 use crate::frontend::ast::{ExternBlock, ImplDecl, ItemKind};
 use crate::semantic::types::*;
 
 /// The version of the JSON formats written by this module.
 pub const FORMAT_VERSION: i64 = 1;
 
-// ----- JSON ----------------------------------------------------------------------------------
-
-/// A JSON value. Objects keep their keys in insertion order, so output is deterministic.
-#[derive(Clone, Debug)]
-pub enum Json {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    pub fn obj(pairs: Vec<(&str, Json)>) -> Json {
-        Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-    }
-
-    pub fn str(s: impl Into<String>) -> Json {
-        Json::Str(s.into())
-    }
-
-    pub fn strs<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Json {
-        Json::Arr(items.into_iter().map(|s| Json::Str(s.into())).collect())
-    }
-
-    fn is_scalar(&self) -> bool {
-        !matches!(self, Json::Arr(_) | Json::Obj(_))
-    }
-
-    fn compact(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Json::Int(n) => {
-                let _ = write!(out, "{}", n);
-            }
-            Json::Str(s) => out.push_str(&json_string(s)),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, x) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    x.compact(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(pairs) => {
-                out.push('{');
-                for (i, (k, v)) in pairs.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&json_string(k));
-                    out.push_str(": ");
-                    v.compact(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    /// The layout: the top-level object has one key per line, and a list of records directly
-    /// under it has one record per line. Everything deeper is written on the record's line, so
-    /// each symbol, call or diagnostic is one line of text (easy to grep, cheap to read).
-    fn pretty(&self, out: &mut String, level: usize) {
-        let breaks = match self {
-            Json::Obj(pairs) => level == 0 && !pairs.is_empty(),
-            Json::Arr(items) => level <= 1 && items.iter().any(|x| !x.is_scalar()),
-            _ => false,
-        };
-        if !breaks {
-            self.compact(out);
-            return;
-        }
-        let pad = "  ".repeat(level + 1);
-        match self {
-            Json::Arr(items) => {
-                out.push_str("[\n");
-                for (i, x) in items.iter().enumerate() {
-                    out.push_str(&pad);
-                    x.pretty(out, level + 1);
-                    if i + 1 < items.len() {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                }
-                out.push_str(&"  ".repeat(level));
-                out.push(']');
-            }
-            Json::Obj(pairs) => {
-                out.push_str("{\n");
-                for (i, (k, v)) in pairs.iter().enumerate() {
-                    out.push_str(&pad);
-                    out.push_str(&json_string(k));
-                    out.push_str(": ");
-                    v.pretty(out, level + 1);
-                    if i + 1 < pairs.len() {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                }
-                out.push_str(&"  ".repeat(level));
-                out.push('}');
-            }
-            _ => self.compact(out),
-        }
-    }
-
-    /// The value as indented JSON text, ending with a line break.
-    pub fn to_pretty(&self) -> String {
-        let mut s = String::new();
-        self.pretty(&mut s, 0);
-        s.push('\n');
-        s
-    }
-}
+pub use crate::json::Json;
 
 // ----- the model -----------------------------------------------------------------------------
 

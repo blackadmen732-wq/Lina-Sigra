@@ -42,7 +42,7 @@ pub struct GitLoader {
     cwd: PathBuf,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("cannot run git: {}", e))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
@@ -51,7 +51,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn absolute(cwd: &Path, p: &Path) -> PathBuf {
+pub(crate) fn absolute(cwd: &Path, p: &Path) -> PathBuf {
     if p.is_absolute() {
         p.to_path_buf()
     } else {
@@ -60,7 +60,7 @@ fn absolute(cwd: &Path, p: &Path) -> PathBuf {
 }
 
 /// Remove `.` and `..` without touching the file system.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -546,6 +546,9 @@ pub struct Report {
     pub fixed: Vec<DiagFacts>,
     /// Why the change fails the gate; empty when it passes.
     pub reasons: Vec<String>,
+    /// The kind of each reason: `errors`, `effect`, `foreign`, `contract`, `test-change`,
+    /// `test-failure`, `tests-not-run`, `api`, `warnings` or `budget`.
+    pub reason_kinds: Vec<&'static str>,
 }
 
 fn diff_lists(before: &[String], after: &[String]) -> (Vec<String>, Vec<String>) {
@@ -725,6 +728,7 @@ pub fn compare(entry: &str, base: &str, before: &Snapshot, after: &Snapshot, pol
 
 fn decide(r: &mut Report, p: &Policy) {
     let mut reasons = Vec::new();
+    let mut kinds: Vec<&'static str> = Vec::new();
     if !r.errors.is_empty() {
         let first = &r.errors[0];
         reasons.push(format!(
@@ -737,31 +741,37 @@ fn decide(r: &mut Report, p: &Policy) {
             first.message,
             r.entry
         ));
+        kinds.push("errors");
     }
     for (e, path) in &r.effects_added {
         if !p.allow_effects.iter().any(|a| effect_covers(a, e)) {
             let via = if path.is_empty() { String::new() } else { format!(" ({})", path.join(" -> ")) };
             reasons.push(format!("the change gives the program the effect `{}`{}; approve it with --allow-effect {}", e, via, e));
+            kinds.push("effect");
         }
     }
     if !p.allow_foreign && !r.foreign_added.is_empty() {
         reasons.push(format!("the program now trusts foreign code it did not trust before: {}; approve it with --allow-foreign", r.foreign_added.join(", ")));
+        kinds.push("foreign");
     }
     if !p.allow_contract_changes {
         for c in r.fns_changed.iter().filter(|c| c.weakens_contract()) {
             let lost: Vec<String> = c.requires_removed.iter().map(|x| format!("`requires {}`", x)).chain(c.ensures_removed.iter().map(|x| format!("`ensures {}`", x))).collect();
             reasons.push(format!("`{}` lost {}; approve it with --allow-contract-changes", c.name, lost.join(" and ")));
+            kinds.push("contract");
         }
     }
     if !p.allow_test_changes && (!r.tests_removed.is_empty() || !r.tests_changed.is_empty()) {
         let mut parts: Vec<String> = r.tests_removed.iter().map(|t| format!("{} (removed)", t)).collect();
         parts.extend(r.tests_changed.iter().map(|(t, what)| format!("{} ({} changed)", t, what.join(", "))));
         reasons.push(format!("the change removes or edits existing tests: {}; approve it with --allow-test-changes", parts.join(", ")));
+        kinds.push("test-change");
     }
     if let Some(run) = &r.test_run {
         if let Some(why) = &run.not_run {
             if r.errors.is_empty() {
                 reasons.push(format!("the tests could not run: {}", why));
+                kinds.push("tests-not-run");
             }
         } else if run.failed > 0 {
             let first: Vec<String> = run.failures.iter().take(3).map(|(t, m)| format!("{}: {}", t, m)).collect();
@@ -774,6 +784,7 @@ fn decide(r: &mut Report, p: &Policy) {
                 if run.failures.len() > 3 { ", and more" } else { "" },
                 r.entry
             ));
+            kinds.push("test-failure");
         }
     }
     if p.no_api_changes {
@@ -784,29 +795,35 @@ fn decide(r: &mut Report, p: &Policy) {
         api.extend(r.types_changed.iter().filter(|c| c.api).map(|c| format!("`{}` changed", c.name)));
         if !api.is_empty() {
             reasons.push(format!("the public API changed: {}; the gate runs with --no-api-changes", api.join(", ")));
+            kinds.push("api");
         }
     }
     if p.no_new_warnings && !r.new_warnings.is_empty() {
         reasons.push(format!("the change adds {} warning{}; the gate runs with --no-new-warnings", r.new_warnings.len(), if r.new_warnings.len() == 1 { "" } else { "s" }));
+        kinds.push("warnings");
     }
     if let Some(max) = p.max_files {
         if r.files.len() > max {
             reasons.push(format!("the change touches {} files, more than the budget of {} (--max-files)", r.files.len(), max));
+            kinds.push("budget");
         }
     }
     if let Some(max) = p.max_lines {
         let n = r.lines_added + r.lines_removed;
         if n > max {
             reasons.push(format!("the change adds and removes {} lines, more than the budget of {} (--max-lines)", n, max));
+            kinds.push("budget");
         }
     }
     if let Some(max) = p.max_functions {
         let n = r.fns_added.len() + r.fns_removed.len() + r.fns_changed.len();
         if n > max {
             reasons.push(format!("the change adds, removes or changes {} functions, more than the budget of {} (--max-functions)", n, max));
+            kinds.push("budget");
         }
     }
     r.reasons = reasons;
+    r.reason_kinds = kinds;
 }
 
 // ----- reporting -----------------------------------------------------------------------------
@@ -884,6 +901,7 @@ impl Report {
             ("base", s(&self.base)),
             ("verdict", s(if self.passed() { "pass" } else { "fail" })),
             ("reasons", Json::strs(self.reasons.clone())),
+            ("reason_kinds", Json::strs(self.reason_kinds.iter().copied())),
             ("complete", Json::Bool(self.complete)),
             ("base_exists", Json::Bool(self.base_exists)),
             ("base_complete", Json::Bool(self.base_complete)),
@@ -1123,72 +1141,86 @@ impl Report {
     }
 }
 
-/// Run the gate on `entry`: build the baseline and the current snapshot, compare and decide.
-/// `base` is a git revision or, with `base_file`, an older copy of the entry file.
-pub fn run(entry: &Path, base: Option<&str>, base_file: Option<&Path>, policy: &Policy) -> Result<Report, String> {
+/// The program as it is now: checked with tolerant analysis, with its snapshot.
+pub struct Current {
+    pub prog: crate::semantic::Program,
+    pub diags: Diags,
+    /// Whether analysis completed without errors (the program can be built and tested).
+    pub complete: bool,
+    pub snapshot: Snapshot,
+}
+
+fn snapshot_of(entry: &Path, loader: &mut dyn SourceLoader) -> Result<(crate::semantic::Program, Diags, bool, Snapshot), String> {
     let mut diags = Diags::default();
-    let mut loader = crate::semantic::collect::FsLoader;
-    let (prog, complete) = crate::semantic::analyze_tolerant(entry, &mut loader, &mut diags)?;
+    let (prog, complete) = crate::semantic::analyze_tolerant(entry, loader, &mut diags)?;
     if complete {
         for w in crate::agent::unused_warnings(&prog) {
             diags.push(w);
         }
     }
-    let model = Model::build(&prog, entry, complete);
-    let after = Snapshot::from_model(&model, &diags);
+    let snapshot = {
+        let model = Model::build(&prog, entry, complete);
+        Snapshot::from_model(&model, &diags)
+    };
+    Ok((prog, diags, complete, snapshot))
+}
 
-    let (label, before) = match base_file {
+/// Analyse the program on disk.
+pub fn current(entry: &Path) -> Result<Current, String> {
+    let mut loader = crate::semantic::collect::FsLoader;
+    let (prog, diags, complete, snapshot) = snapshot_of(entry, &mut loader)?;
+    Ok(Current { prog, diags, complete, snapshot })
+}
+
+/// The baseline: the program in git revision `base` (`HEAD` by default), or the older copy
+/// `base_file`. Returns a label for reports and the snapshot; a program that does not exist in
+/// the revision has an empty snapshot.
+pub fn baseline(entry: &Path, base: Option<&str>, base_file: Option<&Path>) -> Result<(String, Snapshot), String> {
+    match base_file {
         Some(old) => {
-            let mut bd = Diags::default();
             let mut fs = crate::semantic::collect::FsLoader;
-            let snap = match crate::semantic::analyze_tolerant(old, &mut fs, &mut bd) {
-                Ok((bp, bc)) => {
-                    if bc {
-                        for w in crate::agent::unused_warnings(&bp) {
-                            bd.push(w);
-                        }
-                    }
-                    let bm = Model::build(&bp, old, bc);
-                    Snapshot::from_model(&bm, &bd)
-                }
-                Err(e) => return Err(e),
-            };
-            (old.display().to_string(), snap)
+            let (_, _, _, snap) = snapshot_of(old, &mut fs)?;
+            Ok((old.display().to_string(), snap))
         }
         None => {
             let rev = base.unwrap_or("HEAD");
             let mut git = GitLoader::new(rev, entry)?;
-            let mut bd = Diags::default();
-            let snap = match crate::semantic::analyze_tolerant(entry, &mut git, &mut bd) {
-                Ok((bp, bc)) => {
-                    if bc {
-                        for w in crate::agent::unused_warnings(&bp) {
-                            bd.push(w);
-                        }
-                    }
-                    let bm = Model::build(&bp, entry, bc);
-                    Snapshot::from_model(&bm, &bd)
-                }
-                // the entry file does not exist in that revision: the whole program is new
-                Err(_) => Snapshot::default(),
-            };
-            (rev.to_string(), snap)
+            // when the entry file does not exist in that revision, the whole program is new
+            let snap = snapshot_of(entry, &mut git).map(|(_, _, _, s)| s).unwrap_or_default();
+            Ok((rev.to_string(), snap))
         }
-    };
-    let mut report = compare(&entry.display().to_string(), &label, &before, &after, policy);
+    }
+}
+
+/// Summarise a test run for the gate's report.
+pub fn test_run_of(t: &crate::testing::TestReport) -> TestRun {
+    TestRun {
+        passed: t.count(crate::testing::Status::Pass),
+        failed: t.count(crate::testing::Status::Fail),
+        skipped: t.count(crate::testing::Status::Skip),
+        failures: t.results.iter().filter(|r| r.status == crate::testing::Status::Fail).map(|r| (format!("test {:?}", r.name), r.message.clone().unwrap_or_default())).collect(),
+        not_run: None,
+    }
+}
+
+/// Decide again after adding facts to a report (for example a test run).
+pub fn redecide(r: &mut Report, policy: &Policy) {
+    decide(r, policy);
+}
+
+/// Run the gate on `entry`: build the baseline and the current snapshot, compare and decide.
+/// `base` is a git revision or, with `base_file`, an older copy of the entry file.
+pub fn run(entry: &Path, base: Option<&str>, base_file: Option<&Path>, policy: &Policy) -> Result<Report, String> {
+    let cur = current(entry)?;
+    let (label, before) = baseline(entry, base, base_file)?;
+    let mut report = compare(&entry.display().to_string(), &label, &before, &cur.snapshot, policy);
     if policy.run_tests {
-        let run = if !complete {
+        let run = if !cur.complete {
             TestRun { not_run: Some("the program does not compile".into()), ..TestRun::default() }
         } else {
             let opts = crate::testing::Options { allow: policy.test_allow.clone(), ..crate::testing::Options::default() };
-            match crate::testing::run(&prog, entry, &opts) {
-                Ok(t) => TestRun {
-                    passed: t.count(crate::testing::Status::Pass),
-                    failed: t.count(crate::testing::Status::Fail),
-                    skipped: t.count(crate::testing::Status::Skip),
-                    failures: t.results.iter().filter(|r| r.status == crate::testing::Status::Fail).map(|r| (format!("test {:?}", r.name), r.message.clone().unwrap_or_default())).collect(),
-                    not_run: None,
-                },
+            match crate::testing::run(&cur.prog, entry, &opts) {
+                Ok(t) => test_run_of(&t),
                 Err(e) => TestRun { not_run: Some(e), ..TestRun::default() },
             }
         };

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
 //! The command-line driver: `sigra check | build | run | test | effects | inspect | symbols |
-//! graph | impact | index | gate | fix | explain`.
+//! graph | impact | index | gate | task | fix | explain`.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +59,16 @@ usage:
       --no-new-warnings          fail on new warnings
       --max-files N, --max-lines N, --max-functions N
                                  fail when the change is larger than this budget
+  sigra task init [options] FILE.sg       define a task: the tests that pass when it is done
+      --accept NAME    an acceptance test (repeat); --goal TEXT says what the task is for
+      --base REV       measure the change against this commit (default: HEAD, pinned now)
+      --attempts N     checks with new code before the task stops (default: 5)
+      --allow-effect E, --allow-foreign, --allow-contract-changes, --allow-test-changes,
+      --test-allow E, --max-files N, --max-lines N, --max-functions N   as for `gate`
+      --task PATH      where to keep the task (default: .sigra/task.json)
+  sigra task check [--json] [--task PATH] DONE (exit 0), CONTINUE (1) or STOP (3), with the
+                                          reasons; each check with new code is an attempt
+  sigra task show [--json] [--task PATH]  the task and its attempts
   sigra fix FILE.sg                       apply the compiler's machine-applicable fixes
   sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
   sigra --version";
@@ -82,6 +92,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("impact") => cmd_impact(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("gate") => cmd_gate(&args[1..]),
+        Some("task") => cmd_task(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
@@ -453,6 +464,124 @@ fn cmd_test(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("sigra test: {}", e);
+            2
+        }
+    }
+}
+
+fn cmd_task(args: &[String]) -> i32 {
+    let usage = "usage: sigra task init --accept NAME [options] FILE.sg | sigra task check [--json] [--task PATH] | sigra task show [--json] [--task PATH]";
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!("{}", usage);
+        return 2;
+    };
+    let rest = &args[1..];
+    let mut task_path = PathBuf::from(".sigra/task.json");
+    let mut json = false;
+    let mut file: Option<PathBuf> = None;
+    let mut opts = crate::task::InitOptions::default();
+    opts.task.max_attempts = crate::task::DEFAULT_ATTEMPTS;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        let number = |v: String| -> Result<usize, String> { v.parse::<usize>().map_err(|_| format!("`{}` needs a whole number, not `{}`", a, v)) };
+        let effects = |v: String| -> Vec<String> { v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect() };
+        let r: Result<(), String> = match (sub, a) {
+            (_, "--task") => take_value(rest, &mut i, a).map(|v| task_path = PathBuf::from(v)),
+            ("check" | "show", "--json") => {
+                json = true;
+                Ok(())
+            }
+            ("init", "--accept") => take_value(rest, &mut i, a).map(|v| opts.accept.push(v)),
+            ("init", "--goal") => take_value(rest, &mut i, a).map(|v| opts.goal = v),
+            ("init", "--base") => take_value(rest, &mut i, a).map(|v| opts.base = Some(v)),
+            ("init", "--attempts") => take_value(rest, &mut i, a).and_then(number).and_then(|n| {
+                if n == 0 {
+                    Err("`--attempts` must be at least 1".into())
+                } else {
+                    opts.task.max_attempts = n as i64;
+                    Ok(())
+                }
+            }),
+            ("init", "--allow-effect") => take_value(rest, &mut i, a).map(|v| opts.task.allow_effects.extend(effects(v))),
+            ("init", "--test-allow") => take_value(rest, &mut i, a).map(|v| opts.task.test_effects.extend(effects(v))),
+            ("init", "--allow-foreign") => {
+                opts.task.allow_foreign = true;
+                Ok(())
+            }
+            ("init", "--allow-contract-changes") => {
+                opts.task.allow_contract_changes = true;
+                Ok(())
+            }
+            ("init", "--allow-test-changes") => {
+                opts.task.allow_test_changes = true;
+                Ok(())
+            }
+            ("init", "--max-files") => take_value(rest, &mut i, a).and_then(number).map(|n| opts.task.max_files = Some(n)),
+            ("init", "--max-lines") => take_value(rest, &mut i, a).and_then(number).map(|n| opts.task.max_lines = Some(n)),
+            ("init", "--max-functions") => take_value(rest, &mut i, a).and_then(number).map(|n| opts.task.max_functions = Some(n)),
+            (_, s) if s.starts_with("--") => Err(format!("unknown option `{}` for `sigra task {}`", s, sub)),
+            ("init", s) if file.is_none() => {
+                file = Some(PathBuf::from(s));
+                Ok(())
+            }
+            (_, s) => Err(format!("unexpected argument `{}`", s)),
+        };
+        if let Err(e) = r {
+            eprintln!("sigra task: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    for e in opts.task.allow_effects.iter().chain(opts.task.test_effects.iter()) {
+        if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
+            eprintln!("sigra task: unknown effect `{}`", e);
+            return 2;
+        }
+    }
+    match sub {
+        "init" => {
+            let Some(file) = file else {
+                eprintln!("sigra task init: give the program's entry file\n{}", usage);
+                return 2;
+            };
+            match crate::task::init(&file, &task_path, opts) {
+                Ok(started) => {
+                    print!("{}", started.text());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("sigra task init: {}", e);
+                    2
+                }
+            }
+        }
+        "check" => match crate::task::check(&task_path) {
+            Ok(c) => {
+                if json {
+                    print!("{}", c.json().to_pretty());
+                } else {
+                    print!("{}", c.text());
+                }
+                c.verdict.exit_code()
+            }
+            Err(e) => {
+                eprintln!("sigra task check: {}", e);
+                2
+            }
+        },
+        "show" => match crate::task::show(&task_path, json) {
+            Ok(text) => {
+                print!("{}", text);
+                0
+            }
+            Err(e) => {
+                eprintln!("sigra task show: {}", e);
+                2
+            }
+        },
+        other => {
+            eprintln!("sigra task: unknown subcommand `{}`\n{}", other, usage);
             2
         }
     }

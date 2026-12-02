@@ -18,6 +18,9 @@ necessary, verify before declaring success.**
    - it gained permissions or trusted new foreign code;
    - it weakened a contract;
    - it deleted or edited an existing test.
+5. **Stop when the objective is achieved:** a task created with `sigra task init` names the tests
+   that define "done". `sigra task check` answers DONE, CONTINUE or STOP. An agent works until it
+   says DONE, and hands back to a person when it says STOP.
 
 | Command | Answers |
 | --- | --- |
@@ -32,6 +35,7 @@ necessary, verify before declaring success.**
 | `sigra index [--out PATH] [--check] FILE` | All of the above in one file, and whether that file is still current |
 | `sigra test [options] FILE` | Runs the tests, each in its own process: which pass, which fail and why |
 | `sigra gate [options] FILE` | What a change did, compared with a git revision or an older copy, and whether to accept it |
+| `sigra task init / check / show` | The stop protocol: what "done" means for a task, and whether to continue or stop |
 
 ## Common rules
 
@@ -311,12 +315,98 @@ stricter:
 A CI job for pull requests runs `sigra gate --test --base origin/main app.sg`. An agent runs
 `sigra gate --test app.sg` before it reports a task as done.
 
+## The stop protocol: `sigra task`
+
+An agent has to know when to stop. Stopping too early leaves the work undone. Stopping too late
+gold-plates, drifts away from the task, or loops on a problem it cannot solve. The stop
+protocol makes the decision mechanical.
+
+**A person defines the task.** Usually that means writing a test that fails until the work is
+done, committing it, and running:
+
+```bash
+sigra task init --goal "Refuse withdrawals larger than the balance" --accept "withdrawing more than the balance is refused" bank.sg
+```
+
+The task file, `.sigra/task.json` (`--task PATH` elsewhere), records:
+
+- **The acceptance tests:** the definition of done (`--accept`, repeatable). Each is
+  fingerprinted, so an edit to it is noticed.
+- **The base commit:** `HEAD` by default, or `--base REV`. It is pinned as a hash, so the agent's
+  own commits do not move it.
+- **What the change may do without asking:** `--allow-effect`, `--allow-foreign`,
+  `--allow-contract-changes` and `--allow-test-changes`, as for the gate. `--test-allow` grants
+  effects to the tests.
+- **Its budget:** `--max-files`, `--max-lines`, `--max-functions`, and `--attempts` (default 5).
+- **The tests that already fail:** they are reported later, but not counted against the task.
+
+`init` runs the acceptance tests once. If they already pass, it says **"Nothing to do"**: the
+right result is to change nothing.
+
+**The agent works, then asks.** `sigra task check` compares the program with the base. It runs
+every test, applies the gate, and answers with an exit status:
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| DONE | 0 | The acceptance tests pass, no other test fails, and the change passes the gate. `no_change_needed` is true when nothing changed. Stop and report. |
+| CONTINUE | 1 | Not done; `reasons` lists what remains: compile errors, failing acceptance tests, other tests that now fail. |
+| STOP | 3 | Going on cannot help or is not allowed. Hand the reasons to a person. |
+
+STOP happens when:
+
+- an acceptance test was **edited or deleted**: only a person changes the definition of done;
+- the change **needs a person's approval**: a new effect, newly trusted foreign code, a lost
+  contract clause, or an edited existing test;
+- the change is **larger than its budget**;
+- the **attempts are used up**: each check of changed sources is one attempt, and checking
+  unchanged sources is free;
+- there is **no progress**: the same tests or errors failed for three attempts in a row.
+
+```text
+Task: Refuse withdrawals larger than the balance
+  program bank.sg, measured against 56388bca7f00; attempt 1 of 4
+
+Acceptance tests
+  FAIL     test "withdrawing more than the balance is refused": panicked at bank.sg:22:5: assertion failed: a.withdraw(20).is_err()
+
+Other tests: 1 passed, 0 failed
+Change so far: none
+
+Verdict: CONTINUE
+  Not done yet: keep working on what remains, then check again.
+  - make test "withdrawing more than the balance is refused" pass: panicked at bank.sg:22:5: assertion failed: a.withdraw(20).is_err()
+```
+
+`--json` gives the same information:
+
+- `verdict`, `no_change_needed`, `summary` and `reasons`;
+- `attempt`, `max_attempts` and `unchanged_since_last_check`;
+- `task`;
+- `acceptance`: each test with `status` `pass`, `fail`, `skip`, `not run`, `missing` or
+  `edited`;
+- `other_tests`: `passed`, `failed`, `failures` and `known_failures`;
+- `errors`;
+- `change`: files, lines and the functions changed, added or removed;
+- `gate`: its verdict, reasons and reason kinds.
+
+`sigra task show` prints the task and the history of its attempts, which is kept next to the
+task (`.sigra/task.state.json`).
+
+An agent's loop is then simple:
+
+```text
+check; while CONTINUE: work on the reasons, check again; if DONE: report the change; if STOP: report the reasons
+```
+
+The agent never approves its own permissions and never redefines "done": every way around the
+protocol ends in STOP, in front of a person.
+
 ## What comes next
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
 - Dead-code reports with a deletion confidence.
-- A stop protocol built on acceptance tests: a task names the tests that define "done", and the
-  agent stops when they pass.
+- The agent benchmark: the same tasks for agents in Sigra, Rust, C++ and Python, including tasks
+  where the right result is to change nothing.
 - A repair engine.
 - A PR reviewer that uses these facts.
