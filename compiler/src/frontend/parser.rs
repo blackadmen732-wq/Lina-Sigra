@@ -193,6 +193,12 @@ impl<'a> Parser<'a> {
     fn at_terminator(&self) -> bool {
         matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof)
     }
+    /// A type that ends with `>` was the end of its line: the lexer kept the line going (a line
+    /// that ends with an operator continues), but here the line break separates.
+    fn line_ended_after_type(&self) -> bool {
+        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Gt) && self.toks[self.pos].nl_before
+    }
+
     fn expect_terminator(&mut self, what: &str) -> PResult<()> {
         match self.peek() {
             Tok::Newline => {
@@ -200,6 +206,7 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Tok::RBrace | Tok::Eof => Ok(()),
+            _ if self.line_ended_after_type() => Ok(()),
             _ => {
                 let found = describe(self.peek());
                 let d = Diagnostic::error("E0201", self.span(), format!("expected the end of the line after {}, found {}", what, found))
@@ -585,6 +592,7 @@ impl<'a> Parser<'a> {
             out.push(each(self)?);
             match self.peek() {
                 Tok::Comma | Tok::Newline | Tok::RBrace => {}
+                _ if self.line_ended_after_type() => {}
                 _ => {
                     self.unexpected("`,` or a new line")?;
                 }

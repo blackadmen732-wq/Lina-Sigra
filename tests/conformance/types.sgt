@@ -438,3 +438,19 @@ fn main() uses console {
 }
 --- stdout
 risk is high
+
+=== a field whose type ends with `>` can end its line
+struct Inventory {
+    counts: Map<String, List<Int>>
+    total: Int
+    names: List<String>
+}
+
+fn main() uses console {
+    var counts: Map<String, List<Int>> = Map.new()
+    counts["fox"] = [1, 2]
+    let inv = Inventory { counts, total: 3, names: ["fox"] }
+    println(inv)
+}
+--- stdout
+Inventory { counts: {"fox": [1, 2]}, total: 3, names: ["fox"] }

@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
 //
-// Sigra Bridge, step 1: one Sigra program calling C, C++, Rust and the C maths library through
-// the C ABI, with integers and floats of every size. The `extern "C"` declarations are the trust boundary: the compiler checks every
+// Sigra Bridge: one Sigra program calling C, C++, Rust and the C maths library through the C
+// ABI, with numbers of every size, strings (as `const char *`) and lists of numbers (as a
+// pointer and a length; `mut` lets the foreign code change the elements). The `extern "C"` declarations are the trust boundary: the compiler checks every
 // call against them, and `sigra effects` lists them, but it cannot check the foreign code.
 // A foreign function that has effects must say so (`c_log_value` prints).
 
@@ -14,10 +15,17 @@ extern "C" {
     fn c_saturate_u8(x: Int16) -> UInt8
     fn c_negate_i8(x: Int8) -> Int8
     fn c_halve_f32(x: Float32) -> Float32
+    fn c_count_vowels(text: String) -> Int
+    fn c_level_name(level: Int) -> Option<String>
+    fn c_mean(xs: List<Float>) -> Float
+    fn c_scale_all(mut xs: List<Float>, k: Float)
+    fn c_checksum(data: List<UInt8>) -> UInt32
     fn cpp_median3(a: Int, b: Int, c: Int) -> Int
     fn rust_gcd(a: Int, b: Int) -> Int
     fn rust_is_prime(n: Int) -> Bool
     fn rust_fnv_step(hash: UInt32, byte: UInt8) -> UInt32
+    fn rust_word_count(text: String) -> Int
+    fn rust_sort_ints(mut xs: List<Int>)
     fn hypot(x: Float, y: Float) -> Float
 }
 
@@ -44,4 +52,16 @@ fn main() uses console {
         hash = rust_fnv_step(hash, word.byte(i).to_uint8())
     }
     println(f"fnv1a(\"fox\") = {hash}")
+    println(f"vowels in \"Black Fox desk\" = {c_count_vowels("Black Fox desk")}")
+    println(f"level 2 = {c_level_name(2)}, level 9 = {c_level_name(9)}")
+    var readings = [1.0, 2.0, 4.5]
+    println(f"mean = {c_mean(readings)}")
+    c_scale_all(mut readings, 2.0)
+    println(f"scaled = {readings}")
+    let bytes: List<UInt8> = [102, 111, 120]
+    println(f"adler32(\"fox\") = {c_checksum(bytes)}")
+    println(f"words = {rust_word_count("the quick  brown fox")}")
+    var ids = [5, 3, 9, 1]
+    rust_sort_ints(mut ids)
+    println(f"sorted = {ids}")
 }

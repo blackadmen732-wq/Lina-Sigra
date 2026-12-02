@@ -93,7 +93,7 @@ fn visit(ss: &[Stmt], f: &mut dyn FnMut(&Stmt)) {
 
 fn rv_args(rv: &Rvalue, f: &mut dyn FnMut(&Arg)) {
     match rv {
-        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) => args.iter().for_each(f),
+        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) | Rvalue::Extern(_, args, _, _) => args.iter().for_each(f),
         _ => {}
     }
 }
@@ -134,12 +134,12 @@ fn subst_rv(rv: &mut Rvalue, consts: &HashMap<LocalIx, Const>) -> bool {
             c |= subst_op(a, consts);
             c |= subst_op(b, consts);
         }
-        Rvalue::Struct(_, os) | Rvalue::Variant(_, _, os) | Rvalue::List(_, os) | Rvalue::Extern(_, os, _) => {
+        Rvalue::Struct(_, os) | Rvalue::Variant(_, _, os) | Rvalue::List(_, os) => {
             for o in os {
                 c |= subst_op(o, consts);
             }
         }
-        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) => {
+        Rvalue::Call(_, args) | Rvalue::Op(_, args, _) | Rvalue::Extern(_, args, _, _) => {
             for a in args {
                 c |= match a {
                     Arg::Val(o) => subst_op(o, consts),

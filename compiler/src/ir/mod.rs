@@ -198,7 +198,9 @@ pub enum Rvalue {
     AddrOf(Place),
     Call(FuncId, Vec<Arg>),
     /// A foreign function through the C ABI: symbol, arguments, return type.
-    Extern(String, Vec<Operand>, TyId),
+    /// A call of a foreign function through the C ABI: its symbol, the arguments (strings and
+    /// lists are passed by reference), the result type, and where a failure is reported.
+    Extern(String, Vec<Arg>, TyId, Loc),
     Op(Op, Vec<Arg>, Loc),
 }
 
@@ -336,7 +338,7 @@ fn rv_str(r: &Rvalue, f: &IrFunc, prog: &IrProgram) -> String {
         Rvalue::Tag(p) => format!("tag {}", place_str(p, f)),
         Rvalue::AddrOf(p) => format!("&{}", place_str(p, f)),
         Rvalue::Call(id, a) => format!("call {}({})", prog.funcs[*id as usize].name, args(a)),
-        Rvalue::Extern(s, a, _) => format!("extern {}({})", s, ops(a)),
+        Rvalue::Extern(s, a, _, _) => format!("extern {}({})", s, args(a)),
         Rvalue::Op(op, a, _) => format!("{:?}({})", op, args(a)),
     }
 }

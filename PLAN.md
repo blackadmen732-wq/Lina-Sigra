@@ -24,8 +24,8 @@ has started: sized numbers and the standard library are done.
 | Language | Draft specification (0.3, plus the 0.4 parts done): static types with local inference, sized numbers (`Int8`..`UInt64`, `Float32`) with checked conversions, structs, enums, generics with bounds, exhaustive `match`, `Option`/`Result`/`?`, modules, ownership with scoped borrows (`mut`/`own` parameters, partial moves, exclusivity), effects (`uses`), contracts (`requires`/`ensures`) |
 | Compiler | Rust, no third-party dependencies. Front end, type, ownership and effect checking, Sigra IR (independent of LLVM), optimizer, textual LLVM IR, clang at `-O2`, small C runtime |
 | Agent interface | `sigra check --json` (diagnostics with stable codes and machine-applicable fixes), `sigra fix`, `sigra explain`, `sigra inspect --json`, `sigra effects`, code intelligence (`sigra symbols`, `sigra graph`, `sigra impact`, `sigra deadcode`, `sigra index`), the test runner `sigra test`, the quality gate `sigra gate` and the stop protocol `sigra task` (see [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md)) |
-| Sigra Bridge | Step 1: `extern "C"` calls with numbers of every size and `Bool` into C, C++ and Rust, tested |
-| Tests | 21 unit tests, 484 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
+| Sigra Bridge | `extern "C"` calls into C, C++ and Rust with numbers of every size, `Bool`, strings and lists of numbers, tested |
+| Tests | 21 unit tests, 494 conformance programs (valid and invalid), example programs, 5,000 fuzzed programs, interop, code intelligence, dead-code, gate, stop-protocol and test-runner tests, and 26 tests of the 0.2 preview |
 | Performance | 0.84× to 1.94× the run time of C++ on seven workloads, while checking overflow and bounds everywhere. Slower on recursion-heavy integer code, sorting and string formatting, for reasons in [`benchmarks/README.md`](benchmarks/README.md) |
 | License | Apache-2.0, with a DCO sign-off for contributions |
 
@@ -60,7 +60,10 @@ interface.
    standard module (`import std.time`, written in Sigra, checked against Python's `datetime`
    over years 1 to 9999); `List.extend`; `String.with_capacity` and `push_byte` (a `String` is
    its own builder); `env_var`.
-3. **Sigra Bridge step 2:** strings and byte buffers across the C ABI, structs with C layout,
+3. **Sigra Bridge step 2:** strings and byte buffers across the C ABI (done: a `String`
+   parameter is a `const char *`, a `List` of numbers a pointer and a length, writable with
+   `mut`; `String` and `Option<String>` results copy a C string; tested with C, Rust and libc),
+   structs with C layout,
    raw pointers inside `unsafe { }` (every unsafe block states its effects), callbacks, and a
    binding generator that reads C headers. Rust through `extern "C"`, C++ through C shims.
    Compatibility tests for every supported shape run in the test suite.

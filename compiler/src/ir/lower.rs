@@ -1154,13 +1154,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         Rvalue::Call(fi, a)
                     }
                     FnKind::Extern(_, sym) => {
-                        let ops: Vec<Operand> = args.iter().map(|a| self.operand(&a.expr)).collect();
+                        // strings and lists are borrowed, numbers passed by value
+                        let a = self.lower_args(&fd, &[], None, args);
                         let params: Vec<TyId> = fd.params.iter().map(|p| self.l.intern(&p.ty)).collect();
                         let ret = self.l.intern(&fd.ret);
                         if self.l.extern_seen.insert(sym.clone(), ()).is_none() {
                             self.l.externs.push(IrExtern { symbol: sym.clone(), params, ret });
                         }
-                        Rvalue::Extern(sym.clone(), ops, ret)
+                        Rvalue::Extern(sym.clone(), a, ret, loc)
                     }
                     FnKind::Builtin(b) => self.builtin(e, *b, &fd, &targs, receiver, args, loc),
                 }

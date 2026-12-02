@@ -156,13 +156,127 @@ pub fn say(s: String) uses console {
 }
 --- error E0601
 
-=== foreign functions take only scalar types
+=== foreign functions do not take structs yet
+struct Point {
+    x: Float,
+    y: Float,
+}
+
 extern "C" {
-    fn takes_text(s: String) -> Int
+    fn takes_point(p: Point) -> Int
 }
 
 fn main() {}
 --- error E0401
+
+=== foreign functions do not take lists of strings
+extern "C" {
+    fn takes_words(words: List<String>) -> Int
+}
+
+fn main() {}
+--- error E0401
+
+=== foreign functions cannot change a string
+extern "C" {
+    fn fill(mut text: String)
+}
+
+fn main() {}
+--- error E0401
+
+=== foreign functions do not return lists
+extern "C" {
+    fn make() -> List<Int>
+}
+
+fn main() {}
+--- error E0401
+
+=== strings cross the C ABI as C strings
+extern "C" {
+    fn strlen(s: String) -> UInt64
+    fn atoi(s: String) -> Int32
+    fn strerror(code: Int32) -> String
+}
+
+fn main() uses console {
+    println(strlen("hello, fox"))
+    println(atoi("  -42xyz"))
+    let word = "ab".repeat(3)
+    println(strlen(word))
+    println(word)
+    println(strerror(2))
+}
+--- stdout
+10
+-42
+6
+ababab
+No such file or directory
+
+=== a null C string can be None
+extern "C" {
+    fn getenv(name: String) -> Option<String> uses env
+}
+
+fn main() uses console, env {
+    println(getenv("SIGRA_SURELY_UNSET_VARIABLE"))
+    println(getenv("PATH").is_some())
+}
+--- stdout
+None
+true
+
+=== a string with a NUL byte cannot cross into C
+extern "C" {
+    fn strlen(s: String) -> Int
+}
+
+fn main() uses console {
+    println(strlen("a\0b"))
+}
+--- panic contains a NUL byte
+
+=== a null C string is a panic unless the result is an Option
+extern "C" {
+    fn getenv(name: String) -> String uses env
+}
+
+fn main() uses console, env {
+    println(getenv("SIGRA_SURELY_UNSET_VARIABLE"))
+}
+--- panic foreign function `getenv` returned a null string
+
+=== a list of bytes crosses as a pointer and a length
+extern "C" {
+    fn write(fd: Int32, data: List<UInt8>) -> Int uses console
+}
+
+fn main() uses console {
+    let bytes: List<UInt8> = [102, 111, 120, 10]
+    println(write(1, bytes))
+}
+--- stdout
+fox
+4
+
+=== a mut list lets C fill it
+extern "C" {
+    fn read(fd: Int32, mut buffer: List<UInt8>) -> Int uses console
+}
+
+fn main() uses console {
+    var buffer: List<UInt8> = [0, 0, 0, 0, 0]
+    let n = read(0, mut buffer)
+    println(n)
+    println(buffer)
+}
+--- stdin
+hello
+--- stdout
+5
+[104, 101, 108, 108, 111]
 
 === foreign functions are type checked at the call
 extern "C" {

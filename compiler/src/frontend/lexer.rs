@@ -109,6 +109,10 @@ pub enum FSpec {
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
+    /// A line break comes between this token and the one before it, whether or not it ended a
+    /// statement. The parser uses it where a type ends a line with `>`, which on its own would
+    /// continue the line.
+    pub nl_before: bool,
 }
 
 /// Words reserved for planned features. Using one as a name is error E0207.
@@ -275,6 +279,8 @@ struct Lexer<'a> {
     out: Vec<Token>,
     brackets: Vec<u8>,
     diags: Vec<Diagnostic>,
+    /// A line break since the last token.
+    line_break: bool,
 }
 
 /// Lex a whole file.
@@ -294,17 +300,18 @@ pub fn lex_range(text: &str, file: FileId, lo: usize, hi: usize, nested: bool) -
         out: Vec::new(),
         brackets: if nested { vec![b'('] } else { Vec::new() },
         diags: Vec::new(),
+        line_break: false,
     };
     lx.run();
     let eof = Span::new(file, hi as u32, hi as u32);
     if !nested {
         if let Some(last) = lx.out.last() {
             if ends_statement(&last.tok) {
-                lx.out.push(Token { tok: Tok::Newline, span: eof });
+                lx.out.push(Token { tok: Tok::Newline, span: eof, nl_before: false });
             }
         }
     }
-    lx.out.push(Token { tok: Tok::Eof, span: eof });
+    lx.out.push(Token { tok: Tok::Eof, span: eof, nl_before: true });
     (lx.out, lx.diags)
 }
 
@@ -324,7 +331,8 @@ impl<'a> Lexer<'a> {
 
     fn push(&mut self, tok: Tok, lo: usize) {
         let span = self.span(lo, self.pos);
-        self.out.push(Token { tok, span });
+        let nl_before = std::mem::take(&mut self.line_break);
+        self.out.push(Token { tok, span, nl_before });
     }
 
     fn error(&mut self, code: &'static str, lo: usize, hi: usize, msg: impl Into<String>) -> Diagnostic {
@@ -368,6 +376,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn newline(&mut self, at: usize) {
+        self.line_break = true;
         if let Some(&top) = self.brackets.last() {
             if top != b'{' {
                 return;
@@ -381,7 +390,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         let span = self.span(at, at + 1);
-        self.out.push(Token { tok: Tok::Newline, span });
+        self.out.push(Token { tok: Tok::Newline, span, nl_before: false });
     }
 
     /// Does the next significant character (skipping blank space, line breaks and comments)

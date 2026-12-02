@@ -881,9 +881,8 @@ extern "C" {
 ```
 
 An `extern "C"` block declares functions implemented in another language and called through the C
-ABI. Only `"C"` is supported (E0201). Parameters and results are numbers and `Bool`, passed by
-value, and a function may return nothing; anything else is E0401. Foreign functions are not
-generic. The types correspond to C types as follows:
+ABI. Only `"C"` is supported (E0201). Foreign functions are not generic. Their parameters and
+results are limited to the shapes below; anything else is E0401.
 
 | Sigra | C |
 | --- | --- |
@@ -891,6 +890,16 @@ generic. The types correspond to C types as follows:
 | `UInt8`, `UInt16`, `UInt32`, `UInt64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
 | `Float`, `Float32` | `double`, `float` |
 | `Bool` | `bool` |
+| parameter `s: String` *(0.4)* | `const char *s`: a NUL-terminated copy, valid only during the call; a string containing a NUL byte panics |
+| parameter `xs: List<T>`, `T` a number type *(0.4)* | two parameters: `const T *data, int64_t len` |
+| parameter `mut xs: List<T>` *(0.4)* | `T *data, int64_t len`: the foreign code may change the elements, not their number |
+| result `String` *(0.4)* | `const char *`, copied into a new `String`; the foreign memory is not freed; a null pointer panics |
+| result `Option<String>` *(0.4)* | `const char *`; a null pointer is `None` |
+
+Numbers and `Bool` are passed by value, and a function may return nothing. Strings and lists are
+borrowed for the call: the foreign code must not keep the pointers. A result string that the
+foreign code allocated for the caller to free cannot be declared yet (it needs the raw pointers of
+§15.3).
 
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
 **trust boundary**: the compiler cannot check the foreign code, so a declaration must state the

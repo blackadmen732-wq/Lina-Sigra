@@ -149,8 +149,8 @@ pub fn emit(p: &IrProgram) -> String {
         let _ = writeln!(out, "{}", d);
     }
     for x in &p.externs {
-        let ret = if x.ret == T_UNIT { "void".to_string() } else { e.abi_ret(x.ret) };
-        let params: Vec<String> = x.params.iter().map(|t| e.abi_ty(*t)).collect();
+        let ret = if x.ret == T_UNIT { "void".to_string() } else { e.extern_ret(x.ret) };
+        let params: Vec<String> = x.params.iter().flat_map(|t| e.extern_params(*t)).collect();
         let _ = writeln!(out, "declare {} @{}({})", ret, x.symbol, params.join(", "));
     }
     out.push_str(&e.globals);
@@ -184,6 +184,24 @@ impl<'a> Emitter<'a> {
         match self.abi_ext(t) {
             Some(ext) => format!("{} {}", self.lty(t), ext),
             None => self.lty(t),
+        }
+    }
+
+    /// The C parameter types of a foreign function's parameter: a string is a `char *`, a list
+    /// a pointer to its elements and their number.
+    fn extern_params(&self, t: TyId) -> Vec<String> {
+        match &self.ty(t).kind {
+            TyKind::Str => vec!["ptr".into()],
+            TyKind::List(_) => vec!["ptr".into(), "i64".into()],
+            _ => vec![self.abi_ty(t)],
+        }
+    }
+
+    /// The C return type of a foreign function: strings come back as `char *`.
+    fn extern_ret(&self, t: TyId) -> String {
+        match &self.ty(t).kind {
+            TyKind::Str | TyKind::Enum(_) => "ptr".into(),
+            _ => self.abi_ret(t),
         }
     }
 
@@ -1128,22 +1146,76 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call {} @{}({})", r, rt, callee.symbol, parts.join(", ")));
                 r
             }
-            Rvalue::Extern(sym, ops, ret) => {
+            Rvalue::Extern(sym, args, ret, loc) => {
                 let x = self.e.p.externs.iter().find(|x| x.symbol == *sym).cloned().expect("extern");
                 let mut parts = Vec::new();
-                for (o, t) in ops.iter().zip(x.params.iter()) {
-                    let v = self.operand(o, *t);
-                    let at = self.e.abi_ty(*t);
-                    parts.push(format!("{} {}", at, v));
+                let mut temps = Vec::new();
+                for (a, t) in args.iter().zip(x.params.iter()) {
+                    match self.e.ty(*t).kind.clone() {
+                        TyKind::Str => {
+                            // a NUL-terminated copy, valid during the call
+                            let p = self.arg_ptr(a, T_STR);
+                            let la = self.loc_args(*loc);
+                            self.e.declare("declare ptr @sg_c_string(ptr, ptr, i32, i32)".into());
+                            let c = self.tmp();
+                            self.line(format!("{} = call ptr @sg_c_string(ptr {}, {})", c, p, la));
+                            parts.push(format!("ptr {}", c));
+                            temps.push(c);
+                        }
+                        TyKind::List(_) => {
+                            // the elements and their number
+                            let p = self.arg_ptr(a, *t);
+                            let (data, _, len) = self.list_parts(&p);
+                            parts.push(format!("ptr {}", data));
+                            parts.push(format!("i64 {}", len));
+                        }
+                        _ => {
+                            let v = self.arg_val(a, *t);
+                            let at = self.e.abi_ty(*t);
+                            parts.push(format!("{} {}", at, v));
+                        }
+                    }
                 }
+                let free_temps = |c: &mut Self| {
+                    for t in &temps {
+                        c.line(format!("call void @sg_free(ptr {})", t));
+                    }
+                };
                 if *ret == T_UNIT {
                     self.line(format!("call void @{}({})", sym, parts.join(", ")));
-                    "0".into()
-                } else {
-                    let r = self.tmp();
-                    let at = self.e.abi_ret(*ret);
-                    self.line(format!("{} = call {} @{}({})", r, at, sym, parts.join(", ")));
-                    r
+                    free_temps(self);
+                    return "0".into();
+                }
+                let r = self.tmp();
+                let at = self.e.extern_ret(*ret);
+                self.line(format!("{} = call {} @{}({})", r, at, sym, parts.join(", ")));
+                free_temps(self);
+                match self.e.ty(*ret).kind.clone() {
+                    TyKind::Str => {
+                        // a copy of the C string; a null pointer stops the program
+                        let la = self.loc_args(*loc);
+                        let (g, n) = self.e.string_global(sym);
+                        self.e.declare("declare void @sg_str_from_c(ptr, ptr, ptr, i64, ptr, i32, i32)".into());
+                        self.out_str(|o| format!("call void @sg_str_from_c(ptr {}, ptr {}, ptr {}, i64 {}, {})", o, r, g, n, la))
+                    }
+                    TyKind::Enum(_) => {
+                        // Option<String>: None for a null pointer
+                        let ok = self.tmp();
+                        self.line(format!("{} = icmp ne ptr {}, null", ok, r));
+                        let s = self.alloca("%Str");
+                        self.line(format!("store %Str zeroinitializer, ptr {}", s));
+                        let (yes, done) = (self.bb(), self.bb());
+                        self.line(format!("br i1 {}, label %{}, label %{}", ok, yes, done));
+                        self.start(&yes);
+                        self.e.declare("declare void @sg_str_from_c(ptr, ptr, ptr, i64, ptr, i32, i32)".into());
+                        let la = self.loc_args(*loc);
+                        self.line(format!("call void @sg_str_from_c(ptr {}, ptr {}, ptr null, i64 0, {})", s, r, la));
+                        self.start(&done);
+                        let v = self.tmp();
+                        self.line(format!("{} = load %Str, ptr {}", v, s));
+                        self.option(*ret, &ok, &v, T_STR)
+                    }
+                    _ => r,
                 }
             }
             Rvalue::Op(op, args, loc) => self.op(op, args, *loc, dest),
@@ -2552,7 +2624,7 @@ fn rvalue_ty(rv: &Rvalue) -> TyId {
             _ => *t,
         },
         Rvalue::Un(_, t, ..) => *t,
-        Rvalue::Extern(_, _, t) => *t,
+        Rvalue::Extern(_, _, t, _) => *t,
         _ => T_UNIT,
     }
 }

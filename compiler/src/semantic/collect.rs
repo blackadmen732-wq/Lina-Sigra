@@ -510,18 +510,26 @@ impl<'a> Collector<'a> {
 
     fn check_extern_signature(&mut self, id: FnId, f: &ast::FnDecl) {
         let fd = self.prog.fns[id as usize].clone();
-        let ok = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error);
+        let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error);
         for (p, ap) in fd.params.iter().zip(f.params.iter()) {
-            if !ok(&p.ty) || p.mode != ParamMode::Borrow {
+            // numbers and Bool by value; a String as a C string; a list of numbers as a pointer
+            // and a length, which C may write through when the parameter is `mut`
+            let ok = match (&p.ty, p.mode) {
+                (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str => true,
+                (Ty::List(el), ParamMode::Borrow | ParamMode::Mut) => matches!(**el, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Error),
+                _ => false,
+            };
+            if !ok {
                 self.err(
-                    Diagnostic::error("E0401", ap.span, format!("foreign function parameters must be numbers or `Bool` passed by value; `{}` is not supported yet", self.prog.display(&p.ty, &fd.generics)))
-                        .note("Sigra Bridge passes integers, floats and booleans through the C ABI; strings, lists and structs need ownership-aware bindings, planned for 0.4"),
+                    Diagnostic::error("E0401", ap.span, format!("a foreign function cannot take `{}` here", self.prog.display(&p.ty, &fd.generics)))
+                        .note("Sigra Bridge passes numbers and `Bool` by value, a `String` as a C string (`const char *`), and a `List` of numbers as a pointer and a length (`mut` lets C change the elements); structs and other types need the next steps of the Bridge"),
                 );
             }
         }
-        if !ok(&fd.ret) && fd.ret != Ty::Unit {
+        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]);
+        if !ret_ok {
             let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
-            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool` or nothing"));
+            self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool`, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer) or nothing"));
         }
         if !fd.generics.is_empty() {
             self.err(Diagnostic::error("E0401", f.name.span, "foreign functions cannot be generic"));

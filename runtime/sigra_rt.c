@@ -692,6 +692,35 @@ int64_t sg_clock_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+// ----- Sigra Bridge ------------------------------------------------------------------------
+
+// A string passed to C: a NUL-terminated copy, freed after the call.
+char *sg_c_string(const sg_str *s, const char *file, int32_t line, int32_t col) {
+    if (s->len && memchr(s->ptr, 0, (size_t)s->len)) {
+        const char *msg = "a string passed to a foreign function contains a NUL byte, which would end it early";
+        sg_panic(msg, (int64_t)strlen(msg), file, line, col);
+    }
+    char *c = sg_alloc(s->len + 1);
+    if (s->len) memcpy(c, s->ptr, (size_t)s->len);
+    c[s->len] = 0;
+    return c;
+}
+
+// A C string returned by foreign function `fn`, copied into a new String. The C string is not
+// freed: it belongs to the foreign code. A null pointer is a panic (declare the result as
+// `Option<String>` when null means "nothing").
+void sg_str_from_c(sg_str *out, const char *c, const char *fn, int64_t fnlen, const char *file, int32_t line, int32_t col) {
+    if (!c) {
+        sg_str msg = {NULL, 0, 0};
+        sg_str_append_raw(&msg, "foreign function `", 18);
+        sg_str_append_raw(&msg, fn, fnlen);
+        const char *rest = "` returned a null string; declare its result as `Option<String>` if null means nothing";
+        sg_str_append_raw(&msg, rest, (int64_t)strlen(rest));
+        sg_panic((const char *)msg.ptr, msg.len, file, line, col);
+    }
+    str_from(out, (const uint8_t *)c, (int64_t)strlen(c));
+}
+
 // ----- maps and sets -------------------------------------------------------------------------
 //
 // Keys are found by hash and equality. A NULL hash or equality function means the key is an
