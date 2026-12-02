@@ -92,10 +92,10 @@ binding (`circle`).
 ### 1.5 Keywords
 
 Keywords: `as const else ensures enum extern false fn for if impl import in let match mut own pub
-requires return self Self struct true uses var while _` and `break continue`.
+requires return self Self struct true unsafe uses var while _` and `break continue`.
 
 Reserved for planned features (error E0207 when used as a name): `agent async await defer dyn
-loop move ref region scope spawn static super trait type unsafe where yield`.
+loop move ref region scope spawn static super trait type where yield`.
 
 `test` and `panics` are keywords only at the start of a test item (§4.5); elsewhere they are
 ordinary names.
@@ -187,6 +187,7 @@ every module. It defines `Option<T>` and `Result<T, E>` and their methods (§11.
 | `()` | the unit value `()` |
 | `List<T>` | a growable sequence of `T` |
 | `Map<K, V>` | keys of type `K` with one value of type `V` each, in insertion order *(0.4, §11.7)* |
+| `Ptr<T>` | a raw C pointer to C data, for the Sigra Bridge *(0.4, §13)* |
 | `Set<T>` | distinct values of type `T`, in insertion order *(0.4, §11.7)* |
 | `Option<T>` | `Some(T)` or `None` (prelude enum) |
 | `Result<T, E>` | `Ok(T)` or `Err(E)` (prelude enum) |
@@ -897,6 +898,8 @@ results are limited to the shapes below; anything else is E0401.
 | result `Option<String>` *(0.4)* | `const char *`; a null pointer is `None` |
 | parameter or result `s: S`, `S` a C struct *(0.4)* | `S s`, by value |
 | parameter `mut s: S` *(0.4)* | `S *s`: the foreign code may change the fields |
+| parameter `mut x: N`, `N` a number, `Bool` or `Ptr<T>` *(0.4)* | `N *x`: an out-parameter, the address of the variable |
+| parameter or result `p: Ptr<T>` *(0.4)* | `T *p` (§13.1) |
 
 Numbers and `Bool` are passed by value, and a function may return nothing. Strings and lists are
 borrowed for the call: the foreign code must not keep the pointers. A result string that the
@@ -915,12 +918,54 @@ eightbyte holding only floats, a general register otherwise), and a larger one i
 test suite compares Sigra's foreign declarations with clang's for hundreds of random structs and
 round-trips values through C.
 
+### 13.1 Raw pointers and `unsafe` *(0.4)*
+
+`Ptr<T>` is a raw C pointer. `T` is C data: a number, `Bool`, a C struct, another `Ptr`, or an
+**opaque C type**, declared in an `extern "C"` block as `struct Name` without fields; an opaque type
+is known only by name and can only be used behind a `Ptr` (E0401). A pointer is a Copy value that
+can be stored, passed and returned anywhere; `Ptr.null()`, `p.is_null()`, `p.offset(n)` (`n`
+elements further; not for opaque types) and `==` (comparing addresses) are safe. It prints as
+`Ptr(0x...)` or `Ptr(null)`.
+
+The compiler cannot know whether a pointer is valid, so these operations must be written inside an
+`unsafe` block (E0610 otherwise): `p.read()`, `p.write(v)`, `p.read_at(i)`, `p.write_at(i, v)`,
+`p.read_string()` (the NUL-terminated bytes at a `Ptr<Int8>` or `Ptr<UInt8>`, copied into a new
+`String`), and any call of a foreign function that takes a `Ptr` (by value or `mut`). Reading or
+writing an opaque type is E0401.
+
+```sigra
+extern "C" {
+    struct File
+    fn fopen(path: String, mode: String) -> Ptr<File> uses fs.read
+    fn fgetc(f: Ptr<File>) -> Int32 uses fs.read
+}
+
+fn first_byte(path: String) -> Int32 uses fs.read {
+    let f = fopen(path, "r")
+    if f.is_null() {
+        return -1
+    }
+    unsafe uses fs.read {
+        fgetc(f)
+    }
+}
+```
+
+`unsafe [uses e1, e2, ...] { ... }` is an expression whose value is its block's. **An unsafe block
+states its effects**: the effects of the calls inside it must be covered by its own `uses` list
+(E0601, with a fix that adds them to the block), and the effects it states count as the enclosing
+function's (E0601 if the function's signature does not cover them). A block with no `uses` list
+states that it performs no effect. An `unsafe` block that contains no unsafe operation is warning
+W0610. `sigra gate` fails a change that adds `unsafe` code unless it is approved (`--allow-unsafe`).
+
 *(0.4)* `sigra bind HEADER.h` writes these declarations from a C header: clang reads the header,
 so includes, macros and typedefs resolve as in C. Functions, the structs they use and enum
 constants are translated; a pointer to numbers followed by an integer becomes a `List`, a pointer
-to a struct a `mut` parameter, and a returned `char *` an `Option<String>`. What has no Bridge
-shape yet (function pointers, `void *`, opaque structs, unions, arrays, variadic functions) is
-listed with the reason. A header does not say what a function does, so the generated declarations
+to a struct a `mut` parameter, a non-`const` pointer to one number or pointer a `mut`
+out-parameter, a returned `char *` an `Option<String>`, other pointers (including `void *`, as
+`Ptr<UInt8>`) a `Ptr`, and a struct the header does not define, or that Sigra cannot lay out, an
+opaque type. What has no Bridge shape yet (function pointers, unions and arrays by value, variadic
+functions) is listed with the reason. A header does not say what a function does, so the generated declarations
 state no effects; adding `uses` clauses is the reader's job (§9).
 
 Calls to foreign functions are type-checked and effect-checked like any call. A declaration is a
@@ -996,8 +1041,10 @@ every independent error it finds, and never crashes on invalid input.
 | E0601 | undeclared effect |
 | E0602 | unknown effect |
 | E0603 | effect not granted |
+| E0610 | unsafe operation outside an `unsafe` block |
 | E0701 | program too large |
 | E0702 | backend failure |
+| W0610 | unnecessary `unsafe` block (warning) |
 | W0801 | unused function (warning) |
 
 ---
@@ -1022,9 +1069,10 @@ benchmark that justifies them.
 
 ### 15.3 Unsafe code and the full C ABI
 
-`unsafe { }` blocks for raw pointers, `#[repr(C)]`-style layout control, strings and structs
-across the C ABI with explicit ownership transfer, and exporting Sigra functions to C, C++ and
-Rust. Unsafe code still declares its effects.
+Raw pointers, `unsafe` blocks that state their effects, C-layout structs and strings across the C
+ABI are part of the language since 0.4 (§13). Still planned: callbacks (passing Sigra functions to
+C as function pointers), exporting Sigra functions to C, C++ and Rust, and declaring a foreign
+result that the caller must free.
 
 ### 15.4 Verification
 
@@ -1124,7 +1172,8 @@ call_args   = "(" [ [ "mut" ] expr { "," [ "mut" ] expr } [ "," ] ] ")" ;
 primary     = int | float | string | fstring | "true" | "false" | "(" ")" | "(" expr ")"
             | "[" [ expr { "," expr } [ "," ] ] "]"
             | ident | "self" | "Self" | struct_lit
-            | if_expr | match_expr | block ;
+            | if_expr | match_expr | block | unsafe_expr ;
+unsafe_expr = "unsafe" [ "uses" effect { "," effect } ] block ;
 struct_lit  = path "{" { sep } { ident [ ":" expr ] { sep } } "}" ;   (* not in expr_nostruct *)
 path        = ( ident | "Self" ) { "." ident } ;                       (* last segment upper-case *)
 if_expr     = "if" ( expr_nostruct | "let" pattern "=" expr_nostruct ) block

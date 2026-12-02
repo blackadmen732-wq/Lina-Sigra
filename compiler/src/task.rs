@@ -54,6 +54,7 @@ pub struct Task {
     pub known_failures: Vec<String>,
     pub allow_effects: Vec<String>,
     pub allow_foreign: bool,
+    pub allow_unsafe: bool,
     pub allow_contract_changes: bool,
     pub allow_test_changes: bool,
     /// Effects the tests may use besides `console`.
@@ -95,6 +96,7 @@ impl Task {
                 Json::obj(vec![
                     ("effects", Json::strs(self.allow_effects.clone())),
                     ("foreign", Json::Bool(self.allow_foreign)),
+                    ("unsafe", Json::Bool(self.allow_unsafe)),
                     ("contract_changes", Json::Bool(self.allow_contract_changes)),
                     ("test_changes", Json::Bool(self.allow_test_changes)),
                     ("test_effects", Json::strs(self.test_effects.clone())),
@@ -159,6 +161,7 @@ impl Task {
             known_failures: strings(v.get("known_failures"), "known_failures")?,
             allow_effects: strings(allow.and_then(|a| a.get("effects")), "allow.effects")?,
             allow_foreign: flag("foreign"),
+            allow_unsafe: flag("unsafe"),
             allow_contract_changes: flag("contract_changes"),
             allow_test_changes: flag("test_changes"),
             test_effects: strings(allow.and_then(|a| a.get("test_effects")), "allow.test_effects")?,
@@ -173,6 +176,7 @@ impl Task {
         Policy {
             allow_effects: self.allow_effects.clone(),
             allow_foreign: self.allow_foreign,
+            allow_unsafe: self.allow_unsafe,
             allow_contract_changes: self.allow_contract_changes,
             allow_test_changes: self.allow_test_changes,
             run_tests: true,
@@ -765,6 +769,9 @@ pub fn show(task_path: &Path, json: bool) -> Result<String, String> {
     }
     if task.allow_foreign {
         allowed.push("new foreign functions".into());
+    }
+    if task.allow_unsafe {
+        allowed.push("new unsafe code".into());
     }
     if task.allow_contract_changes {
         allowed.push("contract changes".into());

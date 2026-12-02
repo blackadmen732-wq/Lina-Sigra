@@ -412,6 +412,8 @@ pub struct Policy {
     /// Effects the change may add to the program (a parent covers its children).
     pub allow_effects: Vec<String>,
     pub allow_foreign: bool,
+    /// Accept new `unsafe` blocks.
+    pub allow_unsafe: bool,
     pub allow_contract_changes: bool,
     /// Accept removed or edited tests.
     pub allow_test_changes: bool,
@@ -541,12 +543,14 @@ pub struct Report {
     pub effects_removed: Vec<String>,
     pub foreign_added: Vec<String>,
     pub foreign_removed: Vec<String>,
+    /// Functions with more `unsafe` blocks than before: code the compiler cannot check.
+    pub unsafe_added: Vec<String>,
     pub errors: Vec<DiagFacts>,
     pub new_warnings: Vec<DiagFacts>,
     pub fixed: Vec<DiagFacts>,
     /// Why the change fails the gate; empty when it passes.
     pub reasons: Vec<String>,
-    /// The kind of each reason: `errors`, `effect`, `foreign`, `contract`, `test-change`,
+    /// The kind of each reason: `errors`, `effect`, `foreign`, `unsafe`, `contract`, `test-change`,
     /// `test-failure`, `tests-not-run`, `api`, `warnings` or `budget`.
     pub reason_kinds: Vec<&'static str>,
 }
@@ -714,6 +718,14 @@ pub fn compare(entry: &str, base: &str, before: &Snapshot, after: &Snapshot, pol
     r.effects_removed = before.footprint.difference(&after.footprint).cloned().collect();
     r.foreign_added = after.foreign.difference(&before.foreign).cloned().collect();
     r.foreign_removed = before.foreign.difference(&after.foreign).cloned().collect();
+    let unsafe_blocks = |f: &FnFacts| f.body.iter().filter(|t| *t == "Unsafe").count();
+    for name in &after.fn_order {
+        let now = after.functions.get(name).map_or(0, unsafe_blocks);
+        let was = before.functions.get(name).map_or(0, unsafe_blocks);
+        if now > was {
+            r.unsafe_added.push(name.clone());
+        }
+    }
 
     // diagnostics
     r.errors = after.diagnostics.iter().filter(|d| d.error).cloned().collect();
@@ -753,6 +765,10 @@ fn decide(r: &mut Report, p: &Policy) {
     if !p.allow_foreign && !r.foreign_added.is_empty() {
         reasons.push(format!("the program now trusts foreign code it did not trust before: {}; approve it with --allow-foreign", r.foreign_added.join(", ")));
         kinds.push("foreign");
+    }
+    if !p.allow_unsafe && !r.unsafe_added.is_empty() {
+        reasons.push(format!("the change adds `unsafe` code, which the compiler cannot check, in {}; approve it with --allow-unsafe", r.unsafe_added.join(", ")));
+        kinds.push("unsafe");
     }
     if !p.allow_contract_changes {
         for c in r.fns_changed.iter().filter(|c| c.weakens_contract()) {
@@ -935,6 +951,7 @@ impl Report {
                 ]),
             ),
             ("foreign", Json::obj(vec![("added", Json::strs(self.foreign_added.clone())), ("removed", Json::strs(self.foreign_removed.clone()))])),
+            ("unsafe_added", Json::strs(self.unsafe_added.clone())),
             (
                 "functions_added",
                 Json::Arr(
@@ -1097,6 +1114,9 @@ impl Report {
                 foreign.push(format!("no longer trusts {}", self.foreign_removed.join(", ")));
             }
             row(&mut out, "foreign", foreign);
+            if !self.unsafe_added.is_empty() {
+                row(&mut out, "unsafe", vec![format!("new unsafe code in {}", self.unsafe_added.join(", "))]);
+            }
             let mut contracts = Vec::new();
             for c in &self.fns_changed {
                 let mut parts = Vec::new();

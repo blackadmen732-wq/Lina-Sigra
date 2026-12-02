@@ -43,6 +43,7 @@ pub enum Tok {
     Const,
     As,
     Extern,
+    Unsafe,
     Requires,
     Ensures,
     Underscore,
@@ -118,7 +119,7 @@ pub struct Token {
 /// Words reserved for planned features. Using one as a name is error E0207.
 pub const RESERVED: &[&str] = &[
     "agent", "async", "await", "defer", "dyn", "loop", "move", "ref", "region", "scope", "spawn", "static",
-    "super", "trait", "type", "unsafe", "where", "yield",
+    "super", "trait", "type", "where", "yield",
 ];
 
 pub fn keyword(word: &str) -> Option<Tok> {
@@ -150,6 +151,7 @@ pub fn keyword(word: &str) -> Option<Tok> {
         "const" => Tok::Const,
         "as" => Tok::As,
         "extern" => Tok::Extern,
+        "unsafe" => Tok::Unsafe,
         "requires" => Tok::Requires,
         "ensures" => Tok::Ensures,
         "_" => Tok::Underscore,
@@ -200,6 +202,7 @@ pub fn spelling(t: &Tok) -> &'static str {
         Tok::Const => "const",
         Tok::As => "as",
         Tok::Extern => "extern",
+        Tok::Unsafe => "unsafe",
         Tok::Requires => "requires",
         Tok::Ensures => "ensures",
         Tok::Underscore => "_",

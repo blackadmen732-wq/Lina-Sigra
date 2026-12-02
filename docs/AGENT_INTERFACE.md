@@ -320,6 +320,7 @@ The change **fails** the gate when:
 | the program has errors | (fix them: `sigra check`) |
 | the program gains an effect | `--allow-effect E` (repeat, or `E1,E2`; `net` covers `net.connect`) |
 | the program starts trusting a foreign function | `--allow-foreign` |
+| a function gains an `unsafe` block (listed in `unsafe_added`) | `--allow-unsafe` |
 | a function loses or changes a `requires` or `ensures` clause | `--allow-contract-changes` |
 | an existing test is deleted, or its body, effects or expected panic change | `--allow-test-changes` |
 | a test fails (only with `--test`, which runs them; `--test-allow E` grants effects to the tests) | (fix the code) |
@@ -374,7 +375,7 @@ The task file, `.sigra/task.json` (`--task PATH` elsewhere), records:
 - **The base commit:** `HEAD` by default, or `--base REV`. It is pinned as a hash, so the agent's
   own commits do not move it.
 - **What the change may do without asking:** `--allow-effect`, `--allow-foreign`,
-  `--allow-contract-changes` and `--allow-test-changes`, as for the gate. `--test-allow` grants
+  `--allow-unsafe`, `--allow-contract-changes` and `--allow-test-changes`, as for the gate. `--test-allow` grants
   effects to the tests.
 - **Its budget:** `--max-files`, `--max-lines`, `--max-functions`, and `--attempts` (default 5).
 - **The tests that already fail:** they are reported later, but not counted against the task.

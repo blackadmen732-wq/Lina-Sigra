@@ -48,6 +48,8 @@ pub enum TyKind {
     Map(TyId, TyId),
     /// `Set<T>`: the same table without values.
     Set(TyId),
+    /// `Ptr<T>`: a raw C pointer.
+    Ptr(TyId),
     Struct(Vec<(String, TyId)>),
     Enum(Vec<(String, Vec<TyId>)>),
 }
@@ -412,6 +414,7 @@ pub fn print(prog: &IrProgram) -> String {
             TyKind::List(e) => format!("list of {}", prog.ty(*e).name),
             TyKind::Map(k, v) => format!("map of {} to {}", prog.ty(*k).name, prog.ty(*v).name),
             TyKind::Set(e) => format!("set of {}", prog.ty(*e).name),
+            TyKind::Ptr(e) => format!("pointer to {}", prog.ty(*e).name),
             TyKind::Struct(fs) => format!("struct {{ {} }}", fs.iter().map(|(n, t)| format!("{}: {}", n, prog.ty(*t).name)).collect::<Vec<_>>().join(", ")),
             TyKind::Enum(vs) => format!(
                 "enum {{ {} }}",

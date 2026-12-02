@@ -54,6 +54,7 @@ usage:
       --json           the full report as JSON
       --allow-effect E           accept a new effect (repeat, or E1,E2; `net` covers net.*)
       --allow-foreign            accept newly trusted foreign functions
+      --allow-unsafe             accept new `unsafe` blocks
       --allow-contract-changes   accept removed or changed requires/ensures clauses
       --allow-test-changes       accept removed or edited tests
       --test                     also run the tests; a failing test fails the gate
@@ -66,7 +67,7 @@ usage:
       --accept NAME    an acceptance test (repeat); --goal TEXT says what the task is for
       --base REV       measure the change against this commit (default: HEAD, pinned now)
       --attempts N     checks with new code before the task stops (default: 5)
-      --allow-effect E, --allow-foreign, --allow-contract-changes, --allow-test-changes,
+      --allow-effect E, --allow-foreign, --allow-unsafe, --allow-contract-changes, --allow-test-changes,
       --test-allow E, --max-files N, --max-lines N, --max-functions N   as for `gate`
       --task PATH      where to keep the task (default: .sigra/task.json)
   sigra task check [--json] [--task PATH] DONE (exit 0), CONTINUE (1) or STOP (3), with the
@@ -629,6 +630,10 @@ fn cmd_task(args: &[String]) -> i32 {
                 opts.task.allow_foreign = true;
                 Ok(())
             }
+            ("init", "--allow-unsafe") => {
+                opts.task.allow_unsafe = true;
+                Ok(())
+            }
             ("init", "--allow-contract-changes") => {
                 opts.task.allow_contract_changes = true;
                 Ok(())
@@ -708,7 +713,7 @@ fn cmd_task(args: &[String]) -> i32 {
 }
 
 fn cmd_gate(args: &[String]) -> i32 {
-    let usage = "usage: sigra gate [--json] [--base REV | --base-file OLD.sg] [--test [--test-allow E]] [--allow-effect E] [--allow-foreign] [--allow-contract-changes] [--allow-test-changes] [--no-api-changes] [--no-new-warnings] [--max-files N] [--max-lines N] [--max-functions N] FILE.sg";
+    let usage = "usage: sigra gate [--json] [--base REV | --base-file OLD.sg] [--test [--test-allow E]] [--allow-effect E] [--allow-foreign] [--allow-unsafe] [--allow-contract-changes] [--allow-test-changes] [--no-api-changes] [--no-new-warnings] [--max-files N] [--max-lines N] [--max-functions N] FILE.sg";
     let mut policy = crate::gate::Policy::default();
     let (mut json, mut base, mut base_file, mut file) = (false, None::<String>, None::<PathBuf>, None::<PathBuf>);
     let mut i = 0;
@@ -724,6 +729,10 @@ fn cmd_gate(args: &[String]) -> i32 {
             "--allow-effect" => take_value(args, &mut i, a).map(|v| policy.allow_effects.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
             "--allow-foreign" => {
                 policy.allow_foreign = true;
+                Ok(())
+            }
+            "--allow-unsafe" => {
+                policy.allow_unsafe = true;
                 Ok(())
             }
             "--allow-contract-changes" => {

@@ -113,7 +113,7 @@ fn bindings_from_a_header_call_the_c_code() {
 
     let (ok, _, err) = sigra(&dir, &["bind", "lib.h", "-o", "lib.sg"]);
     assert!(ok, "{}", err);
-    assert!(err.contains("10 functions bound, 5 skipped"), "{}", err);
+    assert!(err.contains("11 functions bound, 4 skipped"), "{}", err);
     let lib = std::fs::read_to_string(dir.join("lib.sg")).unwrap();
     for line in [
         "struct Vec2 {",
@@ -129,7 +129,8 @@ fn bindings_from_a_header_call_the_c_code() {
         "match: `match` is a Sigra keyword",
         "apply: parameter `f` is a function pointer",
         "sum_all: it takes a variable number of arguments",
-        "open_handle: it returns `Handle`, whose fields the header does not show",
+        "struct Handle\n",
+        "fn open_handle(name: String) -> Ptr<Handle>",
         "helper: static or inline: there is no symbol to link",
     ] {
         assert!(lib.contains(line), "missing `{}` in:\n{}", line, lib);

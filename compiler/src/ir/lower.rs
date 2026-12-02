@@ -109,6 +109,7 @@ fn normalize(t: &Ty) -> Ty {
         Ty::List(e) => Ty::list(normalize(e)),
         Ty::Map(k, v) => Ty::map(normalize(k), normalize(v)),
         Ty::Set(e) => Ty::set(normalize(e)),
+        Ty::Ptr(e) => Ty::ptr(normalize(e)),
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(normalize).collect()),
         other => other.clone(),
     }
@@ -153,6 +154,7 @@ impl<'a> Lowerer<'a> {
                 TyKind::Map(k, self.intern(v))
             }
             Ty::Set(e) => TyKind::Set(self.intern(e)),
+            Ty::Ptr(e) => TyKind::Ptr(self.intern(e)),
             Ty::Adt(aid, args) => {
                 let adt = self.prog.adt(*aid).clone();
                 match &adt.kind {
@@ -503,7 +505,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let arms: Vec<(&Pattern, Option<&Expr>, ArmBody)> = arms.iter().map(|a| (&a.pat, a.guard.as_ref(), ArmBody::Expr(&a.body))).collect();
                 self.lower_match(scrut, &arms, Some(dest), None, e.span);
             }
-            ExprKind::Block(b) => self.block_value(b, dest),
+            ExprKind::Block(b) | ExprKind::Unsafe { block: b, .. } => self.block_value(b, dest),
             _ => {
                 let op = self.operand(e);
                 self.emit(Stmt::Assign(Place::local(dest), Rvalue::Use(op)));
@@ -773,7 +775,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let arms: Vec<(&Pattern, Option<&Expr>, ArmBody)> = arms.iter().map(|a| (&a.pat, a.guard.as_ref(), ArmBody::Expr(&a.body))).collect();
                 self.lower_match(scrut, &arms, None, None, e.span);
             }
-            ExprKind::Block(b) => self.block_stmts(b),
+            ExprKind::Block(b) | ExprKind::Unsafe { block: b, .. } => self.block_stmts(b),
             _ => {
                 if let Some(p) = self.try_place(e) {
                     let t = self.ety(e);
@@ -812,7 +814,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
     /// An owned value of `e` (moved or copied out of a place, or computed).
     fn operand(&mut self, e: &Expr) -> Operand {
         let t = self.ety(e);
-        if matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+        if matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe { .. }) {
             let d = self.owned("tmp", t);
             self.into_dest(e, d);
             return self.take(d, t);
@@ -895,7 +897,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         }
         let t = self.ety(e);
         let d = self.owned("tmp", t);
-        if matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+        if matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe { .. }) {
             self.into_dest(e, d);
         } else {
             let op = self.operand(e);

@@ -616,7 +616,7 @@ impl<'a> Parser<'a> {
             let ty = p.type_expr()?;
             Ok(FieldDecl { name, ty, is_pub })
         })?;
-        Ok(StructDecl { name, generics, fields, c_layout: false })
+        Ok(StructDecl { name, generics, fields, c_layout: false, opaque: false })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -706,8 +706,15 @@ impl<'a> Parser<'a> {
             let lo = self.span();
             let item_pub = self.eat(&Tok::Pub) || is_pub;
             if self.at(&Tok::Struct) {
-                // a struct with C's layout, for foreign signatures; it becomes an ordinary item
-                let mut s = self.struct_decl()?;
+                // a struct with C's layout, for foreign signatures; it becomes an ordinary item.
+                // Without a body it is opaque: a C type known only by name.
+                let mut s = if matches!(self.peek_at(2), Tok::LBrace | Tok::Lt) || matches!(self.peek_at(2), Tok::Newline) && matches!(self.peek_at(3), Tok::LBrace) {
+                    self.struct_decl()?
+                } else {
+                    self.expect(&Tok::Struct)?;
+                    let name = self.type_name()?;
+                    StructDecl { name, generics: Vec::new(), fields: Vec::new(), c_layout: true, opaque: true }
+                };
                 s.c_layout = true;
                 self.lifted.push(Item { kind: ItemKind::Struct(s), is_pub: item_pub, span: self.from(lo) });
                 continue;
@@ -829,7 +836,7 @@ impl<'a> Parser<'a> {
                 let id = self.new_id();
                 StmtKind::For { id, var, iter, body }
             }
-            Tok::If | Tok::Match | Tok::LBrace => {
+            Tok::If | Tok::Match | Tok::LBrace | Tok::Unsafe => {
                 let e = self.blocklike()?;
                 StmtKind::Expr(e)
             }
@@ -1042,6 +1049,15 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Tok::If => self.if_expr(),
             Tok::Match => self.match_expr(),
+            Tok::Unsafe => {
+                let lo = self.span();
+                self.bump();
+                let effects = self.uses_clause()?;
+                self.skip_newlines();
+                let block = self.block()?;
+                let span = lo.to(block.span);
+                Ok(self.mk(ExprKind::Unsafe { effects, block }, span))
+            }
             _ => {
                 let b = self.block()?;
                 let span = b.span;
@@ -1053,7 +1069,7 @@ impl<'a> Parser<'a> {
     fn primary(&mut self, structs: bool) -> PResult<Expr> {
         let lo = self.span();
         match self.peek().clone() {
-            Tok::If | Tok::Match | Tok::LBrace => self.blocklike(),
+            Tok::If | Tok::Match | Tok::LBrace | Tok::Unsafe => self.blocklike(),
             Tok::Int(v) => {
                 self.bump();
                 Ok(self.mk(ExprKind::Int(v as i128), lo))

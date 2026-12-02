@@ -22,7 +22,7 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
 /// The modules of the standard library, imported as `import std.NAME`.
 pub const STD_MODULES: &[(&str, &str)] = &[("time", include_str!("../../../stdlib/std/time.sg"))];
 
-const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Map", "Set", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Map", "Set", "Ptr", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
 
 pub struct Source {
     pub path: String,
@@ -249,6 +249,7 @@ impl<'a> Collector<'a> {
                     ItemKind::Struct(s) => {
                         let id = self.push_adt(m, &s.name, item.is_pub, AdtKind::Struct(Vec::new()));
                         self.prog.adts[id as usize].c_layout = s.c_layout;
+                        self.prog.adts[id as usize].opaque = s.opaque;
                         self.define(m, &s.name, ItemRef::Adt(id));
                     }
                     ItemKind::Enum(e) => {
@@ -304,7 +305,7 @@ impl<'a> Collector<'a> {
     }
 
     fn push_adt(&mut self, m: ModId, name: &ast::Ident, is_pub: bool, kind: AdtKind) -> AdtId {
-        self.prog.adts.push(AdtDef { name: name.name.clone(), module: m, generics: Vec::new(), kind, is_pub, span: name.span, c_layout: false });
+        self.prog.adts.push(AdtDef { name: name.name.clone(), module: m, generics: Vec::new(), kind, is_pub, span: name.span, c_layout: false, opaque: false });
         self.prog.adts.len() as AdtId - 1
     }
 
@@ -441,11 +442,12 @@ impl<'a> Collector<'a> {
         self.prog.adts[id as usize].kind = AdtKind::Struct(fields);
     }
 
-    /// A type that C code can hold by value: a number, `Bool`, or a C struct.
+    /// A type that C code can hold by value: a number, `Bool`, a raw pointer, or a C struct
+    /// (not an opaque one, whose size C does not show).
     fn c_value(&self, t: &Ty) -> bool {
         match t {
-            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Error => true,
-            Ty::Adt(a, args) => args.is_empty() && self.prog.adts[*a as usize].c_layout,
+            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Ptr(_) | Ty::Error => true,
+            Ty::Adt(a, args) => args.is_empty() && self.prog.adts[*a as usize].c_layout && !self.prog.adts[*a as usize].opaque,
             _ => false,
         }
     }
@@ -563,7 +565,9 @@ impl<'a> Collector<'a> {
             // numbers, Bool and C structs by value (a `mut` C struct as a pointer); a String as a
             // C string; a list of numbers as a pointer and a length, writable when `mut`
             let ok = match (&p.ty, p.mode) {
-                (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str => true,
+                (t, ParamMode::Borrow) if scalar(t) || *t == Ty::Str || matches!(t, Ty::Ptr(_)) => true,
+                // a `mut` number or pointer: C gets a pointer to the variable (an out-parameter)
+                (t, ParamMode::Mut) if scalar(t) || matches!(t, Ty::Ptr(_)) => true,
                 (Ty::Adt(..), ParamMode::Borrow | ParamMode::Mut) => self.c_value(&p.ty),
                 (Ty::List(el), ParamMode::Borrow | ParamMode::Mut) => matches!(**el, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Error),
                 _ => false,
@@ -575,7 +579,7 @@ impl<'a> Collector<'a> {
                 );
             }
         }
-        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]) || (matches!(fd.ret, Ty::Adt(..)) && self.c_value(&fd.ret));
+        let ret_ok = scalar(&fd.ret) || fd.ret == Ty::Unit || fd.ret == Ty::Str || matches!(fd.ret, Ty::Ptr(_)) || fd.ret == Ty::Adt(self.prog.option, vec![Ty::Str]) || (matches!(fd.ret, Ty::Adt(..)) && self.c_value(&fd.ret));
         if !ret_ok {
             let span = f.ret.as_ref().map(|t| t.span()).unwrap_or(f.span);
             self.err(Diagnostic::error("E0401", span, "foreign functions may return a number, `Bool`, a C struct, a `String` (a copy of a C string), an `Option<String>` (`None` for a null pointer) or nothing"));
@@ -958,6 +962,13 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
                 }
                 return Ty::set(resolve_type(prog, diags, &args[0], m, generics, self_ty));
             }
+            "Ptr" => {
+                if !arity(diags, name, 1) {
+                    return Ty::Error;
+                }
+                let t = resolve_pointee(prog, diags, &args[0], m, generics, self_ty);
+                return Ty::ptr(t);
+            }
             _ => {}
         }
         let found = prog.modules[m as usize].items.get(name).copied().or_else(|| prog.modules[0].items.get(name).copied());
@@ -1018,11 +1029,51 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
 fn adt_type(prog: &Program, diags: &mut Diags, id: AdtId, args: &[TypeExpr], span: Span, m: ModId, generics: &[GenericDef], self_ty: Option<&Ty>) -> Ty {
     let want = prog.adts[id as usize].generics.len();
     let name = &prog.adts[id as usize].name;
+    if prog.adts[id as usize].opaque {
+        diags.push(Diagnostic::error("E0401", span, format!("`{}` is an opaque C type, known only by name: use it behind a pointer, `Ptr<{}>`", name, name)));
+        return Ty::Error;
+    }
     if args.len() != want {
         diags.push(Diagnostic::error("E0310", span, format!("`{}` takes {} type argument{}, but {} were given", name, want, if want == 1 { "" } else { "s" }, args.len())));
         return Ty::Error;
     }
     Ty::Adt(id, args.iter().map(|a| resolve_type(prog, diags, a, m, generics, self_ty)).collect())
+}
+
+/// The type a `Ptr` points to: C data, that is a number, `Bool`, a C struct, an opaque C type
+/// (allowed only here) or another `Ptr`.
+fn resolve_pointee(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, generics: &[GenericDef], self_ty: Option<&Ty>) -> Ty {
+    if let TypeExpr::Path { path, args, .. } = te {
+        if args.is_empty() {
+            let mut cur = m;
+            let mut found = None;
+            for (i, seg) in path.iter().enumerate() {
+                let item = prog.modules[cur as usize].items.get(&seg.name).copied().or_else(|| if path.len() == 1 { prog.modules[0].items.get(&seg.name).copied() } else { None });
+                match item {
+                    Some(ItemRef::Module(next)) if i + 1 < path.len() => cur = next,
+                    Some(ItemRef::Adt(id)) if i + 1 == path.len() => found = Some(id),
+                    _ => break,
+                }
+            }
+            if let Some(id) = found.filter(|id| prog.adts[*id as usize].opaque) {
+                return Ty::Adt(id, Vec::new());
+            }
+        }
+    }
+    let t = resolve_type(prog, diags, te, m, generics, self_ty);
+    let c_data = match &t {
+        Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Ptr(_) | Ty::Error => true,
+        Ty::Adt(a, args) => args.is_empty() && prog.adts[*a as usize].c_layout,
+        _ => false,
+    };
+    if !c_data {
+        diags.push(
+            Diagnostic::error("E0401", te.span(), format!("a `Ptr` cannot point to `{}`", prog.display(&t, generics)))
+                .note("a raw pointer points to C data: a number, `Bool`, a struct or opaque type declared in an `extern \"C\"` block, or another `Ptr`"),
+        );
+        return Ty::Error;
+    }
+    t
 }
 
 /// The range of an integer type.

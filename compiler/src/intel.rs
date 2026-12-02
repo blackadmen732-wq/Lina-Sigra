@@ -98,7 +98,7 @@ pub struct Model<'p> {
 
 fn collect_adts(t: &Ty, out: &mut BTreeSet<AdtId>) {
     match t {
-        Ty::List(e) | Ty::Set(e) => collect_adts(e, out),
+        Ty::List(e) | Ty::Set(e) | Ty::Ptr(e) => collect_adts(e, out),
         Ty::Map(k, v) => {
             collect_adts(k, out);
             collect_adts(v, out);

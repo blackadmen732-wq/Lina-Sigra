@@ -562,7 +562,7 @@ impl<'a> Checker<'a> {
                 let refs: Vec<ArmRef> = arms.iter().map(|a| ArmRef { pat: &a.pat, guard: a.guard.as_ref(), body: ArmBody::Expr(&a.body) }).collect();
                 self.match_like(scrut, &refs, how, None);
             }
-            ExprKind::Block(b) => self.block(b, how),
+            ExprKind::Block(b) | ExprKind::Unsafe { block: b, .. } => self.block(b, how),
             ExprKind::Try(inner) => {
                 self.expr(inner, Use::Consume);
             }

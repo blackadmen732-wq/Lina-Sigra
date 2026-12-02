@@ -721,6 +721,22 @@ void sg_str_from_c(sg_str *out, const char *c, const char *fn, int64_t fnlen, co
     str_from(out, (const uint8_t *)c, (int64_t)strlen(c));
 }
 
+// `Ptr(0x...)`, or `Ptr(null)`.
+void sg_show_ptr(sg_str *buf, const void *p) {
+    char tmp[48];
+    int n = p ? snprintf(tmp, sizeof tmp, "Ptr(%p)", p) : snprintf(tmp, sizeof tmp, "Ptr(null)");
+    sg_str_append_raw(buf, tmp, n);
+}
+
+// `p.read_string()`: the NUL-terminated bytes at `p`, copied into a new String.
+void sg_str_from_cptr(sg_str *out, const char *p, const char *file, int32_t line, int32_t col) {
+    if (!p) {
+        const char *msg = "`read_string` on a null pointer";
+        sg_panic(msg, (int64_t)strlen(msg), file, line, col);
+    }
+    str_from(out, (const uint8_t *)p, (int64_t)strlen(p));
+}
+
 // ----- maps and sets -------------------------------------------------------------------------
 //
 // Keys are found by hash and equality. A NULL hash or equality function means the key is an

@@ -229,6 +229,7 @@ impl<'a> Emitter<'a> {
             TyKind::Str => "%Str".into(),
             TyKind::List(_) => "%List".into(),
             TyKind::Map(..) | TyKind::Set(_) => "%Map".into(),
+            TyKind::Ptr(_) => "ptr".into(),
             TyKind::Struct(_) | TyKind::Enum(_) => format!("%T{}", t),
         }
     }
@@ -338,7 +339,8 @@ impl<'a> Emitter<'a> {
                     gpr += 2;
                     CParam::Slice
                 }
-                TyKind::Struct(_) if *m => {
+                // a `mut` struct, number or pointer: the address of the variable
+                _ if *m => {
                     gpr += 1;
                     CParam::Pointer
                 }
@@ -442,6 +444,7 @@ impl<'a> Emitter<'a> {
             TyKind::Bool | TyKind::Unit => (1, 1),
             TyKind::Str | TyKind::List(_) => (24, 8),
             TyKind::Map(..) | TyKind::Set(_) => (48, 8),
+            TyKind::Ptr(_) => (8, 8),
             TyKind::Struct(fs) => {
                 let boxed = self.ty(t).boxed.first().cloned().unwrap_or_default();
                 self.struct_layout(fs.iter().enumerate().map(|(i, (_, ft))| if boxed.get(i).copied().unwrap_or(false) { (8, 8) } else { self.size_align(*ft) }))
@@ -2259,6 +2262,48 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call i64 @sg_unix_time_ns()", r));
                 r
             }
+            // ----- Ptr<T>: raw pointers (the type checker keeps reads and writes in `unsafe`)
+            B::PtrNull => "null".into(),
+            B::PtrIsNull => {
+                let p = self.arg_val(&args[0], dest);
+                let r = self.tmp();
+                self.line(format!("{} = icmp eq ptr {}, null", r, p));
+                r
+            }
+            B::PtrOffset | B::PtrReadAt | B::PtrWriteAt | B::PtrRead | B::PtrWrite => {
+                let el = tys[0];
+                let elt = self.e.lty(el);
+                let p = self.arg_val(&args[0], T_INT);
+                // the address of element `i`, for the operations that take one
+                let at = match b {
+                    B::PtrOffset | B::PtrReadAt | B::PtrWriteAt => {
+                        let i = self.arg_val(&args[1], T_INT);
+                        let a = self.tmp();
+                        self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, p, i));
+                        a
+                    }
+                    _ => p,
+                };
+                match b {
+                    B::PtrOffset => at,
+                    B::PtrRead | B::PtrReadAt => {
+                        let r = self.tmp();
+                        self.line(format!("{} = load {}, ptr {}", r, elt, at));
+                        r
+                    }
+                    _ => {
+                        let vi = if b == B::PtrWrite { 1 } else { 2 };
+                        let v = self.arg_val(&args[vi], el);
+                        self.line(format!("store {} {}, ptr {}", elt, v, at));
+                        "0".into()
+                    }
+                }
+            }
+            B::PtrReadString => {
+                let p = self.arg_val(&args[0], T_INT);
+                self.e.declare("declare void @sg_str_from_cptr(ptr, ptr, ptr, i32, i32)".into());
+                self.out_str(|o| format!("call void @sg_str_from_cptr(ptr {}, ptr {}, {})", o, p, la))
+            }
             // ----- Map and Set (a set is a map whose values have size 0)
             B::MapNew => "zeroinitializer".into(),
             B::MapLen | B::MapIsEmpty => {
@@ -2567,6 +2612,13 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = trunc i8 {} to i1", r, x));
                 r
             }
+            TyKind::Ptr(_) => {
+                let (x, y, r) = (self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = load ptr, ptr {}", x, a));
+                self.line(format!("{} = load ptr, ptr {}", y, b));
+                self.line(format!("{} = icmp eq ptr {}, {}", r, x, y));
+                r
+            }
             TyKind::Map(..) | TyKind::Set(_) => {
                 let (k, v) = self.e.map_parts(t);
                 let (_, keq) = self.e.key_fns(k);
@@ -2708,6 +2760,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call i64 @sg_list_hash(ptr {}, i64 {}, ptr {})", r, v, sz, h));
                 r
             }
+            TyKind::Ptr(_) => {
+                let (x, r) = (self.tmp(), self.tmp());
+                self.line(format!("{} = load ptr, ptr {}", x, v));
+                self.line(format!("{} = ptrtoint ptr {} to i64", r, x));
+                r
+            }
             TyKind::Map(..) | TyKind::Set(_) => {
                 self.e.declare("declare i64 @sg_map_hash(ptr)".into());
                 let r = self.tmp();
@@ -2800,6 +2858,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
             }
             TyKind::Unit => self.lit("()"),
             TyKind::Str => self.line(format!("call void @sg_show_str(ptr %buf, ptr {}, i32 %mode)", v)),
+            TyKind::Ptr(_) => {
+                let x = self.tmp();
+                self.line(format!("{} = load ptr, ptr {}", x, v));
+                self.e.declare("declare void @sg_show_ptr(ptr, ptr)".into());
+                self.line(format!("call void @sg_show_ptr(ptr %buf, ptr {})", x));
+            }
             TyKind::Map(..) | TyKind::Set(_) => {
                 let (k, val) = self.e.map_parts(t);
                 let ksh = self.e.need(Glue::Show, k);

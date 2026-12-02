@@ -132,6 +132,8 @@ pub enum Ty {
     Map(Box<Ty>, Box<Ty>),
     /// `Set<T>`: a hash set that keeps insertion order.
     Set(Box<Ty>),
+    /// `Ptr<T>`: a raw C pointer (Sigra Bridge). Reading or writing through it is `unsafe`.
+    Ptr(Box<Ty>),
     Adt(AdtId, Vec<Ty>),
     /// A generic parameter of the item being checked, by index.
     Param(u32),
@@ -151,13 +153,16 @@ impl Ty {
     pub fn set(t: Ty) -> Ty {
         Ty::Set(Box::new(t))
     }
+    pub fn ptr(t: Ty) -> Ty {
+        Ty::Ptr(Box::new(t))
+    }
     pub fn is_error(&self) -> bool {
         matches!(self, Ty::Error)
     }
     pub fn has_vars(&self) -> bool {
         match self {
             Ty::Var(_) => true,
-            Ty::List(t) | Ty::Set(t) => t.has_vars(),
+            Ty::List(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_vars(),
             Ty::Map(k, v) => k.has_vars() || v.has_vars(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_vars()),
             _ => false,
@@ -166,7 +171,7 @@ impl Ty {
     pub fn has_params(&self) -> bool {
         match self {
             Ty::Param(_) => true,
-            Ty::List(t) | Ty::Set(t) => t.has_params(),
+            Ty::List(t) | Ty::Set(t) | Ty::Ptr(t) => t.has_params(),
             Ty::Map(k, v) => k.has_params() || v.has_params(),
             Ty::Adt(_, args) => args.iter().any(|a| a.has_params()),
             _ => false,
@@ -179,6 +184,7 @@ impl Ty {
             Ty::List(t) => Ty::List(Box::new(t.subst(args))),
             Ty::Map(k, v) => Ty::map(k.subst(args), v.subst(args)),
             Ty::Set(t) => Ty::set(t.subst(args)),
+            Ty::Ptr(t) => Ty::ptr(t.subst(args)),
             Ty::Adt(id, a) => Ty::Adt(*id, a.iter().map(|t| t.subst(args)).collect()),
             other => other.clone(),
         }
@@ -259,6 +265,8 @@ pub struct AdtDef {
     pub span: Span,
     /// A struct declared in an `extern "C"` block: C's layout, usable by foreign functions.
     pub c_layout: bool,
+    /// A C struct declared without fields: known only by name, used behind a `Ptr`.
+    pub opaque: bool,
 }
 
 impl AdtDef {
@@ -306,6 +314,7 @@ pub enum BuiltinTy {
     List,
     Map,
     Set,
+    Ptr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +370,7 @@ impl FnDef {
                 BuiltinTy::List => Ty::list(Ty::Param(0)),
                 BuiltinTy::Map => Ty::map(Ty::Param(0), Ty::Param(1)),
                 BuiltinTy::Set => Ty::set(Ty::Param(0)),
+                BuiltinTy::Ptr => Ty::ptr(Ty::Param(0)),
             }),
             _ => None,
         }
@@ -538,7 +548,7 @@ impl Program {
 
     fn is_copy_rec(&self, ty: &Ty, generics: &[GenericDef], seen: &mut Vec<(AdtId, Vec<Ty>)>) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error => true,
+            Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Never | Ty::Error | Ty::Ptr(_) => true,
             Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Var(_) => false,
             Ty::Param(i) => generics.get(*i as usize).map_or(false, |g| g.bounds.contains(Bounds::COPY)),
             Ty::Adt(id, args) => {
@@ -598,6 +608,7 @@ impl Program {
             Ty::List(t) => format!("List<{}>", self.display(t, generics)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.display(k, generics), self.display(v, generics)),
             Ty::Set(t) => format!("Set<{}>", self.display(t, generics)),
+            Ty::Ptr(t) => format!("Ptr<{}>", self.display(t, generics)),
             Ty::Adt(id, args) => {
                 let adt = self.adt(*id);
                 if args.is_empty() {

@@ -39,6 +39,8 @@ enum CTy {
     Void,
     /// A struct, by clang's id for its definition.
     Struct(String),
+    /// A struct the header names but does not define: used only behind a pointer.
+    Opaque(String),
     /// A pointer, and whether what it points to is `const`.
     Ptr(Box<CTy>, bool),
 }
@@ -76,6 +78,8 @@ pub struct Function {
 
 pub struct Bindings {
     pub header: String,
+    /// Opaque C types, declared `struct Name` without fields.
+    pub opaque: Vec<String>,
     pub structs: Vec<String>,
     pub functions: Vec<Function>,
     pub constants: Vec<(String, i64, String)>,
@@ -162,22 +166,26 @@ fn translate(ast: &Json, header: &str, all: bool) -> Result<Bindings, String> {
 
     let mut functions = Vec::new();
     let mut used_structs: Vec<String> = Vec::new();
+    let mut opaque: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for f in funcs {
         let name = f.get("name").and_then(|k| k.as_str()).unwrap_or("").to_string();
         if name.is_empty() || !seen.insert(name.clone()) {
             continue;
         }
-        let result = function(&h, f, &name, &mut used_structs);
+        let result = function(&h, f, &name, &mut used_structs, &mut opaque);
         functions.push(Function { name, result });
     }
 
     // the structs the functions use, fields before the structs that contain them
     let mut order: Vec<String> = Vec::new();
+    let mut visiting = HashSet::new();
     for id in &used_structs {
-        add_struct(&h, id, &mut order);
+        add_struct(&h, id, &mut order, &mut opaque, &mut visiting);
     }
     let structs = order.iter().map(|id| struct_text(&h, id)).collect();
+    opaque.sort();
+    opaque.dedup();
 
     let mut constants = Vec::new();
     for e in enums {
@@ -197,7 +205,7 @@ fn translate(ast: &Json, header: &str, all: bool) -> Result<Bindings, String> {
             next += 1;
         }
     }
-    Ok(Bindings { header: header.to_string(), structs, functions, constants })
+    Ok(Bindings { header: header.to_string(), opaque, structs, functions, constants })
 }
 
 /// The id of the struct definition a typedef names, if it names one.
@@ -307,18 +315,14 @@ fn resolve_text(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
         let inner = inner.trim();
         let is_const = inner.starts_with("const ") || inner.ends_with(" const");
         let pointee = resolve_text(h, inner, depth + 1)?;
-        return match pointee {
-            CTy::Ptr(..) => Err("a pointer to a pointer".into()),
-            CTy::Void => Err("`void *`, which needs raw pointers (a later Bridge step)".into()),
-            p => Ok(CTy::Ptr(Box::new(p), is_const)),
-        };
+        return Ok(CTy::Ptr(Box::new(pointee), is_const));
     }
     let mut words: Vec<&str> = q.split_whitespace().filter(|w| !matches!(*w, "const" | "volatile" | "restrict" | "__restrict")).collect();
     if words.first() == Some(&"struct") && words.len() == 2 {
         let defined = |id: &&String| h.records.contains_key(*id);
         return match h.tags.get(words[1]).filter(defined).or_else(|| h.typedefs.get(words[1]).and_then(|t| t.1.as_ref()).filter(defined)) {
             Some(id) => Ok(CTy::Struct(id.clone())),
-            None => Err(format!("`struct {}`, whose fields the header does not show (an opaque type, used through pointers)", words[1])),
+            None => Ok(CTy::Opaque(words[1].to_string())),
         };
     }
     if words.first() == Some(&"union") {
@@ -356,15 +360,12 @@ fn resolve_text(h: &Header, q: &str, depth: u32) -> Result<CTy, String> {
                     // a typedef of a struct defined in full
                     Some(id) if h.records.contains_key(id) => return Ok(CTy::Struct(id.clone())),
                     // a typedef of a struct declared ahead of its definition, or never defined:
-                    // go by its tag
+                    // go by its tag, and name an opaque one after the typedef
                     _ => {
-                        return resolve(h, ty, depth + 1).map_err(|e| {
-                            if rec.is_some() {
-                                format!("`{}`, whose fields the header does not show (an opaque type, used through pointers)", text)
-                            } else {
-                                e
-                            }
-                        })
+                        return match resolve(h, ty, depth + 1)? {
+                            CTy::Opaque(_) if rec.is_some() => Ok(CTy::Opaque(text)),
+                            t => Ok(t),
+                        }
                     }
                 }
             }
@@ -409,24 +410,76 @@ fn struct_problem(h: &Header, id: &str, depth: u32) -> Option<String> {
                 }
             }
             Ok(CTy::Num(_) | CTy::Char | CTy::Bool) => {}
-            Ok(CTy::Ptr(..)) => return Some(format!("field `{}` of struct `{}` is a pointer, which needs raw pointers (a later Bridge step)", fname, name)),
-            Ok(CTy::Void) => return Some(format!("field `{}` of struct `{}` is `void`", fname, name)),
+            // any C data can be pointed to; what is behind the pointer is decided where it is used
+            Ok(CTy::Ptr(..)) => {}
+            Ok(CTy::Void | CTy::Opaque(_)) => return Some(format!("field `{}` of struct `{}` has no size C shows", fname, name)),
             Err(e) => return Some(format!("field `{}` of struct `{}` is {}", fname, name, e)),
         }
     }
     None
 }
 
-fn add_struct(h: &Header, id: &str, order: &mut Vec<String>) {
-    if order.iter().any(|x| x == id) {
+/// The Sigra type of a pointer to `pointee`: `Ptr<...>`, noting the structs and opaque types it
+/// needs declared.
+fn ptr_type(h: &Header, pointee: &CTy, used: &mut Vec<String>, opaque: &mut Vec<String>) -> Result<String, String> {
+    Ok(format!(
+        "Ptr<{}>",
+        match pointee {
+            CTy::Num(n) => n.to_string(),
+            CTy::Char => "Int8".into(),
+            CTy::Bool => "Bool".into(),
+            // `void *` points to bytes
+            CTy::Void => "UInt8".into(),
+            // a struct C shows in full is declared with its fields; one Sigra cannot lay out (a
+            // union inside, say) is declared opaque, since only its address crosses
+            CTy::Struct(id) if struct_problem(h, id, 0).is_none() => {
+                used.push(id.clone());
+                h.names[id].clone()
+            }
+            CTy::Struct(id) => {
+                opaque.push(h.names[id].clone());
+                h.names[id].clone()
+            }
+            CTy::Opaque(name) => {
+                let n = opaque_name(h, name);
+                opaque.push(n.clone());
+                n
+            }
+            CTy::Ptr(inner, _) => ptr_type(h, inner, used, opaque)?,
+        }
+    ))
+}
+
+/// The Sigra name of an opaque C type.
+fn opaque_name(h: &Header, c_name: &str) -> String {
+    let n = capitalize(c_name);
+    if h.names.values().any(|v| *v == n) {
+        format!("{}Opaque", n)
+    } else {
+        n
+    }
+}
+
+/// Declare a struct after the structs it holds by value; the structs its pointer fields reach
+/// (in any order: Sigra needs no forward declarations) and the opaque types they name follow.
+fn add_struct(h: &Header, id: &str, order: &mut Vec<String>, opaque: &mut Vec<String>, visiting: &mut HashSet<String>) {
+    if order.iter().any(|x| x == id) || !visiting.insert(id.to_string()) {
         return;
     }
+    let mut reached = Vec::new();
     for (_, fty) in &h.records[id].fields {
-        if let Ok(CTy::Struct(inner)) = resolve(h, fty, 0) {
-            add_struct(h, &inner, order);
+        match resolve(h, fty, 0) {
+            Ok(CTy::Struct(inner)) => add_struct(h, &inner, order, opaque, visiting),
+            Ok(CTy::Ptr(inner, _)) => {
+                let _ = ptr_type(h, &inner, &mut reached, opaque);
+            }
+            _ => {}
         }
     }
     order.push(id.to_string());
+    for r in reached {
+        add_struct(h, &r, order, opaque, visiting);
+    }
 }
 
 fn field_name(name: &str) -> String {
@@ -441,7 +494,11 @@ fn struct_text(h: &Header, id: &str) -> String {
     let rec = &h.records[id];
     let mut s = format!("    struct {} {{\n", h.names[id]);
     for (fname, fty) in &rec.fields {
-        let t = resolve(h, fty, 0).ok().and_then(|t| sigra_value(h, &t)).unwrap_or_else(|| "Int".into());
+        let t = match resolve(h, fty, 0) {
+            Ok(CTy::Ptr(inner, _)) => ptr_type(h, &inner, &mut Vec::new(), &mut Vec::new()).unwrap_or_else(|_| "Ptr<UInt8>".into()),
+            Ok(t) => sigra_value(h, &t).unwrap_or_else(|| "Int".into()),
+            Err(_) => "Int".into(),
+        };
         s.push_str(&format!("        pub {}: {},\n", field_name(fname), t));
     }
     s.push_str("    }");
@@ -449,7 +506,7 @@ fn struct_text(h: &Header, id: &str) -> String {
 }
 
 /// The declaration of one C function, or why it has none.
-fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<String, String> {
+fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>, opaque_used: &mut Vec<String>) -> Result<String, String> {
     if reserved(name) {
         return Err(format!("`{}` is a Sigra keyword, and a foreign function keeps its C name", name));
     }
@@ -471,6 +528,7 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<
     let ret = resolve_text(h, ret_text, 0).map_err(|e| format!("it returns {}", e))?;
 
     let mut used_here: Vec<String> = Vec::new();
+    let mut opaque_here: Vec<String> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
     let mut names_seen: HashSet<String> = HashSet::new();
     let mut i = 0;
@@ -498,16 +556,25 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<
                     continue;
                 }
                 CTy::Char => parts.push(format!("{}: String", pname)),
-                CTy::Struct(id) => {
-                    if let Some(problem) = struct_problem(h, &id, 0) {
-                        return Err(problem);
-                    }
+                // a struct Sigra can lay out: passed by address as a `mut` parameter
+                CTy::Struct(id) if struct_problem(h, &id, 0).is_none() => {
                     used_here.push(id.clone());
                     parts.push(format!("mut {}: {}", pname, h.names[&id]));
                 }
-                CTy::Num(_) | CTy::Bool => return Err(format!("parameter `{}` is a pointer to one number, which needs raw pointers (a later Bridge step)", pname)),
-                _ => return Err(format!("parameter `{}` has a pointer type the Bridge does not pass yet", pname)),
+                // a pointer to one value C may write: an out-parameter, `mut` in Sigra
+                CTy::Num(n) if !is_const => parts.push(format!("mut {}: {}", pname, n)),
+                CTy::Bool if !is_const => parts.push(format!("mut {}: Bool", pname)),
+                CTy::Ptr(inner2, _) if !is_const => {
+                    let t = ptr_type(h, &inner2, &mut used_here, &mut opaque_here).map_err(|e| format!("parameter `{}` points to {}", pname, e))?;
+                    parts.push(format!("mut {}: {}", pname, t));
+                }
+                // everything else stays a raw pointer
+                other => {
+                    let t = ptr_type(h, &other, &mut used_here, &mut opaque_here).map_err(|e| format!("parameter `{}` points to {}", pname, e))?;
+                    parts.push(format!("{}: {}", pname, t));
+                }
             },
+            CTy::Opaque(o) => return Err(format!("parameter `{}` is `{}` by value, whose size the header does not show", pname, o)),
             CTy::Struct(id) => {
                 if let Some(problem) = struct_problem(h, &id, 0) {
                     return Err(problem);
@@ -523,7 +590,8 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<
     let ret_text = match ret {
         CTy::Void => String::new(),
         CTy::Ptr(inner, _) if *inner == CTy::Char => " -> Option<String>".into(),
-        CTy::Ptr(..) => return Err("it returns a pointer, which needs raw pointers (a later Bridge step)".into()),
+        CTy::Ptr(inner, _) => format!(" -> {}", ptr_type(h, &inner, &mut used_here, &mut opaque_here).map_err(|e| format!("it returns a pointer to {}", e))?),
+        CTy::Opaque(o) => return Err(format!("it returns `{}` by value, whose size the header does not show", o)),
         CTy::Struct(id) => {
             if let Some(problem) = struct_problem(h, &id, 0) {
                 return Err(problem);
@@ -534,6 +602,7 @@ fn function(h: &Header, f: &Json, name: &str, used: &mut Vec<String>) -> Result<
         t => format!(" -> {}", sigra_value(h, &t).expect("a value type")),
     };
     used.extend(used_here);
+    opaque_used.extend(opaque_here);
     Ok(format!("fn {}({}){}", name, parts.join(", "), ret_text))
 }
 
@@ -544,9 +613,10 @@ pub fn render(b: &Bindings) -> String {
     s.push_str("//\n// Check them before use. A header does not say what a function does, so none of these declares an\n");
     s.push_str("// effect: give `uses console`, `uses fs.read`, `uses net` and so on to every function that prints,\n");
     s.push_str("// reads or writes files, or uses the network. A pointer to numbers followed by an integer became a\n");
-    s.push_str("// `List` (the integer is its length); a pointer to a struct became a `mut` parameter, `const` or not,\n");
-    s.push_str("// because Sigra passes a struct by pointer only to `mut` parameters; returned strings are\n");
-    s.push_str("// `Option<String>` because C may return null.\n");
+    s.push_str("// `List` (the integer is its length); a pointer to a struct, and a non-`const` pointer to one number\n");
+    s.push_str("// or pointer, became a `mut` parameter (Sigra passes the address of the variable); returned strings\n");
+    s.push_str("// are `Option<String>` because C may return null; other pointers are `Ptr`, and a call that passes\n");
+    s.push_str("// one needs an `unsafe` block.\n");
     let skipped: Vec<&Function> = b.functions.iter().filter(|f| f.result.is_err()).collect();
     if !skipped.is_empty() {
         s.push_str("//\n// Not bound:\n");
@@ -555,6 +625,12 @@ pub fn render(b: &Bindings) -> String {
         }
     }
     s.push_str("\npub extern \"C\" {\n");
+    for o in &b.opaque {
+        s.push_str(&format!("    struct {}\n", o));
+    }
+    if !b.opaque.is_empty() {
+        s.push('\n');
+    }
     for st in &b.structs {
         s.push_str(st);
         s.push('\n');

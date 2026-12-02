@@ -120,6 +120,9 @@ pub struct StructDecl {
     /// Declared inside an `extern "C"` block: laid out as C lays it out, and usable in foreign
     /// function signatures.
     pub c_layout: bool,
+    /// `struct Name` with no fields in an `extern "C"` block: a C type known only by name, used
+    /// behind a `Ptr`.
+    pub opaque: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -257,6 +260,8 @@ pub enum ExprKind {
     Match { scrut: Box<Expr>, arms: Vec<Arm> },
     Block(Block),
     Try(Box<Expr>),
+    /// `unsafe [uses effects] { ... }`: code the compiler cannot check, which states its effects.
+    Unsafe { effects: Vec<EffectRef>, block: Block },
 }
 
 #[derive(Clone, Debug)]

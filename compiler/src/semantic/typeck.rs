@@ -58,6 +58,20 @@ struct FnChecker<'a> {
     obligations: Vec<(Ty, Bounds, Span)>,
     matches: Vec<PendingMatch>,
     missing_effects: HashMap<String, Span>,
+    /// The `unsafe` block being checked: the effects it states, and whether anything in it
+    /// needs it to be unsafe.
+    unsafe_scope: Option<UnsafeScope>,
+}
+
+struct UnsafeScope {
+    effects: Vec<String>,
+    span: Span,
+    /// Where a missing effect can be added to the block's `uses` clause.
+    insert_at: Span,
+    has_uses: bool,
+    needed: bool,
+    /// Effects performed inside that the block does not state, with the first call of each.
+    missing: Vec<(String, String, Span)>,
 }
 
 impl<'a> FnChecker<'a> {
@@ -83,7 +97,70 @@ impl<'a> FnChecker<'a> {
             obligations: Vec::new(),
             matches: Vec::new(),
             missing_effects: HashMap::new(),
+            unsafe_scope: None,
         }
+    }
+
+    /// An operation the compiler cannot check: it must be inside an `unsafe` block.
+    fn require_unsafe(&mut self, span: Span, what: &str) {
+        match &mut self.unsafe_scope {
+            Some(s) => s.needed = true,
+            None => self.err(
+                Diagnostic::error("E0610", span, format!("{} needs an `unsafe` block", what))
+                    .help("wrap it in `unsafe { ... }`, and list the effects of what happens inside with `unsafe uses ... { ... }`"),
+            ),
+        }
+    }
+
+    /// `unsafe [uses effects] { block }`: the block states its effects; what happens inside is
+    /// checked against them, and they count against the function's own `uses` clause.
+    fn check_unsafe(&mut self, e: &Expr, effects: &[EffectRef], block: &Block, expected: Option<Option<&Ty>>) -> Ty {
+        let mut stated: Vec<String> = Vec::new();
+        for eff in effects {
+            let name = eff.name();
+            if !KNOWN_EFFECTS.contains(&name.as_str()) {
+                self.err(Diagnostic::error("E0602", eff.span, format!("unknown effect `{}`", name)).help(format!("known effects: {}", KNOWN_EFFECTS.join(", "))));
+                continue;
+            }
+            if !effects_cover(&self.effects, &name) {
+                self.missing_effects.entry(name.clone()).or_insert(eff.span);
+            }
+            self.body.used_effects.push(name.clone());
+            stated.push(name);
+        }
+        let insert_at = match effects.last() {
+            Some(last) => Span::new(last.span.file, last.span.hi, last.span.hi),
+            None => Span::new(e.span.file, e.span.lo + 6, e.span.lo + 6),
+        };
+        let outer = self.unsafe_scope.replace(UnsafeScope { effects: stated, span: e.span, insert_at, has_uses: !effects.is_empty(), needed: false, missing: Vec::new() });
+        let t = match expected {
+            Some(exp) => self.check_block(block, Some(exp)),
+            None => self.check_block(block, None),
+        };
+        let scope = std::mem::replace(&mut self.unsafe_scope, outer);
+        if let Some(s) = scope {
+            // one diagnostic per effect the block does not state; the first fixes them all
+            let names: Vec<String> = s.missing.iter().map(|(e, _, _)| e.clone()).collect();
+            let mut list = s.effects.clone();
+            list.extend(names.iter().cloned());
+            for (k, (eff, callee, span)) in s.missing.iter().enumerate() {
+                let mut d = Diagnostic::error("E0601", *span, format!("`{}` performs `{}`, which its `unsafe` block does not state", callee, eff)).help(format!("state it: `unsafe uses {} {{ ... }}`", list.join(", ")));
+                if k == 0 {
+                    let text = if s.has_uses { format!(", {}", names.join(", ")) } else { format!(" uses {}", names.join(", ")) };
+                    d = d.fix(s.insert_at, text, format!("add `{}` to the block's `uses`", names.join("`, `")));
+                }
+                self.err(d);
+            }
+            if !s.needed {
+                self.err(Diagnostic::warning("W0610", s.span, "this `unsafe` block does nothing unsafe").help("remove `unsafe`: the code inside is checked like any other"));
+            }
+            if s.needed {
+                if let Some(o) = &mut self.unsafe_scope {
+                    o.needed = true;
+                }
+            }
+        }
+        t
     }
 
     fn err(&mut self, d: Diagnostic) {
@@ -118,6 +195,7 @@ impl<'a> FnChecker<'a> {
             Ty::List(e) => Ty::list(self.resolve(&e)),
             Ty::Map(k, v) => Ty::map(self.resolve(&k), self.resolve(&v)),
             Ty::Set(e) => Ty::set(self.resolve(&e)),
+            Ty::Ptr(e) => Ty::ptr(self.resolve(&e)),
             Ty::Adt(id, args) => Ty::Adt(id, args.iter().map(|a| self.resolve(a)).collect()),
             other => other,
         }
@@ -126,7 +204,7 @@ impl<'a> FnChecker<'a> {
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.shallow(t) {
             Ty::Var(w) => w == v,
-            Ty::List(e) | Ty::Set(e) => self.occurs(v, &e),
+            Ty::List(e) | Ty::Set(e) | Ty::Ptr(e) => self.occurs(v, &e),
             Ty::Map(k, x) => self.occurs(v, &k) || self.occurs(v, &x),
             Ty::Adt(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
@@ -154,7 +232,7 @@ impl<'a> FnChecker<'a> {
                 self.vars[*v as usize] = Some(t.clone());
                 true
             }
-            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) => self.unify(x, y),
+            (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) | (Ty::Ptr(x), Ty::Ptr(y)) => self.unify(x, y),
             (Ty::Map(k1, v1), Ty::Map(k2, v2)) => {
                 let k = self.unify(k1, k2);
                 k && self.unify(v1, v2)
@@ -285,15 +363,19 @@ impl<'a> FnChecker<'a> {
         for (e, _) in &missing {
             all.push(e.clone());
         }
-        for (eff, span) in &missing {
+        // one fix adds every missing effect, so that applying all fixes gives one `uses` clause
+        let names: Vec<String> = missing.iter().map(|(e, _)| e.clone()).collect();
+        let insert_at = Span::new(decl.span.file, decl.span.hi, decl.span.hi);
+        let replacement = if f.effects.is_empty() { format!(" uses {}", names.join(", ")) } else { format!(", {}", names.join(", ")) };
+        for (k, (eff, span)) in missing.iter().enumerate() {
             let clause = all.join(", ");
-            let insert_at = Span::new(decl.span.file, decl.span.hi, decl.span.hi);
-            let replacement = if f.effects.is_empty() { format!(" uses {}", eff) } else { format!(", {}", eff) };
-            let d = Diagnostic::error("E0601", *span, format!("`{}` performs the effect `{}`, which its signature does not declare", f.name, eff))
+            let mut d = Diagnostic::error("E0601", *span, format!("`{}` performs the effect `{}`, which its signature does not declare", f.name, eff))
                 .label(format!("needs `{}`", eff))
                 .secondary(decl.span, "declared here")
-                .help(format!("declare it: `uses {}`", clause))
-                .fix(insert_at, replacement, format!("add `{}` to the signature", eff));
+                .help(format!("declare it: `uses {}`", clause));
+            if k == 0 {
+                d = d.fix(insert_at, replacement.clone(), format!("add `{}` to the signature", names.join("`, `")));
+            }
             self.err(d);
         }
         // pending exhaustiveness checks, now that types are known
@@ -657,6 +739,7 @@ impl<'a> FnChecker<'a> {
                 }
             }
             ExprKind::Block(b) => self.check_block(b, None),
+            ExprKind::Unsafe { effects, block } => self.check_unsafe(e, effects, block, None),
             _ => {
                 // the expression keeps its own type (lowering drops an ignored owned result);
                 // as a statement it produces nothing
@@ -673,7 +756,7 @@ impl<'a> FnChecker<'a> {
     fn check_expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         let t = self.check_expr_inner(e, expected);
         if let Some(exp) = expected {
-            if !matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+            if !matches!(e.kind, ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Unsafe { .. }) {
                 self.expect_ty(&t, exp, e.span);
             }
         }
@@ -949,6 +1032,7 @@ impl<'a> FnChecker<'a> {
                 out
             }
             ExprKind::Block(b) => self.check_block(b, Some(expected)),
+            ExprKind::Unsafe { effects, block } => self.check_unsafe(e, effects, block, Some(expected)),
             ExprKind::Try(inner) => {
                 if self.in_contract {
                     self.err(Diagnostic::error("E0406", e.span, "`?` is not allowed in a contract"));
@@ -1090,6 +1174,7 @@ impl<'a> FnChecker<'a> {
             "List" => return Some(PathRes::Builtin(BuiltinTy::List)),
             "Map" => return Some(PathRes::Builtin(BuiltinTy::Map)),
             "Set" => return Some(PathRes::Builtin(BuiltinTy::Set)),
+            "Ptr" => return Some(PathRes::Builtin(BuiltinTy::Ptr)),
             "String" => return Some(PathRes::Builtin(BuiltinTy::Str)),
             "Int" => return Some(PathRes::Builtin(BuiltinTy::Int)),
             "Float" => return Some(PathRes::Builtin(BuiltinTy::Float)),
@@ -1358,10 +1443,39 @@ impl<'a> FnChecker<'a> {
                 self.check_expr(&arg.expr, Some(&pty));
             }
         }
+        // raw pointers: reading or writing through one, or handing one to foreign code, is unsafe
+        if let FnKind::Builtin(b) = fd.kind {
+            if b.is_unsafe() {
+                self.require_unsafe(span, &format!("`{}` reads or writes memory through a raw pointer, which", fd.ident));
+            }
+            if matches!(b, Builtin::PtrRead | Builtin::PtrWrite | Builtin::PtrReadAt | Builtin::PtrWriteAt | Builtin::PtrOffset) {
+                if let Ty::Adt(a, _) = self.shallow(&targs[0]) {
+                    if self.prog.adt(a).opaque {
+                        let name = self.prog.adt(a).name.clone();
+                        self.err(Diagnostic::error("E0401", span, format!("`{}` is an opaque C type: its size is unknown, so it cannot be read, written or stepped over", name)));
+                    }
+                }
+            }
+            if b == Builtin::PtrReadString && !matches!(self.shallow(&targs[0]), Ty::Prim(Prim::I8) | Ty::Prim(Prim::U8) | Ty::Error | Ty::Var(_)) {
+                let shown = self.show(&targs[0]);
+                self.err(Diagnostic::error("E0401", span, format!("`read_string` reads C characters, so it needs a `Ptr<Int8>` or `Ptr<UInt8>`, not a `Ptr<{}>`", shown)));
+            }
+        }
+        if matches!(fd.kind, FnKind::Extern(..)) && fd.params.iter().any(|p| matches!(p.ty, Ty::Ptr(_))) {
+            self.require_unsafe(span, &format!("calling `{}`, a foreign function that takes a raw pointer,", fd.name));
+        }
         // effects
         for eff in &fd.effects {
             if self.in_contract {
                 self.err(Diagnostic::error("E0601", span, format!("contracts must be pure, but `{}` performs `{}`", fd.name, eff)).help("a contract may only call functions without effects"));
+                continue;
+            }
+            // inside an `unsafe` block, the block's own statement of its effects is checked
+            if let Some(scope) = &mut self.unsafe_scope {
+                if !effects_cover(&scope.effects, eff) && !scope.missing.iter().any(|(e, _, _)| e == eff) {
+                    scope.missing.push((eff.clone(), fd.name.clone(), span));
+                }
+                self.body.used_effects.push(eff.clone());
                 continue;
             }
             if !effects_cover(&self.effects, eff) {
@@ -1446,6 +1560,7 @@ impl<'a> FnChecker<'a> {
                     Ty::List(_) => Some(BuiltinTy::List),
                     Ty::Map(..) => Some(BuiltinTy::Map),
                     Ty::Set(_) => Some(BuiltinTy::Set),
+                    Ty::Ptr(_) => Some(BuiltinTy::Ptr),
                     _ => None,
                 };
                 if let Some(b) = bt {
@@ -1464,6 +1579,7 @@ impl<'a> FnChecker<'a> {
             Ty::List(el) => self.prog.builtin_methods.get(&(BuiltinTy::List, name.to_string())).map(|f| (*f, vec![(**el).clone()])),
             Ty::Map(k, v) => self.prog.builtin_methods.get(&(BuiltinTy::Map, name.to_string())).map(|f| (*f, vec![(**k).clone(), (**v).clone()])),
             Ty::Set(el) => self.prog.builtin_methods.get(&(BuiltinTy::Set, name.to_string())).map(|f| (*f, vec![(**el).clone()])),
+            Ty::Ptr(el) => self.prog.builtin_methods.get(&(BuiltinTy::Ptr, name.to_string())).map(|f| (*f, vec![(**el).clone()])),
             Ty::Str => self.prog.builtin_methods.get(&(BuiltinTy::Str, name.to_string())).map(|f| (*f, vec![])),
             Ty::Int => self.prog.builtin_methods.get(&(BuiltinTy::Int, name.to_string())).map(|f| (*f, vec![])),
             Ty::Float => self.prog.builtin_methods.get(&(BuiltinTy::Float, name.to_string())).map(|f| (*f, vec![])),
@@ -1825,6 +1941,7 @@ fn erase_vars(t: Ty) -> Ty {
         Ty::List(e) => Ty::list(erase_vars(*e)),
         Ty::Map(k, v) => Ty::map(erase_vars(*k), erase_vars(*v)),
         Ty::Set(e) => Ty::set(erase_vars(*e)),
+        Ty::Ptr(e) => Ty::ptr(erase_vars(*e)),
         Ty::Adt(id, args) => Ty::Adt(id, args.into_iter().map(erase_vars).collect()),
         other => other,
     }

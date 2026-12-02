@@ -1,0 +1,209 @@
+=== reading and writing through a raw pointer needs unsafe
+extern "C" {
+    fn malloc(size: UInt64) -> Ptr<Int>
+    fn free(p: Ptr<Int>)
+}
+
+fn main() uses console {
+    let xs = malloc(80)
+    unsafe uses console {
+        for i in 0..10 {
+            xs.write_at(i, i * i)
+        }
+        println(xs.read_at(9))
+        println(xs.offset(3).read())
+        xs.offset(4).write(-1)
+        println(xs.read_at(4))
+        free(xs)
+    }
+}
+--- stdout
+81
+9
+-1
+
+=== a C string read through a pointer
+extern "C" {
+    fn strdup(s: String) -> Ptr<Int8>
+    fn free(p: Ptr<Int8>)
+}
+
+fn main() uses console {
+    let p = strdup("copied in C")
+    let s = unsafe {
+        let text = p.read_string()
+        free(p)
+        text
+    }
+    println(s)
+}
+--- stdout
+copied in C
+
+=== an opaque C type behind a pointer
+extern "C" {
+    struct File
+    fn fopen(path: String, mode: String) -> Ptr<File> uses fs.read
+    fn fgetc(f: Ptr<File>) -> Int32 uses fs.read
+    fn fclose(f: Ptr<File>) -> Int32 uses fs.read
+}
+
+fn first_line(path: String) -> Option<String> uses fs.read {
+    let f = fopen(path, "r")
+    if f.is_null() {
+        return None
+    }
+    var line = ""
+    unsafe uses fs.read {
+        var c = fgetc(f)
+        while c != 10 && c != -1 {
+            line.push_byte(c.to_int())
+            c = fgetc(f)
+        }
+        fclose(f)
+    }
+    Some(line)
+}
+
+fn main() uses console, fs.read {
+    println(first_line("notes.txt"))
+    println(first_line("missing.txt"))
+}
+--- file notes.txt
+first line
+second
+--- stdout
+Some("first line")
+None
+
+=== mut numbers and pointers are out-parameters
+extern "C" {
+    fn frexp(x: Float, mut exponent: Int32) -> Float
+    fn modf(x: Float, mut whole: Float) -> Float
+    fn strtol(s: String, mut end: Ptr<Int8>, base: Int32) -> Int
+}
+
+fn main() uses console {
+    var e: Int32 = 0
+    println(frexp(48.0, mut e))
+    println(e)
+    var w = 0.0
+    println(modf(3.25, mut w))
+    println(w)
+    // `end` points into the C string made for the call, freed after it: it may be compared,
+    // not read
+    var end: Ptr<Int8> = Ptr.null()
+    println(unsafe { strtol("42 apples", mut end, 10) })
+    println(end.is_null())
+}
+--- stdout
+0.75
+6
+0.25
+3.0
+42
+false
+
+=== pointers compare by address
+fn main() uses console {
+    let a: Ptr<Int> = Ptr.null()
+    let b: Ptr<Int> = Ptr.null()
+    println(a == b)
+    println(a.is_null())
+    println(a)
+}
+--- stdout
+true
+true
+Ptr(null)
+
+=== reading through a pointer outside unsafe
+fn read_first(p: Ptr<Int>) -> Int {
+    p.read()
+}
+
+fn main() {}
+--- error E0610
+
+=== passing a pointer to C outside unsafe
+extern "C" {
+    fn free(p: Ptr<Int>)
+}
+
+fn main() {
+    let p: Ptr<Int> = Ptr.null()
+    free(p)
+}
+--- error E0610
+
+=== an unsafe block states its effects
+extern "C" {
+    struct File
+    fn fgetc(f: Ptr<File>) -> Int32 uses fs.read
+}
+
+fn next(f: Ptr<File>) -> Int32 uses fs.read {
+    unsafe {
+        fgetc(f)
+    }
+}
+
+fn main() {}
+--- error E0601
+
+=== the effects an unsafe block states count for its function
+extern "C" {
+    struct File
+    fn fgetc(f: Ptr<File>) -> Int32 uses fs.read
+}
+
+fn next(f: Ptr<File>) -> Int32 {
+    unsafe uses fs.read {
+        fgetc(f)
+    }
+}
+
+fn main() {}
+--- error E0601
+
+=== an opaque type cannot be used by value
+extern "C" {
+    struct File
+}
+
+fn size(f: File) -> Int {
+    0
+}
+
+fn main() {}
+--- error E0401
+
+=== a pointer points to C data
+fn main() {
+    let p: Ptr<String> = Ptr.null()
+}
+--- error E0401
+
+=== an opaque type has no size to read
+extern "C" {
+    struct File
+}
+
+fn peek(f: Ptr<File>) uses console {
+    unsafe uses console {
+        println(f.offset(1).is_null())
+    }
+}
+
+fn main() {}
+--- error E0401
+
+=== read_string reads characters
+fn text(p: Ptr<Int>) -> String {
+    unsafe {
+        p.read_string()
+    }
+}
+
+fn main() {}
+--- error E0401

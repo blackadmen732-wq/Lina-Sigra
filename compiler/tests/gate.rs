@@ -391,3 +391,22 @@ fn editing_or_deleting_tests_needs_approval_and_tests_can_run() {
     assert_eq!(strs(get(get(&v, "tests"), "added")), vec!["test \"large amounts\""]);
     assert_eq!(num(get(get(get(&v, "tests"), "run"), "passed")), 3.0);
 }
+
+#[test]
+fn new_unsafe_code_needs_approval() {
+    if !have_git() {
+        return;
+    }
+    let r = Repo::new("unsafe");
+    // a raw pointer read: code the compiler cannot check
+    r.edit(
+        "app.sg",
+        "fn main() uses console {",
+        "fn first(p: Ptr<Int>) -> Int {\n    unsafe {\n        p.read()\n    }\n}\n\nfn main() uses console {\n    let p: Ptr<Int> = Ptr.null()\n    if !p.is_null() {\n        println(first(p))\n    }",
+    );
+    let (code, v) = r.gate(&[]);
+    assert_eq!(code, 1);
+    assert_eq!(strs(get(&v, "unsafe_added")), vec!["first"]);
+    assert!(reasons(&v).iter().any(|x| x.contains("adds `unsafe` code") && x.contains("--allow-unsafe")), "{:?}", reasons(&v));
+    assert_eq!(r.gate(&["--allow-unsafe"]).0, 0);
+}

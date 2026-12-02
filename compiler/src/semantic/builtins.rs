@@ -116,6 +116,15 @@ pub enum Builtin {
     SetToList,
     /// `m[key] = value` (not a method): insert or replace, dropping a replaced value.
     MapSet,
+    // Ptr<T>: raw C pointers. Reading and writing through them is unsafe.
+    PtrNull,
+    PtrIsNull,
+    PtrOffset,
+    PtrRead,
+    PtrWrite,
+    PtrReadAt,
+    PtrWriteAt,
+    PtrReadString,
     // Option and Result
     OptUnwrap,
     OptExpect,
@@ -140,6 +149,11 @@ pub enum Builtin {
 use Builtin as B;
 
 impl Builtin {
+    /// An operation through a raw pointer: allowed only inside an `unsafe` block.
+    pub fn is_unsafe(self) -> bool {
+        matches!(self, B::PtrRead | B::PtrWrite | B::PtrReadAt | B::PtrWriteAt | B::PtrReadString)
+    }
+
     /// A method that several number types share; its first type argument in the IR is the type
     /// of the receiver.
     pub fn on_numbers(self) -> bool {
@@ -182,6 +196,7 @@ fn def(
                 BuiltinTy::List => "List",
                 BuiltinTy::Map => "Map",
                 BuiltinTy::Set => "Set",
+                BuiltinTy::Ptr => "Ptr",
             },
             ident
         ),
@@ -410,6 +425,18 @@ pub fn register(prog: &mut Program) {
     def(prog, "insert", st, lt(), 1, Some(Mut), vec![("value", Own, t())], Ty::Bool, &[], B::SetInsert);
     def(prog, "remove", st, lt(), 1, Some(Mut), vec![("value", Borrow, t())], Ty::Bool, &[], B::SetRemove);
     def(prog, "to_list", st, lt(), 1, Some(Borrow), vec![], Ty::list(t()), &[], B::SetToList);
+
+    // Ptr<T>: raw C pointers (Sigra Bridge). Getting, comparing and moving them is safe; reading
+    // and writing through them is `unsafe`.
+    let pt = Some(Owner::Builtin(BuiltinTy::Ptr));
+    def(prog, "null", pt, lt(), 1, None, vec![], Ty::ptr(t()), &[], B::PtrNull);
+    def(prog, "is_null", pt, lt(), 1, Some(Borrow), vec![], Ty::Bool, &[], B::PtrIsNull);
+    def(prog, "offset", pt, lt(), 1, Some(Borrow), vec![("count", Borrow, Ty::Int)], Ty::ptr(t()), &[], B::PtrOffset);
+    def(prog, "read", pt, lt(), 1, Some(Borrow), vec![], t(), &[], B::PtrRead);
+    def(prog, "write", pt, lt(), 1, Some(Borrow), vec![("value", Borrow, t())], Ty::Unit, &[], B::PtrWrite);
+    def(prog, "read_at", pt, lt(), 1, Some(Borrow), vec![("index", Borrow, Ty::Int)], t(), &[], B::PtrReadAt);
+    def(prog, "write_at", pt, lt(), 1, Some(Borrow), vec![("index", Borrow, Ty::Int), ("value", Borrow, t())], Ty::Unit, &[], B::PtrWriteAt);
+    def(prog, "read_string", pt, lt(), 1, Some(Borrow), vec![], Ty::Str, &[], B::PtrReadString);
 
     // Option<T> and Result<T, E>
     let (option, result) = (prog.option, prog.result);

@@ -145,7 +145,7 @@ fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 walk(&a.body, f);
             }
         }
-        ExprKind::Block(b) => walk_block(b, f),
+        ExprKind::Block(b) | ExprKind::Unsafe { block: b, .. } => walk_block(b, f),
         _ => {}
     }
 }
