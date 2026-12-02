@@ -45,6 +45,12 @@ fn survives(src: &str) -> bool {
                     sigra::optimizer::optimize(&mut ir);
                     let _ = sigra::backend::llvm::emit(&ir);
                 }
+                let tests = sigra::testing::tests_of(&prog);
+                if !diags.has_errors() && !tests.is_empty() {
+                    let mut ir = sigra::ir::lower::lower_tests(&prog, &tests);
+                    sigra::optimizer::optimize(&mut ir);
+                    let _ = sigra::backend::llvm::emit(&ir);
+                }
             }
             // The code intelligence tools analyse past errors, so they get their own run.
             let mut loader = MemLoader(files);
@@ -95,7 +101,8 @@ const POOL: &[&str] = &[
     "if", "else", "while", "for", "in", "0..3", "match", "=>", "_", "Some", "None", "Ok", "Err", "return", "break", "continue",
     "struct", "enum", "impl", "P", "Q", ":", ",", ".", "Int", "String", "List<Int>", "Option<Int>", "[", "]", "1", "2.5",
     "\"s\"", "f\"{x}\"", "true", "false", "uses", "console", "println", "mut", "own", "self", "?", "requires", "ensures",
-    "import", "pub", "const", "extern", "\"C\"", "->", "\n", "\n", "\n", "//", "/*", "*/", "len", "push", "clone",
+    "import", "pub", "const", "extern", "\"C\"", "->", "\n", "\n", "\n", "//", "/*", "*/", "len", "push", "clone", "test", "panics",
+    "assert",
 ];
 
 #[test]

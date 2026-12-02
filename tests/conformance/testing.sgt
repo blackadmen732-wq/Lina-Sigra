@@ -1,0 +1,109 @@
+=== a program with tests runs main and leaves the tests out
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+test "double doubles" {
+    assert(double(2) == 4)
+}
+
+test "a failing test does not run with the program" {
+    assert(false)
+}
+
+fn main() uses console {
+    println(double(21))
+}
+--- stdout
+42
+
+=== test is still an ordinary name
+fn test(x: Int) -> Int {
+    x + 1
+}
+
+fn main() uses console {
+    let test = test(1)
+    println(test)
+}
+--- stdout
+2
+
+=== tests are type checked like functions
+test "wrong type" {
+    let x: Int = "one"
+}
+--- error E0401
+
+=== test names are unique in a module
+test "same name" {
+}
+
+test "same name" {
+}
+--- error E0303
+
+=== a test declares the effects it uses
+test "prints" {
+    println("hello")
+}
+--- error E0601
+
+=== a test with its effects declared
+test "prints" uses console {
+    println("hello")
+}
+
+fn main() {
+}
+--- stdout
+
+=== tests return nothing, so they cannot use question mark
+fn parse(s: String) -> Result<Int, String> {
+    match s.parse_int() {
+        Some(n) => Ok(n)
+        None => Err("not a number")
+    }
+}
+
+test "uses question mark" {
+    let n = parse("4")?
+}
+--- error E0406
+
+=== tests cannot be pub
+pub test "public" {
+}
+--- error E0201
+
+=== a test needs a name
+test "" {
+}
+--- error E0201
+
+=== panics needs the text to look for
+test "expects a panic" panics {
+}
+--- error E0201
+
+=== a test body needs braces
+test "no body" uses console
+--- error E0201
+
+=== a file of tests needs no main, but other programs do
+fn helper() -> Int {
+    1
+}
+--- error E0312
+
+=== tests are checked for ownership too
+fn take(own s: String) -> Int {
+    s.len()
+}
+
+test "uses a moved value" {
+    let s = "abc"
+    let n = take(s)
+    assert(s.len() == n)
+}
+--- error E0501

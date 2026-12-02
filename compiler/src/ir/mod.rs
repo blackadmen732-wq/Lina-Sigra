@@ -250,6 +250,9 @@ pub struct IrProgram {
     pub funcs: Vec<IrFunc>,
     pub externs: Vec<IrExtern>,
     pub main: FuncId,
+    /// For `sigra test`: the tests, in order. When this is not empty the entry point runs the
+    /// test whose index is the program's first argument, and `main` is not used.
+    pub tests: Vec<FuncId>,
     /// Source file names, indexed by `Loc::file`.
     pub files: Vec<String>,
 }

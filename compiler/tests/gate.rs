@@ -336,3 +336,58 @@ fn outside_git_the_gate_asks_for_a_baseline_file() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--base-file"));
 }
+
+const FEES: &str = r#"fn fee(amount: Int) -> Int
+    requires amount >= 0
+{
+    amount / 100
+}
+
+test "the fee is one percent" {
+    assert(fee(1000) == 10)
+}
+
+test "small amounts pay no fee" {
+    assert(fee(50) == 0)
+}
+"#;
+
+#[test]
+fn editing_or_deleting_tests_needs_approval_and_tests_can_run() {
+    if !have_git() {
+        return;
+    }
+    let r = Repo::new("tests");
+    r.write("fees.sg", FEES);
+    r.git(&["add", "fees.sg"]);
+    r.git(&["-c", "user.name=Sigra tests", "-c", "user.email=tests@sigra.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fees"]);
+
+    // a bug, with the test changed to agree with it
+    r.edit("fees.sg", "amount / 100", "amount / 50");
+    r.edit("fees.sg", "fee(1000) == 10", "fee(1000) == 20");
+    let (code, v) = r.gate_on("fees.sg", &[]);
+    assert_eq!(code, 1);
+    let changed = &arr(get(get(&v, "tests"), "changed"))[0];
+    assert_eq!(s(get(changed, "name")), "test \"the fee is one percent\"");
+    assert_eq!(strs(get(changed, "changed")), vec!["body"]);
+    assert!(reasons(&v)[0].contains("--allow-test-changes"), "{:?}", reasons(&v));
+    // approved, the edited test passes, but the untouched one shows the bug
+    let (code, v) = r.gate_on("fees.sg", &["--allow-test-changes", "--test"]);
+    assert_eq!(code, 1);
+    let run = get(get(&v, "tests"), "run");
+    assert_eq!(num(get(run, "failed")), 1.0);
+    assert_eq!(s(get(&arr(get(run, "failures"))[0], "name")), "test \"small amounts pay no fee\"");
+
+    // deleting a test
+    r.write("fees.sg", &FEES.replace("test \"small amounts pay no fee\" {\n    assert(fee(50) == 0)\n}\n", ""));
+    let (code, v) = r.gate_on("fees.sg", &[]);
+    assert_eq!(code, 1);
+    assert_eq!(strs(get(get(&v, "tests"), "removed")), vec!["test \"small amounts pay no fee\""]);
+
+    // adding a test is fine, and passing tests pass the gate
+    r.write("fees.sg", &format!("{}\ntest \"large amounts\" {{\n    assert(fee(100000) == 1000)\n}}\n", FEES));
+    let (code, v) = r.gate_on("fees.sg", &["--test"]);
+    assert_eq!(code, 0, "{:?}", reasons(&v));
+    assert_eq!(strs(get(get(&v, "tests"), "added")), vec!["test \"large amounts\""]);
+    assert_eq!(num(get(get(get(&v, "tests"), "run"), "passed")), 3.0);
+}

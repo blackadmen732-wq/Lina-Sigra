@@ -38,6 +38,17 @@ impl Account {
     }
 }
 
+test "withdrawing more than the balance is refused" {
+    var account = Account { owner: "fox", balance: 10 }
+    assert(account.withdraw(20).is_err())
+    assert(account.balance == 10)
+}
+
+test "a withdrawal must be positive" panics "precondition failed" {
+    var account = Account { owner: "fox", balance: 10 }
+    account.withdraw(0)
+}
+
 fn main() uses console {
     var account = Account { owner: "fox", balance: 100 }
     for amount in [30, 90] {
@@ -50,7 +61,9 @@ fn main() uses console {
 ```
 
 `withdraw` takes `mut self`, so it may change the account, which must therefore be a `var`. It
-states what it requires and guarantees, and those contracts are checked at run time. It has no `uses`
+states what it requires and guarantees, and those contracts are checked at run time. The tests
+are part of the language: `sigra test` runs each one in its own process, and the second test
+passes only if the contract stops the call. It has no `uses`
 clause, so it cannot print, read files or touch the network. `main` declares `uses console`, and
 the compiler rejects any function that performs an effect it has not declared.
 
@@ -69,6 +82,9 @@ the compiler rejects any function that performs an effect it has not declared.
   float printing are defined.
 - **Familiar syntax.** Braces, `fn`, `let`/`var`, `match`, `Option`/`Result` with `?`, generics with
   bounds, f-strings. No semicolons, no null, no exceptions.
+- **Tests in the language.** `test "what it checks" { ... }` items are type-checked with the code
+  and run by `sigra test`, each in its own process. `panics "text"` tests that a contract or a
+  check stops a bad call.
 - **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries (Sigra Bridge,
   step 1: scalar arguments).
 
@@ -88,6 +104,7 @@ cd compiler && cargo build --release
 | Command | What it does |
 | --- | --- |
 | `sigra run FILE [ARGS]` | Compile and run. `--allow fs.read,clock` or `--allow-all` grants effects |
+| `sigra test FILE` | Run the `test "..." { }` items, each in its own process; `--filter`, `--json` |
 | `sigra build [-o OUT] FILE` | Build an executable. `--emit-ir` and `--emit-llvm` print the intermediate forms; `--link` passes a library to the linker |
 | `sigra check [--json] FILE` | Report errors and warnings, with fixes |
 | `sigra fix FILE` | Apply the machine-applicable fixes |
@@ -98,7 +115,7 @@ cd compiler && cargo build --release
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, and which types each function uses |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
 | `sigra index [--check] FILE` | All of this in one deterministic file (`.sigra/index.json`), and whether it is current |
-| `sigra gate [--base REV] FILE` | What a change did since a git revision, and a pass or fail verdict: new permissions, foreign code or weakened contracts must be approved |
+| `sigra gate [--test] [--base REV] FILE` | What a change did since a git revision, and a pass or fail verdict: failing tests fail it; new permissions, foreign code, weakened contracts and edited or deleted tests must be approved |
 
 The commands for tools and agents, and their JSON formats, are described in
 [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). They also work on programs that do not
@@ -106,7 +123,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 370 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 383 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer

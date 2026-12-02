@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jahf Mark Aldonza
 // SPDX-License-Identifier: Apache-2.0
-//! The command-line driver: `sigra check | build | run | effects | inspect | symbols | graph |
-//! impact | index | gate | fix | explain`.
+//! The command-line driver: `sigra check | build | run | test | effects | inspect | symbols |
+//! graph | impact | index | gate | fix | explain`.
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,13 @@ usage:
   sigra run [--allow EFFECTS | --allow-all] FILE.sg [ARGS...]
                                           build and run; the program may only use the
                                           effects granted (console is granted by default)
+  sigra test [options] FILE.sg            run the tests (`test \"name\" { ... }` items), each in
+                                          its own process; exit 1 if any fails
+      --filter TEXT    only the tests whose name contains TEXT
+      --allow EFFECTS | --allow-all      effects the tests may use (console is granted)
+      --timeout SECS   stop a test that runs longer (default: 10)
+      --link ARG       pass ARG to the linker
+      --json           the report as JSON
   sigra effects [--json] FILE.sg          what the program can touch: its effect footprint
   sigra inspect [--json] FILE.sg [NAME]   functions and types as the compiler sees them
   sigra symbols [--json] FILE.sg [QUERY]  every module, function, type, field and constant,
@@ -45,6 +52,9 @@ usage:
       --allow-effect E           accept a new effect (repeat, or E1,E2; `net` covers net.*)
       --allow-foreign            accept newly trusted foreign functions
       --allow-contract-changes   accept removed or changed requires/ensures clauses
+      --allow-test-changes       accept removed or edited tests
+      --test                     also run the tests; a failing test fails the gate
+      --test-allow E             effects the tests may use when run (console is granted)
       --no-api-changes           fail on changes to the public API of imported modules
       --no-new-warnings          fail on new warnings
       --max-files N, --max-lines N, --max-functions N
@@ -75,6 +85,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("fix") => cmd_fix(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("test") => cmd_test(&args[1..]),
         Some(other) => {
             eprintln!("sigra: unknown command `{}`\n\n{}", other, USAGE);
             2
@@ -337,8 +348,118 @@ fn cmd_index(args: &[String]) -> i32 {
     0
 }
 
+fn cmd_test(args: &[String]) -> i32 {
+    let usage = "usage: sigra test [--json] [--filter TEXT] [--allow EFFECTS | --allow-all] [--timeout SECS] [--link ARG] FILE.sg";
+    let mut opts = crate::testing::Options::default();
+    let (mut json, mut file) = (false, None::<PathBuf>);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let r: Result<(), String> = match a {
+            "--json" => {
+                json = true;
+                Ok(())
+            }
+            "--filter" => take_value(args, &mut i, a).map(|v| opts.filter = Some(v)),
+            "--allow" => take_value(args, &mut i, a).map(|v| opts.allow.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
+            "--allow-all" => {
+                opts.allow_all = true;
+                Ok(())
+            }
+            "--timeout" => take_value(args, &mut i, a).and_then(|v| {
+                let secs: f64 = v.parse().ok().filter(|s: &f64| *s > 0.0 && s.is_finite()).ok_or_else(|| format!("`--timeout` needs a positive number of seconds, not `{}`", v))?;
+                opts.timeout = std::time::Duration::from_secs_f64(secs);
+                Ok(())
+            }),
+            "--link" => take_value(args, &mut i, a).map(|v| opts.link.push(v)),
+            s if s.starts_with("--") => Err(format!("unknown option `{}`", s)),
+            s => {
+                if file.is_some() {
+                    Err("only one source file can be given".into())
+                } else {
+                    file = Some(PathBuf::from(s));
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = r {
+            eprintln!("sigra test: {}\n{}", e, usage);
+            return 2;
+        }
+        i += 1;
+    }
+    let Some(file) = file else {
+        eprintln!("{}", usage);
+        return 2;
+    };
+    for e in &opts.allow {
+        if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
+            eprintln!("sigra test: unknown effect `{}` in --allow", e);
+            return 2;
+        }
+    }
+    let (prog, diags) = match analyze_quiet(&file) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    if diags.has_errors() {
+        if json {
+            let list = crate::intel::Json::Arr(
+                diags
+                    .list
+                    .iter()
+                    .filter(|d| d.is_error())
+                    .map(|d| {
+                        let (f, l, c) = prog.sources.location(d.span);
+                        crate::intel::Json::obj(vec![
+                            ("code", crate::intel::Json::str(d.code)),
+                            ("message", crate::intel::Json::str(&d.message)),
+                            ("file", crate::intel::Json::str(f)),
+                            ("line", crate::intel::Json::Int(l as i64)),
+                            ("column", crate::intel::Json::Int(c as i64)),
+                        ])
+                    })
+                    .collect(),
+            );
+            let doc = crate::intel::Json::obj(vec![
+                ("version", crate::intel::Json::Int(crate::intel::FORMAT_VERSION)),
+                ("file", crate::intel::Json::str(file.display().to_string())),
+                ("compiled", crate::intel::Json::Bool(false)),
+                ("verdict", crate::intel::Json::str("fail")),
+                ("errors", list),
+            ]);
+            print!("{}", doc.to_pretty());
+        } else {
+            for d in diags.list.iter().filter(|d| d.is_error()) {
+                eprint!("{}", render(&prog.sources, d));
+                eprintln!();
+            }
+            eprintln!("sigra test: the program does not compile, so its tests cannot run");
+        }
+        return 1;
+    }
+    match crate::testing::run(&prog, &file, &opts) {
+        Ok(report) => {
+            if json {
+                print!("{}", report.json().to_pretty());
+            } else {
+                print!("{}", report.text());
+            }
+            if report.passed() {
+                0
+            } else {
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("sigra test: {}", e);
+            2
+        }
+    }
+}
+
 fn cmd_gate(args: &[String]) -> i32 {
-    let usage = "usage: sigra gate [--json] [--base REV | --base-file OLD.sg] [--allow-effect E] [--allow-foreign] [--allow-contract-changes] [--no-api-changes] [--no-new-warnings] [--max-files N] [--max-lines N] [--max-functions N] FILE.sg";
+    let usage = "usage: sigra gate [--json] [--base REV | --base-file OLD.sg] [--test [--test-allow E]] [--allow-effect E] [--allow-foreign] [--allow-contract-changes] [--allow-test-changes] [--no-api-changes] [--no-new-warnings] [--max-files N] [--max-lines N] [--max-functions N] FILE.sg";
     let mut policy = crate::gate::Policy::default();
     let (mut json, mut base, mut base_file, mut file) = (false, None::<String>, None::<PathBuf>, None::<PathBuf>);
     let mut i = 0;
@@ -360,6 +481,15 @@ fn cmd_gate(args: &[String]) -> i32 {
                 policy.allow_contract_changes = true;
                 Ok(())
             }
+            "--allow-test-changes" => {
+                policy.allow_test_changes = true;
+                Ok(())
+            }
+            "--test" => {
+                policy.run_tests = true;
+                Ok(())
+            }
+            "--test-allow" => take_value(args, &mut i, a).map(|v| policy.test_allow.extend(v.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()))),
             "--no-api-changes" => {
                 policy.no_api_changes = true;
                 Ok(())
@@ -401,10 +531,12 @@ fn cmd_gate(args: &[String]) -> i32 {
         eprintln!("sigra gate: give either --base or --base-file, not both");
         return 2;
     }
-    for e in &policy.allow_effects {
-        if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
-            eprintln!("sigra gate: unknown effect `{}` in --allow-effect", e);
-            return 2;
+    for (flag, list) in [("--allow-effect", &policy.allow_effects), ("--test-allow", &policy.test_allow)] {
+        for e in list {
+            if !crate::semantic::types::KNOWN_EFFECTS.contains(&e.as_str()) {
+                eprintln!("sigra gate: unknown effect `{}` in {}", e, flag);
+                return 2;
+            }
         }
     }
     match crate::gate::run(&file, base.as_deref(), base_file.as_deref(), &policy) {
@@ -504,6 +636,16 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Stri
     args.get(*i).cloned().ok_or_else(|| format!("`{}` needs a value", flag))
 }
 
+/// A file with tests and no `main` is a test suite: there is nothing to build or run.
+fn require_main(prog: &Program) -> Result<(), i32> {
+    if prog.main.is_none() {
+        let file = &prog.module(prog.entry).path;
+        eprintln!("error[E0312]: {} has tests but no `main`, so there is nothing to build or run\n  = help: run the tests with `sigra test {}`", file, file);
+        return Err(1);
+    }
+    Ok(())
+}
+
 fn build_exe(prog: &Program, out: &Path, debug: bool, link: &[String]) -> Result<(), String> {
     let mut ir = crate::ir::lower::lower_program(prog);
     crate::optimizer::optimize(&mut ir);
@@ -555,6 +697,9 @@ fn cmd_build(args: &[String]) -> i32 {
         Ok(p) => p,
         Err(c) => return c,
     };
+    if let Err(c) = require_main(&prog) {
+        return c;
+    }
     if emit_ir || emit_llvm {
         let mut ir = crate::ir::lower::lower_program(&prog);
         crate::optimizer::optimize(&mut ir);
@@ -630,6 +775,9 @@ fn cmd_run(args: &[String]) -> i32 {
         Ok(p) => p,
         Err(c) => return c,
     };
+    if let Err(c) = require_main(&prog) {
+        return c;
+    }
     let (effects, _) = footprint(&prog);
     if !all {
         let missing: Vec<&String> = effects.iter().filter(|e| !granted.iter().any(|g| effect_covers(g, e))).collect();

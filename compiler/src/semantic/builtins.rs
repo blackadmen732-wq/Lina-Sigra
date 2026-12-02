@@ -145,6 +145,7 @@ fn def(
         is_pub: true,
         span,
         kind: FnKind::Builtin(b),
+        is_test: false,
     };
     prog.fns.push(fd);
     let id = prog.fns.len() as FnId - 1;

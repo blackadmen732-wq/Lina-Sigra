@@ -25,13 +25,15 @@ pub struct Parser<'a> {
     pub diags: Vec<Diagnostic>,
     depth: u32,
     braces: i32,
+    /// Test items so far in this file, for their generated names.
+    tests: u32,
 }
 
 /// Parse one source file. Node ids are drawn from `next_id`, which is shared by all modules of a
 /// program so that ids are unique program-wide.
 pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
     let (toks, mut diags) = lexer::lex(text, file);
-    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0 };
+    let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0 };
     let module = p.module();
     // A lexical error usually makes the rest of its line unparsable; report only the lexical
     // error for that line.
@@ -301,6 +303,13 @@ impl<'a> Parser<'a> {
     fn item(&mut self) -> PResult<Item> {
         let lo = self.span();
         let is_pub = self.eat(&Tok::Pub);
+        if matches!(self.peek(), Tok::Ident(w) if w == "test") && matches!(self.peek_at(1), Tok::Str(_)) {
+            if is_pub {
+                self.err(Diagnostic::error("E0201", lo, "tests cannot be `pub`").help("remove `pub`: tests are run by `sigra test`, never called"));
+            }
+            let t = self.test_decl()?;
+            return Ok(Item { kind: ItemKind::Test(t), is_pub: false, span: self.from(lo) });
+        }
         let kind = match self.peek() {
             Tok::Fn => ItemKind::Fn(self.fn_decl(is_pub, true)?),
             Tok::Struct => ItemKind::Struct(self.struct_decl()?),
@@ -392,21 +401,7 @@ impl<'a> Parser<'a> {
         self.skip_newlines_before(&[Tok::Arrow, Tok::Uses, Tok::Requires, Tok::Ensures]);
         let ret = if self.eat(&Tok::Arrow) { Some(self.type_expr()?) } else { None };
         self.skip_newlines_before(&[Tok::Uses, Tok::Requires, Tok::Ensures]);
-        let mut effects = Vec::new();
-        if self.eat(&Tok::Uses) {
-            loop {
-                let first = self.ident()?;
-                let mut path = vec![first];
-                while self.eat(&Tok::Dot) {
-                    path.push(self.ident()?);
-                }
-                let span = path[0].span.to(path.last().unwrap().span);
-                effects.push(EffectRef { path, span });
-                if !self.eat(&Tok::Comma) {
-                    break;
-                }
-            }
-        }
+        let effects = self.uses_clause()?;
         let span = self.from(lo);
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -436,7 +431,82 @@ impl<'a> Parser<'a> {
             self.expect_terminator("a foreign function declaration")?;
             None
         };
-        Ok(FnDecl { name, generics, params, ret, effects, requires, ensures, body, is_pub, span })
+        Ok(FnDecl { name, generics, params, ret, effects, requires, ensures, body, is_pub, span, test: None })
+    }
+
+    /// `uses a, b.c` after a signature, or nothing.
+    fn uses_clause(&mut self) -> PResult<Vec<EffectRef>> {
+        let mut effects = Vec::new();
+        if self.eat(&Tok::Uses) {
+            loop {
+                let first = self.ident()?;
+                let mut path = vec![first];
+                while self.eat(&Tok::Dot) {
+                    path.push(self.ident()?);
+                }
+                let span = path[0].span.to(path.last().unwrap().span);
+                effects.push(EffectRef { path, span });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(effects)
+    }
+
+    /// `test "name" [uses effects] [panics "text"] { body }`. `test` is a keyword only here, so
+    /// `test` remains usable as an ordinary name.
+    fn test_decl(&mut self) -> PResult<FnDecl> {
+        let lo = self.span();
+        self.bump();
+        let name_span = self.span();
+        let name = match self.bump().tok {
+            Tok::Str(s) => s,
+            _ => unreachable!("checked by the caller"),
+        };
+        if name.trim().is_empty() {
+            self.err(Diagnostic::error("E0201", name_span, "a test needs a name that says what it checks").help("for example: test \"withdraw refuses overdrafts\" { ... }"));
+        }
+        self.skip_newlines_before(&[Tok::Uses, Tok::Ident("panics".into())]);
+        let effects = self.uses_clause()?;
+        self.skip_newlines_before(&[Tok::Ident("panics".into())]);
+        let mut panics = None;
+        if matches!(self.peek(), Tok::Ident(w) if w == "panics") {
+            self.bump();
+            match self.peek().clone() {
+                Tok::Str(s) => {
+                    self.bump();
+                    panics = Some(s);
+                }
+                _ => {
+                    self.err(Diagnostic::error("E0201", self.span(), "`panics` needs the text that the panic message must contain").help("for example: test \"refuses negative amounts\" panics \"precondition failed\" { ... }"));
+                    return Err(());
+                }
+            }
+        }
+        let span = self.from(lo);
+        self.skip_newlines();
+        if !self.at(&Tok::LBrace) {
+            let found = describe(self.peek());
+            self.err(Diagnostic::error("E0201", self.span(), format!("expected `{{` to start the test, found {}", found)));
+            return Err(());
+        }
+        let body = self.block()?;
+        let ident = Ident { name: format!("test#{}", self.tests), span: name_span };
+        self.tests += 1;
+        Ok(FnDecl {
+            name: ident,
+            generics: Vec::new(),
+            params: Vec::new(),
+            ret: None,
+            effects,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            body: Some(body),
+            is_pub: false,
+            span,
+            test: Some(TestMeta { name, name_span, panics }),
+        })
     }
 
     fn param(&mut self) -> PResult<Param> {

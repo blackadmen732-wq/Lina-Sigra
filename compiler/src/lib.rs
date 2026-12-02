@@ -15,6 +15,7 @@ pub mod frontend;
 pub mod gate;
 pub mod intel;
 pub mod semantic;
+pub mod testing;
 pub mod ir;
 pub mod optimizer;
 pub mod backend;

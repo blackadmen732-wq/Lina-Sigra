@@ -19,6 +19,21 @@ use crate::semantic::types::{self as st, AdtKind, Body, ConstValue, FnId, FnKind
 
 /// Lower a checked program. `prog.main` must be set.
 pub fn lower_program(prog: &Program) -> IrProgram {
+    let (mut out, roots) = lower_roots(prog, &[prog.main.expect("main")]);
+    out.main = roots[0];
+    out
+}
+
+/// Lower a checked program for `sigra test`: the given tests are the roots, and the program's
+/// entry point runs the test whose index is its first argument.
+pub fn lower_tests(prog: &Program, tests: &[FnId]) -> IrProgram {
+    let (mut out, roots) = lower_roots(prog, tests);
+    out.main = roots.first().copied().unwrap_or(0);
+    out.tests = roots;
+    out
+}
+
+fn lower_roots(prog: &Program, roots: &[FnId]) -> (IrProgram, Vec<FuncId>) {
     let mut l = Lowerer {
         prog,
         types: Vec::new(),
@@ -32,7 +47,7 @@ pub fn lower_program(prog: &Program) -> IrProgram {
     for t in [Ty::Int, Ty::Float, Ty::Bool, Ty::Unit, Ty::Str] {
         l.intern(&t);
     }
-    let main = l.instance(prog.main.expect("main"), vec![]);
+    let ids: Vec<FuncId> = roots.iter().map(|r| l.instance(*r, vec![])).collect();
     while let Some((id, fid, targs)) = l.work.pop() {
         let f = FnLower::new(&mut l, fid, targs).lower();
         l.funcs[id as usize] = Some(f);
@@ -41,11 +56,12 @@ pub fn lower_program(prog: &Program) -> IrProgram {
         types: l.types,
         funcs: l.funcs.into_iter().map(|f| f.expect("lowered")).collect(),
         externs: l.externs,
-        main,
+        main: 0,
+        tests: Vec::new(),
         files: prog.sources.files.iter().map(|f| f.path.clone()).collect(),
     };
     compute_boxing(&mut out);
-    out
+    (out, ids)
 }
 
 /// Mark the fields that must be stored behind a pointer: those whose type contains the

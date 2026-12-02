@@ -96,6 +96,9 @@ requires return self Self struct true uses var while _` and `break continue`.
 Reserved for planned features (error E0207 when used as a name): `agent async await defer dyn
 loop move ref region scope spawn static super trait type unsafe where yield`.
 
+`test` and `panics` are keywords only at the start of a test item (§4.5); elsewhere they are
+ordinary names.
+
 ### 1.6 Literals
 
 - **Integers**: decimal `42`, `1_000_000`; hexadecimal `0xFF`; octal `0o17`; binary `0b1010`.
@@ -133,8 +136,8 @@ E0309. A module imported along several paths is loaded once.
 
 ### 2.2 Items
 
-A module is a sequence of items: `fn`, `struct`, `enum`, `impl`, `import`, `const` and
-`extern "C"` blocks. Statements outside items are E0204. Items may appear in any order; a function
+A module is a sequence of items: `fn`, `struct`, `enum`, `impl`, `import`, `const`,
+`extern "C"` blocks and `test` items (§4.5). Statements outside items are E0204. Items may appear in any order; a function
 may call functions defined later.
 
 ### 2.3 Visibility
@@ -271,6 +274,38 @@ time; overflow is E0415. The type annotation may be omitted.
 ### 4.4 Foreign functions
 
 See §13.
+
+### 4.5 Tests
+
+`test "what it checks" [uses effects] [panics "text"] { body }` declares a test: a function
+without parameters or result that only `sigra test` calls. It has no name in scope, so nothing
+can call it. Its name is a non-empty string literal (E0201 if empty), unique within its module
+(E0303); `pub` is not allowed (E0201). The body is checked like a function body:
+
+- types and ownership are checked as in any function;
+- a test that prints declares `uses console` (E0601), as any function would;
+- `?` is not available, because a test returns nothing (E0406).
+
+Tests are not part of the program. `sigra build` and `sigra run` leave them out, and the
+program's effect footprint (§9.3) does not include them. Functions that only tests use are not
+reported as unused (W0801). A module that contains tests needs no `main` and is then a test
+suite: it can be checked and tested, but not built or run (E0312).
+
+`sigra test` runs every test of the program, in every module, each in its own process:
+
+- A test **passes** when its body returns.
+- It **fails** when it:
+  - panics (§12.3);
+  - calls `exit`;
+  - does not finish within the time limit (10 seconds by default).
+- With `panics "text"`, a test passes only if it panics with a message that contains `text`. It
+  fails if it returns, or if it panics with another message. This is how a contract violation is
+  tested: `test "negative amounts are refused" panics "precondition failed" { ... }`.
+- A test that uses an effect the run does not grant is **skipped**. `console` is granted; other
+  effects are granted with `--allow`, as for `sigra run` (§9.3).
+
+Because every test runs in its own process, tests cannot affect each other, and the order in
+which they run does not matter.
 
 ---
 
@@ -861,7 +896,9 @@ EBNF. `{ x }` is zero or more, `[ x ]` is optional. `NL` is a statement-ending l
 
 ```ebnf
 module      = { NL } { item { NL } } ;
-item        = [ "pub" ] ( fn_decl | struct_decl | enum_decl | impl_decl | import | const_decl | extern_block ) ;
+item        = [ "pub" ] ( fn_decl | struct_decl | enum_decl | impl_decl | import | const_decl | extern_block )
+            | test_decl ;
+test_decl   = "test" string [ "uses" effect { "," effect } ] [ "panics" string ] { NL } block ;
 
 import      = "import" ident { "." ident } [ "as" ident ] NL ;
 const_decl  = "const" ident [ ":" type ] "=" expr NL ;

@@ -54,6 +54,8 @@ pub struct Collector<'a> {
     loader: &'a mut dyn SourceLoader,
     next_id: u32,
     by_path: HashMap<PathBuf, ModId>,
+    /// The function of each `test` item, by (module, item index).
+    test_ids: HashMap<(ModId, usize), FnId>,
 }
 
 fn suggest<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
@@ -110,7 +112,7 @@ impl<'a> Collector<'a> {
             main: None,
             bodies: HashMap::new(),
         };
-        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new() }
+        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new(), test_ids: HashMap::new() }
     }
 
     fn err(&mut self, d: Diagnostic) {
@@ -207,8 +209,21 @@ impl<'a> Collector<'a> {
     pub fn declare(&mut self) {
         for m in 0..self.prog.modules.len() as ModId {
             let items = self.prog.modules[m as usize].ast.items.clone();
+            let mut test_names: HashSet<String> = HashSet::new();
             for (i, item) in items.iter().enumerate() {
                 match &item.kind {
+                    ItemKind::Test(f) => {
+                        let meta = f.test.as_ref().expect("test items carry their name");
+                        if !test_names.insert(meta.name.clone()) {
+                            self.err(Diagnostic::error("E0303", meta.name_span, format!("there is already a test named {:?} in this module", meta.name)).help("give every test a name that says what it checks"));
+                            continue;
+                        }
+                        let id = self.push_fn_placeholder(m, &f.name, false, f.span, FnKind::User(DeclRef { module: m, item: i, sub: None }), None);
+                        let def = &mut self.prog.fns[id as usize];
+                        def.is_test = true;
+                        def.name = format!("test {:?}", meta.name);
+                        self.test_ids.insert((m, i), id);
+                    }
                     ItemKind::Fn(f) => {
                         let id = self.push_fn_placeholder(m, &f.name, item.is_pub, f.span, FnKind::User(DeclRef { module: m, item: i, sub: None }), None);
                         self.define(m, &f.name, ItemRef::Fn(id));
@@ -264,6 +279,7 @@ impl<'a> Collector<'a> {
             is_pub,
             span,
             kind,
+            is_test: false,
         });
         self.prog.fns.len() as FnId - 1
     }
@@ -341,6 +357,11 @@ impl<'a> Collector<'a> {
                         }
                     }
                     ItemKind::Impl(im) => self.resolve_impl(m, i, im),
+                    ItemKind::Test(f) => {
+                        if let Some(&id) = self.test_ids.get(&(m, i)) {
+                            self.resolve_fn(id, m, f, &[], None, None);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -720,9 +741,13 @@ impl<'a> Collector<'a> {
                 }
             }
             _ => {
-                let file = self.prog.modules[entry as usize].file;
-                let span = Span::new(file, 0, 0);
-                self.err(Diagnostic::error("E0312", span, "this program has no `main` function").help("add `fn main() uses console { println(\"hello\") }`"));
+                // a file with tests and no `main` is a test suite: `sigra test` runs it
+                let has_tests = self.prog.fns.iter().any(|f| f.is_test && f.module == entry);
+                if !has_tests {
+                    let file = self.prog.modules[entry as usize].file;
+                    let span = Span::new(file, 0, 0);
+                    self.err(Diagnostic::error("E0312", span, "this program has no `main` function").help("add `fn main() uses console { println(\"hello\") }`"));
+                }
             }
         }
     }

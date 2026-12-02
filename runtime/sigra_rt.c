@@ -531,6 +531,15 @@ int8_t sg_read_line(sg_str *out) {
     return 1;
 }
 
+// The test to run in a test executable: its index, from the first argument (-1 if missing).
+int64_t sg_test_index(void) {
+    if (g_argc < 2) return -1;
+    char *end = NULL;
+    long long v = strtoll(g_argv[1], &end, 10);
+    if (end == g_argv[1] || *end) return -1;
+    return (int64_t)v;
+}
+
 void sg_args(sg_list *out) {
     sg_list r = {NULL, 0, 0};
     for (int i = 1; i < g_argc; i++) list_push_str(&r, (const uint8_t *)g_argv[i], (int64_t)strlen(g_argv[i]));

@@ -10,10 +10,14 @@ necessary, verify before declaring success.**
 1. **Find your way:** `sigra index` once, or `sigra symbols` and `sigra graph`.
 2. **Before changing something:** `sigra impact NAME` lists the callers, the entry points, the
    contracts that must keep holding and the files to recheck.
-3. **After the change:** `sigra check --json`, then `sigra fix` for machine-applicable fixes.
-4. **Before declaring success:** `sigra gate` reports what the change did, compared with the last
-   commit, and fails if the change gained permissions, trusted new foreign code or weakened a
-   contract without approval.
+3. **After the change:** `sigra check --json`, then `sigra fix` for machine-applicable fixes, then
+   `sigra test`.
+4. **Before declaring success:** `sigra gate --test` reports what the change did, compared with
+   the last commit, and fails it without approval if:
+   - the tests fail;
+   - it gained permissions or trusted new foreign code;
+   - it weakened a contract;
+   - it deleted or edited an existing test.
 
 | Command | Answers |
 | --- | --- |
@@ -26,6 +30,7 @@ necessary, verify before declaring success.**
 | `sigra graph [--json \| --dot] FILE` | Imports, calls with call sites, which types each function uses, which types contain which |
 | `sigra impact [--json] FILE NAME` | What a change to a function or type can affect |
 | `sigra index [--out PATH] [--check] FILE` | All of the above in one file, and whether that file is still current |
+| `sigra test [options] FILE` | Runs the tests, each in its own process: which pass, which fail and why |
 | `sigra gate [options] FILE` | What a change did, compared with a git revision or an older copy, and whether to accept it |
 
 ## Common rules
@@ -45,8 +50,9 @@ necessary, verify before declaring success.**
 - **Versions.** JSON output carries `"version": 1`. Later versions may add fields; the fields
   documented here keep their meaning. `check --json` predates this rule and is a bare array.
 - **Exit status.** 0 when output was produced, even for an incomplete program; 1 when `impact`
-  cannot resolve a name, `index --check` finds the index missing or stale, or `gate` fails the
-  change; 2 for usage errors and unreadable files.
+  cannot resolve a name, `index --check` finds the index missing or stale, `test` has a failing
+  test or a program that does not compile, or `gate` fails the change; 2 for usage errors and
+  unreadable files.
 
 The examples below are real output for a small program with three modules: `app.sg` (the entry
 file), `ledger.sg` and `util/numbers.sg`. It is the project in `compiler/tests/intel.rs`.
@@ -172,6 +178,62 @@ with 0 if they match, and with 1 if they differ, naming the source files that ch
 use it to keep a committed index honest. `.sigra/` is otherwise a cache that can be deleted at
 any time.
 
+## `sigra test`
+
+Tests are items: `test "what it checks" { ... }`, optionally with `uses` effects and
+`panics "text"` for a test that must panic. `sigra test FILE` runs every test of the program,
+from every module. Each test runs in its own process, in parallel, so one failing or crashing test
+cannot disturb another. The language rules are in the specification, §4.5.
+
+```text
+running 3 tests from bank.sg
+test "the fee is one percent" ... ok (1 ms)
+test "small amounts pay no fee" ... FAILED (2 ms)
+    panicked at bank.sg:12:5: assertion failed: fee(50) == 1
+    the test is at bank.sg:11
+test "negative amounts break the contract" ... ok (panicked as expected) (2 ms)
+
+2 passed, 1 failed, 0 skipped in 0.06 s
+```
+
+- `--filter TEXT` runs the tests whose name contains the text, ignoring case.
+- `--timeout SECS` stops a test that runs too long; the default is 10 seconds.
+- `--allow EFFECTS` or `--allow-all` grants effects to the tests. `console` is always granted,
+  and a test that needs an effect that was not granted is skipped, with the flag that grants it.
+- `--link ARG` passes ARG to the linker, for tests that call foreign functions.
+
+The exit status is 0 when no test failed, 1 when one did or the program does not compile, and 2
+for usage errors. `--json` gives the report:
+
+```json
+{
+  "version": 1,
+  "file": "bank.sg",
+  "compiled": true,
+  "verdict": "fail",
+  "summary": {"passed": 2, "failed": 1, "skipped": 0, "filtered_out": 0, "duration_ms": 69},
+  "tests": [
+    {"name": "small amounts pay no fee", "module": "bank", "location": {"file": "bank.sg", "line": 11}, "status": "fail", "duration_ms": 2, "message": "panicked at bank.sg:12:5: assertion failed: fee(50) == 1", "panic": {"message": "assertion failed: fee(50) == 1", "location": "bank.sg:12:5"}, "stdout": "", "stderr": "panic at bank.sg:12:5: assertion failed: fee(50) == 1\n"},
+    ...
+  ]
+}
+```
+
+- `status` is `pass`, `fail` or `skip`.
+- `message` says why a test failed or was skipped.
+- `panic` holds the panic message and its location.
+- `expected_panic` is the text a `panics` test looks for.
+- `stdout` and `stderr` are the test's own output.
+
+When the program does not compile, the report has `"compiled": false` and an `errors` list
+instead of `tests`.
+
+Tests take part in the other tools:
+- `sigra symbols` lists them with the kind `test`.
+- `sigra graph` shows what they call.
+- `sigra impact NAME` lists the tests that reach a function or type (`tests`, "tested by"). These
+  are the tests to run after changing it.
+
 ## `sigra gate`
 
 `sigra gate FILE` compares the program with a baseline, `HEAD` by default. `--base REV` names
@@ -216,9 +278,12 @@ The change **fails** the gate when:
 | the program gains an effect | `--allow-effect E` (repeat, or `E1,E2`; `net` covers `net.connect`) |
 | the program starts trusting a foreign function | `--allow-foreign` |
 | a function loses or changes a `requires` or `ensures` clause | `--allow-contract-changes` |
+| an existing test is deleted, or its body, effects or expected panic change | `--allow-test-changes` |
+| a test fails (only with `--test`, which runs them; `--test-allow E` grants effects to the tests) | (fix the code) |
 
-Deleting a failing `ensures` is not a fix. A function that changes its contracts on purpose
-says so with the flag, and the report shows what was lost. Optional rules make the gate
+Deleting a failing `ensures` is not a fix, and neither is editing a test until it agrees with a
+bug. A change that alters contracts or tests on purpose says so with the flag, and the report
+shows what was lost. New tests are always welcome. Optional rules make the gate
 stricter:
 
 - `--no-api-changes` fails on changes to public items of imported modules: removals, signature or
@@ -237,19 +302,21 @@ stricter:
   `signature`, `visibility`, `effects`, `contract` and `body`, plus the before and after values;
 - `types_added`, `types_removed` and `types_changed`;
 - `constants`;
+- `tests`: `added`, `removed`, `changed` (with what changed), and `run` (passed, failed, skipped,
+  failures) when the gate ran them;
 - `calls` added and removed;
 - `newly_unreachable`;
 - `diagnostics`: `errors`, `new_warnings`, `fixed`.
 
-A CI job for pull requests runs `sigra gate --base origin/main app.sg`. An agent runs
-`sigra gate app.sg` before it reports a task as done.
+A CI job for pull requests runs `sigra gate --test --base origin/main app.sg`. An agent runs
+`sigra gate --test app.sg` before it reports a task as done.
 
 ## What comes next
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
 - Dead-code reports with a deletion confidence.
-- `sigra test`, so the gate can run tests too.
-- A stop protocol built on acceptance tests.
+- A stop protocol built on acceptance tests: a task names the tests that define "done", and the
+  agent stops when they pass.
 - A repair engine.
 - A PR reviewer that uses these facts.

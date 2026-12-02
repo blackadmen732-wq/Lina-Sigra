@@ -227,10 +227,18 @@ impl Snapshot {
                     let fd = prog.func(f);
                     let decl = prog.fn_decl(f);
                     let text = |s: Span| squash(prog.sources.text(s));
-                    let signature = prog.signature(f);
-                    let signature = match signature.find(" uses ") {
-                        Some(i) => signature[..i].to_string(),
-                        None => signature,
+                    let signature = if fd.is_test {
+                        // the name and the expected panic; effects are compared separately
+                        match decl.and_then(|d| d.test.as_ref()).and_then(|t| t.panics.as_ref()) {
+                            Some(p) => format!("{} panics {:?}", fd.name, p),
+                            None => fd.name.clone(),
+                        }
+                    } else {
+                        let signature = prog.signature(f);
+                        match signature.find(" uses ") {
+                            Some(i) => signature[..i].to_string(),
+                            None => signature,
+                        }
                     };
                     let (file, line) = loc(sym.span);
                     snap.fn_order.push(sym.name.clone());
@@ -405,6 +413,12 @@ pub struct Policy {
     pub allow_effects: Vec<String>,
     pub allow_foreign: bool,
     pub allow_contract_changes: bool,
+    /// Accept removed or edited tests.
+    pub allow_test_changes: bool,
+    /// Run the tests of the changed program (`sigra test`); failing tests fail the gate.
+    pub run_tests: bool,
+    /// Effects the tests may use besides `console`, when they are run.
+    pub test_allow: Vec<String>,
     pub no_api_changes: bool,
     pub no_new_warnings: bool,
     pub max_files: Option<usize>,
@@ -482,6 +496,18 @@ pub struct TypeChange {
     pub line: u32,
 }
 
+/// What running the tests found.
+#[derive(Clone, Debug, Default)]
+pub struct TestRun {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    /// (test name, why it failed)
+    pub failures: Vec<(String, String)>,
+    /// Set when the tests could not run at all.
+    pub not_run: Option<String>,
+}
+
 /// The gate's findings for one change.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
@@ -496,6 +522,12 @@ pub struct Report {
     pub fns_added: Vec<(String, String, bool, String, u32)>,
     pub fns_removed: Vec<(String, String, bool)>,
     pub fns_changed: Vec<FnChange>,
+    pub tests_added: Vec<String>,
+    pub tests_removed: Vec<String>,
+    /// (test, what changed)
+    pub tests_changed: Vec<(String, Vec<&'static str>)>,
+    /// The result of running the tests, when the gate ran them.
+    pub test_run: Option<TestRun>,
     pub types_added: Vec<(String, String, u32)>,
     pub types_removed: Vec<(String, bool)>,
     pub types_changed: Vec<TypeChange>,
@@ -544,9 +576,30 @@ pub fn compare(entry: &str, base: &str, before: &Snapshot, after: &Snapshot, pol
         r.files.push(FileChange { path: p.clone(), status, lines_added: added, lines_removed: removed });
     }
 
-    // functions
+    // functions and tests
     for name in &after.fn_order {
         let a = &after.functions[name];
+        if a.kind == "test" {
+            match before.functions.get(name) {
+                None => r.tests_added.push(name.clone()),
+                Some(b) => {
+                    let mut what = Vec::new();
+                    if a.signature != b.signature {
+                        what.push("expected panic");
+                    }
+                    if a.effects != b.effects {
+                        what.push("effects");
+                    }
+                    if a.body != b.body {
+                        what.push("body");
+                    }
+                    if !what.is_empty() {
+                        r.tests_changed.push((name.clone(), what));
+                    }
+                }
+            }
+            continue;
+        }
         match before.functions.get(name) {
             None => r.fns_added.push((name.clone(), a.signature.clone(), a.api, a.file.clone(), a.line)),
             Some(b) => {
@@ -570,7 +623,11 @@ pub fn compare(entry: &str, base: &str, before: &Snapshot, after: &Snapshot, pol
     for name in &before.fn_order {
         if !after.functions.contains_key(name) {
             let b = &before.functions[name];
-            r.fns_removed.push((name.clone(), b.signature.clone(), b.api));
+            if b.kind == "test" {
+                r.tests_removed.push(name.clone());
+            } else {
+                r.fns_removed.push((name.clone(), b.signature.clone(), b.api));
+            }
         }
     }
 
@@ -694,6 +751,29 @@ fn decide(r: &mut Report, p: &Policy) {
         for c in r.fns_changed.iter().filter(|c| c.weakens_contract()) {
             let lost: Vec<String> = c.requires_removed.iter().map(|x| format!("`requires {}`", x)).chain(c.ensures_removed.iter().map(|x| format!("`ensures {}`", x))).collect();
             reasons.push(format!("`{}` lost {}; approve it with --allow-contract-changes", c.name, lost.join(" and ")));
+        }
+    }
+    if !p.allow_test_changes && (!r.tests_removed.is_empty() || !r.tests_changed.is_empty()) {
+        let mut parts: Vec<String> = r.tests_removed.iter().map(|t| format!("{} (removed)", t)).collect();
+        parts.extend(r.tests_changed.iter().map(|(t, what)| format!("{} ({} changed)", t, what.join(", "))));
+        reasons.push(format!("the change removes or edits existing tests: {}; approve it with --allow-test-changes", parts.join(", ")));
+    }
+    if let Some(run) = &r.test_run {
+        if let Some(why) = &run.not_run {
+            if r.errors.is_empty() {
+                reasons.push(format!("the tests could not run: {}", why));
+            }
+        } else if run.failed > 0 {
+            let first: Vec<String> = run.failures.iter().take(3).map(|(t, m)| format!("{}: {}", t, m)).collect();
+            reasons.push(format!(
+                "{} test{} fail{} ({}){}; see `sigra test {}`",
+                run.failed,
+                if run.failed == 1 { "" } else { "s" },
+                if run.failed == 1 { "s" } else { "" },
+                first.join("; "),
+                if run.failures.len() > 3 { ", and more" } else { "" },
+                r.entry
+            ));
         }
     }
     if p.no_api_changes {
@@ -848,6 +928,27 @@ impl Report {
             ),
             ("functions_removed", Json::Arr(self.fns_removed.iter().map(|(n, sig, api)| Json::obj(vec![("name", s(n)), ("signature", s(sig)), ("api", Json::Bool(*api))])).collect())),
             ("functions_changed", Json::Arr(self.fns_changed.iter().map(fn_change).collect())),
+            (
+                "tests",
+                Json::obj(vec![
+                    ("added", Json::strs(self.tests_added.clone())),
+                    ("removed", Json::strs(self.tests_removed.clone())),
+                    ("changed", Json::Arr(self.tests_changed.iter().map(|(t, what)| Json::obj(vec![("name", s(t)), ("changed", Json::strs(what.clone()))])).collect())),
+                    (
+                        "run",
+                        match &self.test_run {
+                            None => Json::Null,
+                            Some(run) => Json::obj(vec![
+                                ("passed", Json::Int(run.passed as i64)),
+                                ("failed", Json::Int(run.failed as i64)),
+                                ("skipped", Json::Int(run.skipped as i64)),
+                                ("failures", Json::Arr(run.failures.iter().map(|(t, m)| Json::obj(vec![("name", s(t)), ("message", s(m))])).collect())),
+                                ("not_run", run.not_run.as_deref().map(s).unwrap_or(Json::Null)),
+                            ]),
+                        },
+                    ),
+                ]),
+            ),
             ("types_added", Json::Arr(self.types_added.iter().map(|(n, file, line)| Json::obj(vec![("name", s(n)), ("location", Json::obj(vec![("file", s(file)), ("line", Json::Int(*line as i64))]))])).collect())),
             ("types_removed", Json::Arr(self.types_removed.iter().map(|(n, api)| Json::obj(vec![("name", s(n)), ("api", Json::Bool(*api))])).collect())),
             ("types_changed", Json::Arr(self.types_changed.iter().map(type_change).collect())),
@@ -915,6 +1016,17 @@ impl Report {
                 fns.push(format!("changed {}", self.fns_changed.iter().map(|c| format!("{} ({})", c.name, c.what().join(", "))).collect::<Vec<_>>().join(", ")));
             }
             row(&mut out, "functions", fns);
+            let mut tests = Vec::new();
+            if !self.tests_added.is_empty() {
+                tests.push(format!("added {}", self.tests_added.join(", ")));
+            }
+            if !self.tests_removed.is_empty() {
+                tests.push(format!("removed {}", self.tests_removed.join(", ")));
+            }
+            if !self.tests_changed.is_empty() {
+                tests.push(format!("changed {}", self.tests_changed.iter().map(|(t, w)| format!("{} ({})", t, w.join(", "))).collect::<Vec<_>>().join(", ")));
+            }
+            row(&mut out, "tests", tests);
             for c in self.fns_changed.iter().filter(|c| c.signature.is_some()) {
                 let (a, b) = c.signature.as_ref().unwrap();
                 let _ = writeln!(out, "  {:<10} {}: `{}` -> `{}`", "", c.name, a, b);
@@ -992,6 +1104,12 @@ impl Report {
             }
             row(&mut out, "warnings", diags);
         }
+        if let Some(run) = &self.test_run {
+            match &run.not_run {
+                Some(why) => out.push_str(&format!("\nTests: not run ({})\n", why)),
+                None => out.push_str(&format!("\nTests: {} passed, {} failed, {} skipped\n", run.passed, run.failed, run.skipped)),
+            }
+        }
         out.push('\n');
         if self.passed() {
             out.push_str("Verdict: PASS\n");
@@ -1057,7 +1175,27 @@ pub fn run(entry: &Path, base: Option<&str>, base_file: Option<&Path>, policy: &
             (rev.to_string(), snap)
         }
     };
-    Ok(compare(&entry.display().to_string(), &label, &before, &after, policy))
+    let mut report = compare(&entry.display().to_string(), &label, &before, &after, policy);
+    if policy.run_tests {
+        let run = if !complete {
+            TestRun { not_run: Some("the program does not compile".into()), ..TestRun::default() }
+        } else {
+            let opts = crate::testing::Options { allow: policy.test_allow.clone(), ..crate::testing::Options::default() };
+            match crate::testing::run(&prog, entry, &opts) {
+                Ok(t) => TestRun {
+                    passed: t.count(crate::testing::Status::Pass),
+                    failed: t.count(crate::testing::Status::Fail),
+                    skipped: t.count(crate::testing::Status::Skip),
+                    failures: t.results.iter().filter(|r| r.status == crate::testing::Status::Fail).map(|r| (format!("test {:?}", r.name), r.message.clone().unwrap_or_default())).collect(),
+                    not_run: None,
+                },
+                Err(e) => TestRun { not_run: Some(e), ..TestRun::default() },
+            }
+        };
+        report.test_run = Some(run);
+        decide(&mut report, policy);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

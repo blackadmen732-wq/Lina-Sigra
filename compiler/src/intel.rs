@@ -282,6 +282,11 @@ impl<'p> Model<'p> {
                             m.add_fn(id, f.name.span, item.span);
                         }
                     }
+                    ItemKind::Test(f) => {
+                        if let Some(&id) = fn_by_decl.get(&(mid, ii, None)) {
+                            m.add_fn(id, f.name.span, item.span);
+                        }
+                    }
                     ItemKind::Impl(ImplDecl { methods, .. }) => {
                         for (j, f) in methods.iter().enumerate() {
                             if let Some(&id) = fn_by_decl.get(&(mid, ii, Some(j))) {
@@ -366,7 +371,12 @@ impl<'p> Model<'p> {
             }
         }
         m.reachable = crate::agent::reachable(prog).into_iter().filter(|f| known.contains(f)).collect();
-        m.roots = m.functions.iter().copied().filter(|&f| Some(f) == prog.main || (prog.func(f).is_user() && prog.func(f).is_pub && prog.func(f).module != prog.entry)).collect();
+        m.roots = m
+            .functions
+            .iter()
+            .copied()
+            .filter(|&f| Some(f) == prog.main || prog.func(f).is_test || (prog.func(f).is_user() && prog.func(f).is_pub && prog.func(f).module != prog.entry))
+            .collect();
         m
     }
 
@@ -378,9 +388,12 @@ impl<'p> Model<'p> {
         }
     }
 
-    /// The qualified name of a function or method.
+    /// The qualified name of a function or method. A test is named `test "what it checks"`.
     pub fn fn_name(&self, f: FnId) -> String {
         let fd = self.prog.func(f);
+        if fd.is_test {
+            return fd.name.clone();
+        }
         match fd.owner {
             Some(Owner::Adt(a)) => format!("{}.{}", self.type_name(a), fd.ident),
             _ => self.qualify(fd.module, &fd.ident),
@@ -421,6 +434,7 @@ impl<'p> Model<'p> {
         let f = prog.func(id);
         let kind = match f.kind {
             FnKind::Extern(..) => "foreign function",
+            _ if f.is_test => "test",
             _ if f.self_mode.is_some() => "method",
             _ if f.owner.is_some() => "associated function",
             _ => "function",
@@ -429,8 +443,22 @@ impl<'p> Model<'p> {
             Some(Owner::Adt(a)) => Some(self.type_name(a)),
             _ => None,
         };
-        let signature = prog.signature(id);
-        let detail = signature.strip_prefix(&format!("fn {}", f.ident)).unwrap_or("").to_string();
+        let (signature, detail) = if f.is_test {
+            let mut sig = f.name.clone();
+            let mut detail = String::new();
+            if !f.effects.is_empty() {
+                detail.push_str(&format!(" uses {}", f.effects.join(", ")));
+            }
+            if let Some(p) = prog.fn_decl(id).and_then(|d| d.test.as_ref()).and_then(|t| t.panics.as_ref()) {
+                detail.push_str(&format!(" panics {:?}", p));
+            }
+            sig.push_str(&detail);
+            (sig, detail)
+        } else {
+            let signature = prog.signature(id);
+            let detail = signature.strip_prefix(&format!("fn {}", f.ident)).unwrap_or("").to_string();
+            (signature, detail)
+        };
         self.functions.push(id);
         self.symbols.push(Symbol {
             name: self.fn_name(id),
@@ -786,6 +814,8 @@ impl<'p> Model<'p> {
                 let mut notes = vec![self.effect_note(f)];
                 if Some(f) == self.prog.main {
                     notes.push("entry point".into());
+                } else if self.prog.func(f).is_test {
+                    notes.push("test".into());
                 } else if self.roots.contains(&f) {
                     notes.push("public API".into());
                 }
@@ -834,6 +864,8 @@ impl<'p> Model<'p> {
                 let mut attrs = vec![format!("label=\"{}\"", label.replace('"', "\\\""))];
                 if matches!(fd.kind, FnKind::Extern(..)) {
                     attrs.push("shape=hexagon".into());
+                } else if fd.is_test {
+                    attrs.push("shape=note".into());
                 } else if !self.reachable.contains(&f) {
                     attrs.push("style=\"rounded,dashed\"".into());
                 }
@@ -965,6 +997,7 @@ impl<'p> Model<'p> {
         let requires: Vec<String> = decl.map(|d| d.requires.iter().map(src).collect()).unwrap_or_default();
         let ensures: Vec<String> = decl.map(|d| d.ensures.iter().map(src).collect()).unwrap_or_default();
         let effects = self.prog.func(f).effects.clone();
+        let tests = self.tests_among(callers.keys().copied());
         if json {
             let mut p = vec![("version", Json::Int(FORMAT_VERSION)), ("complete", Json::Bool(self.complete)), ("target", self.target_json(Target::Fn(f)))];
             if let Some(n) = note {
@@ -977,6 +1010,7 @@ impl<'p> Model<'p> {
                 ("callers", self.ranked_json(&callers)),
                 ("callees", self.ranked_json(&callees)),
                 ("entry_points", Json::strs(entry)),
+                ("tests", Json::strs(tests.clone())),
                 ("types", Json::strs(types)),
                 ("files", Json::strs(files)),
             ]);
@@ -996,6 +1030,7 @@ impl<'p> Model<'p> {
         self.list_text(&mut out, "called by", &callers);
         self.list_text(&mut out, "calls", &callees);
         let _ = writeln!(out, "  reached from: {}", if entry.is_empty() { "nothing (no entry point reaches it)".to_string() } else { entry.join(", ") });
+        let _ = writeln!(out, "  tested by: {}", if tests.is_empty() { "no test".to_string() } else { tests.join(", ") });
         if !types.is_empty() {
             let _ = writeln!(out, "  works with types: {}", types.join(", "));
         }
@@ -1019,6 +1054,7 @@ impl<'p> Model<'p> {
         }
         let contains: Vec<String> = self.type_contains.get(&a).map(|ts| self.types_in_order(ts.iter().copied()).into_iter().map(|x| self.type_name(x)).collect()).unwrap_or_default();
         let entry: Vec<String> = self.in_order(self.roots.iter().copied().filter(|r| users.contains(r) || callers.contains_key(r))).into_iter().map(|r| self.fn_name(r)).collect();
+        let tests = self.tests_among(users.iter().copied().chain(callers.keys().copied()));
         let mut extra = vec![self.type_span(a)];
         extra.extend(containing.keys().map(|t| self.type_span(*t)));
         let files = self.files_of(users.iter().copied().chain(callers.keys().copied()), &extra);
@@ -1035,6 +1071,7 @@ impl<'p> Model<'p> {
                 ("containing_types", Json::Arr(containing_v.iter().map(|(t, d)| Json::obj(vec![("name", Json::str(self.type_name(*t))), ("depth", Json::Int(*d as i64))])).collect())),
                 ("contains", Json::strs(contains)),
                 ("entry_points", Json::strs(entry)),
+                ("tests", Json::strs(tests.clone())),
                 ("files", Json::strs(files)),
             ]);
             return Json::obj(p).to_pretty();
@@ -1055,8 +1092,14 @@ impl<'p> Model<'p> {
             let _ = writeln!(out, "  contains: {}", contains.join(", "));
         }
         let _ = writeln!(out, "  reached from: {}", if entry.is_empty() { "nothing".to_string() } else { entry.join(", ") });
+        let _ = writeln!(out, "  tested by: {}", if tests.is_empty() { "no test".to_string() } else { tests.join(", ") });
         let _ = writeln!(out, "  files to recheck after a change: {}", files.join(", "));
         out
+    }
+
+    /// The tests among some functions, in declaration order.
+    fn tests_among(&self, fns: impl IntoIterator<Item = FnId>) -> Vec<String> {
+        self.in_order(fns.into_iter().filter(|f| self.prog.func(*f).is_test)).into_iter().map(|f| self.fn_name(f)).collect()
     }
 
     fn symbol_kind(&self, t: Target) -> &'static str {

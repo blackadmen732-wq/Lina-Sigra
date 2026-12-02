@@ -29,13 +29,13 @@ fn loc(prog: &Program, span: Span) -> (String, u32, u32) {
     (f.to_string(), l, c)
 }
 
-/// Functions reachable from `main` (and from every `pub` function of non-entry modules, which
-/// other programs may call).
+/// Functions reachable from `main`, from every `pub` function of non-entry modules (which other
+/// programs may call) and from every test.
 pub fn reachable(prog: &Program) -> BTreeSet<FnId> {
     let mut seen = BTreeSet::new();
     let mut stack: Vec<FnId> = prog.main.into_iter().collect();
     for (i, f) in prog.fns.iter().enumerate() {
-        if f.is_user() && f.is_pub && f.module != prog.entry {
+        if f.is_user() && ((f.is_pub && f.module != prog.entry) || f.is_test) {
             stack.push(i as FnId);
         }
     }
@@ -56,7 +56,7 @@ pub fn unused_warnings(prog: &Program) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, f) in prog.fns.iter().enumerate() {
         let id = i as FnId;
-        if !f.is_user() || f.is_pub || live.contains(&id) || prog.module(f.module).is_prelude || Some(id) == prog.main {
+        if !f.is_user() || f.is_pub || f.is_test || live.contains(&id) || prog.module(f.module).is_prelude || Some(id) == prog.main {
             continue;
         }
         out.push(

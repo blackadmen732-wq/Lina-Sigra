@@ -55,7 +55,11 @@ pub fn emit(p: &IrProgram) -> String {
     for i in 0..p.funcs.len() {
         e.function(i as FuncId);
     }
-    e.main_wrapper();
+    if p.tests.is_empty() {
+        e.main_wrapper();
+    } else {
+        e.test_dispatcher();
+    }
     while let Some((g, t)) = e.glue_todo.pop() {
         e.glue(g, t);
     }
@@ -208,6 +212,22 @@ impl<'a> Emitter<'a> {
             TyKind::Bool => "false".into(),
             _ => "zeroinitializer".into(),
         }
+    }
+
+    /// The entry point of a test executable: run the test whose index is the first argument
+    /// (exit status 0 when it returns; a panic exits with 101 as usual; 2 for a bad index).
+    fn test_dispatcher(&mut self) {
+        let mut s = String::new();
+        let _ = writeln!(s, "\ndefine i32 @sigra_main() {{\nentry:\n  %i = call i64 @sg_test_index()");
+        let cases: Vec<String> = (0..self.p.tests.len()).map(|k| format!("i64 {}, label %t{}", k, k)).collect();
+        let _ = writeln!(s, "  switch i64 %i, label %bad [ {} ]", cases.join(" "));
+        for (k, f) in self.p.tests.iter().enumerate() {
+            let f = &self.p.funcs[*f as usize];
+            let rt = self.lty(f.ret);
+            let _ = writeln!(s, "t{k}:\n  %r{k} = call {rt} @{sym}()\n  ret i32 0", k = k, rt = rt, sym = f.symbol);
+        }
+        let _ = writeln!(s, "bad:\n  ret i32 2\n}}");
+        self.funcs.push_str(&s);
     }
 
     fn main_wrapper(&mut self) {
@@ -1759,6 +1779,7 @@ declare void @sg_print(ptr, i32, i32)
 declare i8 @sg_read_line(ptr)
 declare void @sg_args(ptr)
 declare i64 @sg_clock_ns()
+declare i64 @sg_test_index()
 declare void @sg_list_init(ptr, i64, i64)
 declare void @sg_list_with_capacity(ptr, i64, i64, ptr, i32, i32)
 declare void @sg_list_filled(ptr, i64, ptr, i64, ptr, ptr, i32, i32)

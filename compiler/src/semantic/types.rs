@@ -218,6 +218,8 @@ pub struct FnDef {
     pub is_pub: bool,
     pub span: Span,
     pub kind: FnKind,
+    /// A `test` item: run by `sigra test`, never called by name.
+    pub is_test: bool,
 }
 
 impl FnDef {
@@ -385,7 +387,7 @@ impl Program {
         };
         let item = &self.module(r.module).ast.items[r.item];
         match (&item.kind, r.sub) {
-            (ast::ItemKind::Fn(f), None) => Some(f),
+            (ast::ItemKind::Fn(f), None) | (ast::ItemKind::Test(f), None) => Some(f),
             (ast::ItemKind::Impl(im), Some(i)) => im.methods.get(i),
             (ast::ItemKind::Extern(ex), Some(i)) => ex.fns.get(i),
             _ => None,

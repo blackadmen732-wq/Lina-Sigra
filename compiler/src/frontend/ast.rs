@@ -32,6 +32,10 @@ pub struct Item {
 #[derive(Clone, Debug)]
 pub enum ItemKind {
     Fn(FnDecl),
+    /// `test "name" { ... }`: a function without parameters that `sigra test` runs. The
+    /// `FnDecl` has a generated name (`test#N`) that cannot clash with any user name, and its
+    /// `test` field holds the written name.
+    Test(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplDecl),
@@ -94,6 +98,18 @@ pub struct FnDecl {
     pub is_pub: bool,
     /// The signature, from `fn` to the end of the effects clause.
     pub span: Span,
+    /// Set for `test` items.
+    pub test: Option<TestMeta>,
+}
+
+/// What a `test` item says about itself.
+#[derive(Clone, Debug)]
+pub struct TestMeta {
+    /// The name written after `test`.
+    pub name: String,
+    pub name_span: Span,
+    /// `panics "text"`: the test passes only if it panics with a message containing the text.
+    pub panics: Option<String>,
 }
 
 #[derive(Clone, Debug)]
