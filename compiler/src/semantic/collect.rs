@@ -19,6 +19,9 @@ use crate::semantic::types::*;
 
 pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
 
+/// The modules of the standard library, imported as `import std.NAME`.
+pub const STD_MODULES: &[(&str, &str)] = &[("time", include_str!("../../../stdlib/std/time.sg"))];
+
 const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Map", "Set", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
 
 pub struct Source {
@@ -127,7 +130,7 @@ impl<'a> Collector<'a> {
         for x in d {
             self.err(x);
         }
-        self.prog.modules.push(ModuleInfo { name: "prelude".into(), path: "<prelude>".into(), file, ast, items: HashMap::new(), is_prelude: true });
+        self.prog.modules.push(ModuleInfo { name: "prelude".into(), path: "<prelude>".into(), file, ast, items: HashMap::new(), is_prelude: true, is_std: false });
 
         let text = self.loader.load(entry).map_err(|e| format!("cannot read {}: {}", entry.display(), e))?;
         let name = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
@@ -177,18 +180,33 @@ impl<'a> Collector<'a> {
                 _ => None,
             })
             .collect();
-        self.prog.modules.push(ModuleInfo { name, path: path.display().to_string(), file, ast, items: HashMap::new(), is_prelude: false });
+        let is_std = path.starts_with("<std>");
+        self.prog.modules.push(ModuleInfo { name, path: path.display().to_string(), file, ast, items: HashMap::new(), is_prelude: false, is_std });
         stack.push(key);
         let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         for (_, im, span) in imports {
-            let mut p = dir.clone();
-            for seg in &im.path {
-                p.push(&seg.name);
-            }
-            p.set_extension("sg");
             let child_name = im.path.last().unwrap().name.clone();
             let local = im.local_name().clone();
-            if let Some(child) = self.load_module(p, child_name, None, stack, Some(span)) {
+            // `import std.NAME` is the standard library, compiled into the compiler
+            let (p, text) = if im.path[0].name == "std" && im.path.len() > 1 {
+                let name = im.path[1..].iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(".");
+                match STD_MODULES.iter().find(|(n, _)| *n == name) {
+                    Some((n, src)) => (PathBuf::from(format!("<std>/{}.sg", n)), Some(src.to_string())),
+                    None => {
+                        let all: Vec<String> = STD_MODULES.iter().map(|(n, _)| format!("std.{}", n)).collect();
+                        self.err(Diagnostic::error("E0308", span, format!("the standard library has no module `std.{}`", name)).help(format!("its modules: {}", all.join(", "))));
+                        continue;
+                    }
+                }
+            } else {
+                let mut p = dir.clone();
+                for seg in &im.path {
+                    p.push(&seg.name);
+                }
+                p.set_extension("sg");
+                (p, None)
+            };
+            if let Some(child) = self.load_module(p, child_name, text, stack, Some(span)) {
                 if child == id {
                     continue;
                 }

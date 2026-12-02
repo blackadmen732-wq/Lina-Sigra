@@ -89,6 +89,8 @@ the compiler rejects any function that performs an effect it has not declared.
 - **Tests in the language.** `test "what it checks" { ... }` items are type-checked with the code
   and run by `sigra test`, each in its own process. `panics "text"` tests that a contract or a
   check stops a bad call.
+- **A standard library.** Files behind the `fs.read`, `fs.write` and `fs.delete` effects; `Map`
+  and `Set` that keep insertion order; dates, times and durations in `std.time`.
 - **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries (Sigra Bridge,
   step 1: numbers of every size and booleans).
 
@@ -129,7 +131,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 
 ## Status in numbers
 
-- **Tests:** 469 conformance programs (valid and invalid, each with its expected output or exact
+- **Tests:** 484 conformance programs (valid and invalid, each with its expected output or exact
   error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop, and unit tests.
 - **Performance:** on seven workloads, Sigra takes 0.84× to 1.94× the run time of C++ compiled with
   clang `-O2`, while checking overflow and bounds everywhere. It is slower on tight integer
@@ -148,7 +150,7 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 | [`PLAN.md`](PLAN.md) | The roadmap: Core, developer tools, Intelligence Fabric, Robotics |
 | `compiler/` | The compiler, in Rust, without third-party dependencies |
 | `runtime/` | The C runtime linked into every program |
-| `stdlib/` | The prelude (`Option`, `Result`), written in Sigra |
+| `stdlib/` | The prelude (`Option`, `Result`) and the standard modules (`std/time.sg`), written in Sigra |
 | `tests/conformance/` | The conformance suite |
 | `examples/` | Example programs with their expected output |
 | `interop/` | Sigra Bridge examples in C, C++ and Rust |

@@ -145,7 +145,7 @@ impl<'p> Model<'p> {
 
         for (mi, module) in prog.modules.iter().enumerate() {
             let mid = mi as ModId;
-            if module.is_prelude {
+            if module.is_library() {
                 continue;
             }
             let len = prog.sources.file(module.file).text.len() as u32;
@@ -235,7 +235,7 @@ impl<'p> Model<'p> {
                     collect_adts(t, &mut used);
                 }
             }
-            used.retain(|a| !prog.module(prog.adt(*a).module).is_prelude);
+            used.retain(|a| !prog.module(prog.adt(*a).module).is_library());
             if !used.is_empty() {
                 m.type_uses.insert(f, used);
             }
@@ -252,7 +252,7 @@ impl<'p> Model<'p> {
                 }
             }
             inner.remove(&a);
-            inner.retain(|x| !prog.module(prog.adt(*x).module).is_prelude);
+            inner.retain(|x| !prog.module(prog.adt(*x).module).is_library());
             if !inner.is_empty() {
                 m.type_contains.insert(a, inner);
             }
@@ -548,7 +548,8 @@ impl<'p> Model<'p> {
             .items
             .values()
             .filter_map(|r| match r {
-                ItemRef::Module(c) if !self.prog.module(*c).is_prelude => Some(self.prog.module(*c).name.clone()),
+                ItemRef::Module(c) if self.prog.module(*c).is_std => Some(format!("std.{}", self.prog.module(*c).name)),
+                ItemRef::Module(c) if !self.prog.module(*c).is_library() => Some(self.prog.module(*c).name.clone()),
                 _ => None,
             })
             .collect();
@@ -563,7 +564,7 @@ impl<'p> Model<'p> {
                 .modules
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| !m.is_prelude)
+                .filter(|(_, m)| !m.is_library())
                 .map(|(i, m)| {
                     Json::obj(vec![
                         ("name", Json::str(&m.name)),
@@ -688,7 +689,7 @@ impl<'p> Model<'p> {
         let mut out = String::new();
         for (mi, m) in self.prog.modules.iter().enumerate() {
             let mid = mi as ModId;
-            if m.is_prelude {
+            if m.is_library() {
                 continue;
             }
             let imports = self.imports(mid);
@@ -741,7 +742,7 @@ impl<'p> Model<'p> {
         let mut out = String::from("digraph sigra {\n  rankdir=LR;\n  node [shape=box, style=rounded, fontname=\"Helvetica\", fontsize=10];\n");
         for (mi, m) in self.prog.modules.iter().enumerate() {
             let mid = mi as ModId;
-            if m.is_prelude {
+            if m.is_library() {
                 continue;
             }
             let _ = writeln!(out, "  subgraph {} {{\n    label={};", q(&format!("cluster_{}", m.name)), q(&format!("{} ({})", m.name, self.rel(m.file))));
@@ -1009,7 +1010,7 @@ impl<'p> Model<'p> {
         self.prog
             .modules
             .iter()
-            .filter(|m| !m.is_prelude)
+            .filter(|m| !m.is_library())
             .map(|m| (self.rel(m.file), format!("fnv1a64:{:016x}", crate::backend::toolchain::fnv1a(self.prog.sources.file(m.file).text.as_bytes()))))
             .collect()
     }
@@ -1020,7 +1021,7 @@ impl<'p> Model<'p> {
             self.prog
                 .modules
                 .iter()
-                .filter(|m| !m.is_prelude)
+                .filter(|m| !m.is_library())
                 .zip(self.file_hashes())
                 .map(|(m, (path, hash))| {
                     Json::obj(vec![

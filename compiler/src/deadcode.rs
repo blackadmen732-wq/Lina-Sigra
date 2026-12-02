@@ -396,7 +396,7 @@ pub fn find(model: &Model) -> Vec<Finding> {
         uses.entry(m).or_default().extend(deps);
     }
     for (mi, module) in prog.modules.iter().enumerate() {
-        if module.is_prelude {
+        if module.is_library() {
             continue;
         }
         for item in &module.ast.items {

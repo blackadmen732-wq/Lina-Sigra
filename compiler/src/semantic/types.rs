@@ -399,6 +399,16 @@ pub struct ModuleInfo {
     pub ast: ast::Module,
     pub items: HashMap<String, ItemRef>,
     pub is_prelude: bool,
+    /// A module of the standard library (`import std.time`), compiled into the compiler.
+    pub is_std: bool,
+}
+
+impl ModuleInfo {
+    /// Library code (the prelude and the standard library) rather than the user's program: the
+    /// tools do not report on it.
+    pub fn is_library(&self) -> bool {
+        self.is_prelude || self.is_std
+    }
 }
 
 /// A local binding inside a function body.

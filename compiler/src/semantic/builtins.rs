@@ -21,6 +21,7 @@ pub enum Builtin {
     Assert,
     Args,
     ClockNs,
+    UnixTimeNs,
     Exit,
     // files
     ReadFile,
@@ -93,6 +94,11 @@ pub enum Builtin {
     ListNew,
     ListFilled,
     ListWithCapacity,
+    ListExtend,
+    // String builder pieces and the environment
+    StrWithCapacity,
+    StrPushByte,
+    EnvVar,
     // Map<K, V>, and Set<T> where it behaves the same (a set is a map without values)
     MapNew,
     MapLen,
@@ -228,7 +234,10 @@ pub fn register(prog: &mut Program) {
     def(prog, "panic", None, vec![], 0, None, vec![("message", Borrow, Ty::Str)], Ty::Never, &[], B::Panic);
     def(prog, "assert", None, vec![], 0, None, vec![("condition", Borrow, Ty::Bool)], Ty::Unit, &[], B::Assert);
     def(prog, "args", None, vec![], 0, None, vec![], Ty::list(Ty::Str), &["env"], B::Args);
+    let o = opt(prog, Ty::Str);
+    def(prog, "env_var", None, vec![], 0, None, vec![("name", Borrow, Ty::Str)], o, &["env"], B::EnvVar);
     def(prog, "clock_ns", None, vec![], 0, None, vec![], Ty::Int, &["clock"], B::ClockNs);
+    def(prog, "unix_time_ns", None, vec![], 0, None, vec![], Ty::Int, &["clock"], B::UnixTimeNs);
     def(prog, "exit", None, vec![], 0, None, vec![("code", Borrow, Ty::Int)], Ty::Never, &["process"], B::Exit);
 
     // files: each behind the narrowest effect, failing with a message that names the path
@@ -348,6 +357,8 @@ pub fn register(prog: &mut Program) {
     def(prog, "push", s, vec![], 0, Some(Mut), vec![("text", Borrow, Ty::Str)], Ty::Unit, &[], B::StrPush);
     def(prog, "new", s, vec![], 0, None, vec![], Ty::Str, &[], B::StrNew);
     def(prog, "from_byte", s, vec![], 0, None, vec![("byte", Borrow, Ty::Int)], Ty::Str, &[], B::StrFromByte);
+    def(prog, "with_capacity", s, vec![], 0, None, vec![("capacity", Borrow, Ty::Int)], Ty::Str, &[], B::StrWithCapacity);
+    def(prog, "push_byte", s, vec![], 0, Some(Mut), vec![("byte", Borrow, Ty::Int)], Ty::Unit, &[], B::StrPushByte);
 
     // List<T>
     let l = Some(Owner::Builtin(BuiltinTy::List));
@@ -370,6 +381,7 @@ pub fn register(prog: &mut Program) {
     def(prog, "new", l, lt(), 1, None, vec![], Ty::list(t()), &[], B::ListNew);
     def(prog, "filled", l, vec![g("T", Bounds::CLONE)], 1, None, vec![("count", Borrow, Ty::Int), ("value", Borrow, t())], Ty::list(t()), &[], B::ListFilled);
     def(prog, "with_capacity", l, lt(), 1, None, vec![("capacity", Borrow, Ty::Int)], Ty::list(t()), &[], B::ListWithCapacity);
+    def(prog, "extend", l, lt(), 1, Some(Mut), vec![("other", Own, Ty::list(t()))], Ty::Unit, &[], B::ListExtend);
 
     // Map<K, V>: keys are found by hashing and equality; iteration follows insertion order
     let m = Some(Owner::Builtin(BuiltinTy::Map));

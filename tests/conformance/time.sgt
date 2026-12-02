@@ -1,0 +1,157 @@
+=== dates
+import std.time
+
+fn main() -> Result<(), String> uses console {
+    let d = time.parse_date("2026-12-02")?
+    println(d.iso())
+    println(d.weekday())
+    println(f"{d.year()} {d.month()} {d.day()} {d.day_of_year()}")
+    println(d.add_days(30).iso())
+    println(d.add_days(-337).iso())
+    println(d.days_until(time.date(2027, 1, 1)?))
+    println(d.is_before(d.add_days(1)))
+    println(time.date(2024, 2, 29)?.iso())
+    println(time.date(1, 1, 1)?.weekday())
+    println(time.is_leap_year(1900))
+    println(time.is_leap_year(2000))
+    println(time.days_in_month(2026, 2))
+    Ok(())
+}
+--- stdout
+2026-12-02
+Weekday.Wednesday
+2026 12 2 336
+2027-01-01
+2025-12-30
+30
+true
+2024-02-29
+Weekday.Monday
+false
+true
+28
+
+=== invalid dates are errors
+import std.time
+
+fn main() uses console {
+    println(time.date(2023, 2, 29))
+    println(time.date(2026, 13, 1))
+    println(time.date(0, 1, 1))
+    println(time.parse_date("2026-1-01"))
+    println(time.parse_date("2026-01-0x"))
+    println(time.parse_date("02/12/2026"))
+}
+--- stdout
+Err("day 29 is outside 1 to 28 in 2023-02")
+Err("month 13 is outside 1 to 12")
+Err("year 0 is outside 1 to 9999")
+Err("`2026-1-01` is not a date of the form YYYY-MM-DD")
+Err("`2026-01-0x` is not a date of the form YYYY-MM-DD")
+Err("`02/12/2026` is not a date of the form YYYY-MM-DD")
+
+=== points in time
+import std.time
+
+fn main() -> Result<(), String> uses console {
+    let t = time.parse_datetime("2026-12-02T08:30:15.25Z")?
+    println(t.iso())
+    println(f"{t.hour()} {t.minute()} {t.second()} {t.nanosecond()}")
+    println(t.plus(time.hours(20)).iso())
+    println(t.minus(time.days(400)).iso())
+    println(t.since(t.date().start()).text())
+    println(t.unix_seconds())
+    println(time.from_unix_seconds(-1).iso())
+    let noon = time.date(2026, 12, 2)?.at(12, 0, 0)?
+    println(noon.is_after(t))
+    println(time.parse_datetime("2026-12-02T24:00:00Z"))
+    println(time.parse_datetime("2026-12-02 08:30:00"))
+    Ok(())
+}
+--- stdout
+2026-12-02T08:30:15.25Z
+8 30 15 250000000
+2026-12-03T04:30:15.25Z
+2025-10-28T08:30:15.25Z
+8h 30m 15.25s
+1796200215
+1969-12-31T23:59:59Z
+true
+Err("24:00:00 is not a time of day")
+Err("`2026-12-02 08:30:00` is not a time of the form YYYY-MM-DDTHH:MM:SSZ")
+
+=== durations
+import std.time
+
+fn main() uses console {
+    println(time.minutes(90).text())
+    println(time.milliseconds(2500).text())
+    println(time.seconds(-45).text())
+    println(time.days(1).plus(time.hours(2)).text())
+    println(time.nanoseconds(0).text())
+    println(time.nanoseconds(1).text())
+    println(time.hours(3).as_minutes())
+    println(time.milliseconds(-1500).as_seconds())
+    println(time.milliseconds(1500).as_seconds_float())
+    println(time.seconds(1).is_longer_than(time.milliseconds(999)))
+    println(time.hours(1) == time.minutes(60))
+    println(time.minutes(5).compare(time.minutes(3)))
+    println(time.seconds(10).times(6).minus(time.minutes(1)).is_zero())
+}
+--- stdout
+1h 30m
+2.5s
+-45s
+1d 2h
+0s
+0.000000001s
+180
+-1
+1.5
+true
+true
+1
+true
+
+=== the clocks need the clock effect
+import std.time
+
+fn main() uses console, clock {
+    let start = time.instant()
+    let now = time.now()
+    println(now.date().year() >= 2026)
+    println(start.elapsed().is_negative())
+}
+--- stdout
+true
+false
+
+=== reading the clock needs uses clock
+import std.time
+
+fn main() uses console {
+    println(time.now().iso())
+}
+--- error E0601
+
+=== the fields of a duration are private
+import std.time
+
+fn main() {
+    let d = time.Duration { nanos: 5 }
+}
+--- error E0307
+
+=== std.time helpers are private
+import std.time
+
+fn main() uses console {
+    println(time.floor_div(7, 2))
+}
+--- error E0307
+
+=== an unknown standard module
+import std.calendar
+
+fn main() {}
+--- error E0308

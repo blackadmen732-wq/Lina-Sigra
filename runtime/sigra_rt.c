@@ -473,6 +473,18 @@ void sg_str_from_byte(sg_str *out, int64_t b, const char *file, int32_t line, in
     str_from(out, &c, 1);
 }
 
+// A string with room for `n` bytes before it needs to grow: building text with `push` and `+=`.
+void sg_str_with_capacity(sg_str *out, int64_t n, const char *file, int32_t line, int32_t col) {
+    if (n < 0) panicf(file, line, col, "negative string capacity %lld", (long long)n, 0);
+    *out = (sg_str){n ? sg_alloc(n) : NULL, 0, n};
+}
+
+void sg_str_push_byte(sg_str *s, int64_t b, const char *file, int32_t line, int32_t col) {
+    if (b < 0 || b > 255) panicf(file, line, col, "byte value %lld is out of range 0..=255", (long long)b, 0);
+    char c = (char)(uint8_t)b;
+    sg_str_append_raw(s, &c, 1);
+}
+
 // ----- text formatting ---------------------------------------------------------------------
 
 void sg_show_int(sg_str *buf, int64_t v) {
@@ -650,6 +662,28 @@ void sg_args(sg_list *out) {
     sg_list r = {NULL, 0, 0};
     for (int i = 1; i < g_argc; i++) list_push_str(&r, (const uint8_t *)g_argv[i], (int64_t)strlen(g_argv[i]));
     *out = r;
+}
+
+// The value of an environment variable; a name that cannot be one (empty, or containing `=` or a
+// NUL byte) is never set.
+int8_t sg_env_var(sg_str *out, const sg_str *name) {
+    *out = (sg_str){NULL, 0, 0};
+    if (name->len == 0 || memchr(name->ptr, 0, (size_t)name->len) || memchr(name->ptr, '=', (size_t)name->len)) return 0;
+    char *n = sg_alloc(name->len + 1);
+    memcpy(n, name->ptr, (size_t)name->len);
+    n[name->len] = 0;
+    const char *v = getenv(n);
+    sg_free(n);
+    if (!v) return 0;
+    str_from(out, (const uint8_t *)v, (int64_t)strlen(v));
+    return 1;
+}
+
+// The wall clock: nanoseconds since 1970-01-01T00:00:00Z (Unix time, no leap seconds).
+int64_t sg_unix_time_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 int64_t sg_clock_ns(void) {
@@ -1107,6 +1141,17 @@ void sg_list_init(sg_list *l, int64_t n, int64_t esize) {
     l->ptr = n ? sg_alloc(n * esize) : NULL;
     l->len = n;
     l->cap = n;
+}
+
+// Move every element of `src` to the end of `dst`; `src` is consumed.
+void sg_list_extend(sg_list *dst, sg_list *src, int64_t esize) {
+    if (src->len) {
+        sg_list_reserve(dst, src->len, esize);
+        memcpy(dst->ptr + dst->len * esize, src->ptr, (size_t)(src->len * esize));
+        dst->len += src->len;
+    }
+    sg_free(src->ptr);
+    *src = (sg_list){NULL, 0, 0};
 }
 
 void sg_list_with_capacity(sg_list *l, int64_t n, int64_t esize, const char *file, int32_t line, int32_t col) {

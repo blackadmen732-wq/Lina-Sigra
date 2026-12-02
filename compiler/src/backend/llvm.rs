@@ -1735,6 +1735,38 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 "0".into()
             }
             B::StrNew => "zeroinitializer".into(),
+            B::StrWithCapacity => {
+                let n = self.arg_val(&args[0], T_INT);
+                self.e.declare("declare void @sg_str_with_capacity(ptr, i64, ptr, i32, i32)".into());
+                self.out_str(|o| format!("call void @sg_str_with_capacity(ptr {}, i64 {}, {})", o, n, la))
+            }
+            B::StrPushByte => {
+                let s = self.arg_ptr(&args[0], T_STR);
+                let x = self.arg_val(&args[1], T_INT);
+                self.e.declare("declare void @sg_str_push_byte(ptr, i64, ptr, i32, i32)".into());
+                self.line(format!("call void @sg_str_push_byte(ptr {}, i64 {}, {})", s, x, la));
+                "0".into()
+            }
+            B::EnvVar => {
+                let n = self.arg_ptr(&args[0], T_STR);
+                let s = self.alloca("%Str");
+                self.e.declare("declare i8 @sg_env_var(ptr, ptr)".into());
+                let (x, ok, v) = (self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = call i8 @sg_env_var(ptr {}, ptr {})", x, s, n));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load %Str, ptr {}", v, s));
+                self.option(dest, &ok, &v, T_STR)
+            }
+            B::ListExtend => {
+                let el = tys[0];
+                let lt = self.e.p.types.iter().position(|t| t.kind == TyKind::List(el)).expect("the list type is interned") as TyId;
+                let l = self.arg_ptr(&args[0], lt);
+                let o = self.arg_ptr(&args[1], lt);
+                let sz = self.e.size(el).max(1);
+                self.e.declare("declare void @sg_list_extend(ptr, ptr, i64)".into());
+                self.line(format!("call void @sg_list_extend(ptr {}, ptr {}, i64 {})", l, o, sz));
+                "0".into()
+            }
             B::StrFromByte => {
                 let x = self.arg_val(&args[0], T_INT);
                 self.out_str(|o| format!("call void @sg_str_from_byte(ptr {}, i64 {}, {})", o, x, la))
@@ -1908,6 +1940,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
             B::ClockNs => {
                 let r = self.tmp();
                 self.line(format!("{} = call i64 @sg_clock_ns()", r));
+                r
+            }
+            B::UnixTimeNs => {
+                self.e.declare("declare i64 @sg_unix_time_ns()".into());
+                let r = self.tmp();
+                self.line(format!("{} = call i64 @sg_unix_time_ns()", r));
                 r
             }
             // ----- Map and Set (a set is a map whose values have size 0)

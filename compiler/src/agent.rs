@@ -56,7 +56,7 @@ pub fn unused_warnings(prog: &Program) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, f) in prog.fns.iter().enumerate() {
         let id = i as FnId;
-        if !f.is_user() || f.is_pub || f.is_test || live.contains(&id) || prog.module(f.module).is_prelude || Some(id) == prog.main {
+        if !f.is_user() || f.is_pub || f.is_test || live.contains(&id) || prog.module(f.module).is_library() || Some(id) == prog.main {
             continue;
         }
         out.push(
@@ -92,7 +92,7 @@ pub fn inspect(prog: &Program, filter: Option<&str>, json: bool) -> String {
     for (i, f) in prog.fns.iter().enumerate() {
         let id = i as FnId;
         let user = matches!(f.kind, FnKind::User(_) | FnKind::Extern(..));
-        if !user || prog.module(f.module).is_prelude {
+        if !user || prog.module(f.module).is_library() {
             continue;
         }
         if let Some(flt) = filter {
@@ -170,7 +170,7 @@ pub fn inspect(prog: &Program, filter: Option<&str>, json: bool) -> String {
     }
     let mut types = Vec::new();
     for a in &prog.adts {
-        if prog.module(a.module).is_prelude {
+        if prog.module(a.module).is_library() {
             continue;
         }
         if let Some(flt) = filter {
@@ -239,7 +239,7 @@ pub fn effects_report(prog: &Program, json: bool) -> String {
     let unused: Vec<&String> = main_declared.iter().filter(|d| !footprint.iter().any(|e| effect_covers(d, e))).collect();
     let mut per_fn: Vec<(String, Vec<String>)> = Vec::new();
     for (i, f) in prog.fns.iter().enumerate() {
-        if f.is_user() && !prog.module(f.module).is_prelude && !f.effects.is_empty() {
+        if f.is_user() && !prog.module(f.module).is_library() && !f.effects.is_empty() {
             let _ = i;
             per_fn.push((f.name.clone(), f.effects.clone()));
         }

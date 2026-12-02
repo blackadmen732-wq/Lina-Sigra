@@ -217,7 +217,7 @@ impl Snapshot {
         let prog = model.prog;
         let loc = |span: Span| -> (String, u32) { (model.rel(span.file), prog.sources.file(span.file).line_col(span.lo).0) };
         let mut snap = Snapshot { exists: true, complete: model.complete, ..Snapshot::default() };
-        for m in prog.modules.iter().filter(|m| !m.is_prelude) {
+        for m in prog.modules.iter().filter(|m| !m.is_library()) {
             snap.files.insert(model.rel(m.file), prog.sources.file(m.file).text.clone());
         }
         for sym in &model.symbols {

@@ -1,0 +1,478 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.time: durations, calendar dates and points in time, in UTC.
+//
+//     import std.time
+//
+//     let start = time.now()                        // needs `uses clock`
+//     let deadline = start.plus(time.hours(2))
+//     let day = time.parse_date("2026-12-02")?
+//     println(day.weekday())                        // Weekday.Wednesday
+//
+// Dates follow the proleptic Gregorian calendar. A DateTime counts nanoseconds since
+// 1970-01-01T00:00:00Z without leap seconds (Unix time), so it covers the years 1678 to 2261.
+// Written in Sigra; the only built-ins it uses are the clocks.
+
+const NANOS_PER_SECOND: Int = 1_000_000_000
+const NANOS_PER_MINUTE: Int = 60_000_000_000
+const NANOS_PER_HOUR: Int = 3_600_000_000_000
+const NANOS_PER_DAY: Int = 86_400_000_000_000
+
+// ----- durations ---------------------------------------------------------------------------
+
+// A length of time, exact to the nanosecond. It may be negative.
+pub struct Duration {
+    nanos: Int,
+}
+
+pub fn nanoseconds(n: Int) -> Duration {
+    Duration { nanos: n }
+}
+
+pub fn milliseconds(n: Int) -> Duration {
+    Duration { nanos: n * 1_000_000 }
+}
+
+pub fn seconds(n: Int) -> Duration {
+    Duration { nanos: n * NANOS_PER_SECOND }
+}
+
+pub fn minutes(n: Int) -> Duration {
+    Duration { nanos: n * NANOS_PER_MINUTE }
+}
+
+pub fn hours(n: Int) -> Duration {
+    Duration { nanos: n * NANOS_PER_HOUR }
+}
+
+pub fn days(n: Int) -> Duration {
+    Duration { nanos: n * NANOS_PER_DAY }
+}
+
+impl Duration {
+    // The whole number of each unit, rounded toward zero.
+    pub fn as_nanoseconds(self) -> Int {
+        self.nanos
+    }
+
+    pub fn as_milliseconds(self) -> Int {
+        self.nanos / 1_000_000
+    }
+
+    pub fn as_seconds(self) -> Int {
+        self.nanos / NANOS_PER_SECOND
+    }
+
+    pub fn as_minutes(self) -> Int {
+        self.nanos / NANOS_PER_MINUTE
+    }
+
+    pub fn as_hours(self) -> Int {
+        self.nanos / NANOS_PER_HOUR
+    }
+
+    pub fn as_days(self) -> Int {
+        self.nanos / NANOS_PER_DAY
+    }
+
+    pub fn as_seconds_float(self) -> Float {
+        self.nanos.to_float() / 1e9
+    }
+
+    pub fn plus(self, other: Duration) -> Duration {
+        Duration { nanos: self.nanos + other.nanos }
+    }
+
+    pub fn minus(self, other: Duration) -> Duration {
+        Duration { nanos: self.nanos - other.nanos }
+    }
+
+    pub fn times(self, n: Int) -> Duration {
+        Duration { nanos: self.nanos * n }
+    }
+
+    pub fn is_zero(self) -> Bool {
+        self.nanos == 0
+    }
+
+    pub fn is_negative(self) -> Bool {
+        self.nanos < 0
+    }
+
+    pub fn is_longer_than(self, other: Duration) -> Bool {
+        self.nanos > other.nanos
+    }
+
+    pub fn is_shorter_than(self, other: Duration) -> Bool {
+        self.nanos < other.nanos
+    }
+
+    // -1, 0 or 1 as this duration is shorter than, as long as or longer than `other`.
+    pub fn compare(self, other: Duration) -> Int {
+        sign(self.nanos, other.nanos)
+    }
+
+    // Days, hours, minutes and seconds, without the parts that are zero: `1d 2h`, `1h 30m`,
+    // `2.5s`, `-45m`, `0s`.
+    pub fn text(self) -> String {
+        let n = self.nanos
+        if n == 0 {
+            return "0s"
+        }
+        // each part is computed from the signed count, so even the smallest Int is fine
+        let d = (n / NANOS_PER_DAY).abs()
+        let h = (n / NANOS_PER_HOUR % 24).abs()
+        let m = (n / NANOS_PER_MINUTE % 60).abs()
+        let s = (n / NANOS_PER_SECOND % 60).abs()
+        let frac = (n % NANOS_PER_SECOND).abs()
+        var parts: List<String> = []
+        if d > 0 {
+            parts.push(f"{d}d")
+        }
+        if h > 0 {
+            parts.push(f"{h}h")
+        }
+        if m > 0 {
+            parts.push(f"{m}m")
+        }
+        if s > 0 || frac > 0 {
+            parts.push(f"{s}{fraction(frac)}s")
+        }
+        let body = parts.join(" ")
+        if n < 0 { f"-{body}" } else { body }
+    }
+}
+
+// A reading of the monotonic clock, for measuring elapsed time. It never goes backwards, but it
+// is not a date: compare it only with other instants.
+pub struct Instant {
+    nanos: Int,
+}
+
+pub fn instant() -> Instant uses clock {
+    Instant { nanos: clock_ns() }
+}
+
+impl Instant {
+    pub fn elapsed(self) -> Duration uses clock {
+        Duration { nanos: clock_ns() - self.nanos }
+    }
+
+    pub fn since(self, earlier: Instant) -> Duration {
+        Duration { nanos: self.nanos - earlier.nanos }
+    }
+}
+
+// ----- dates -------------------------------------------------------------------------------
+
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+// A day of the calendar. Dates are made by `date` and `parse_date` (years 1 to 9999); arithmetic
+// may go beyond those years.
+pub struct Date {
+    // days since 1970-01-01
+    days: Int,
+}
+
+pub fn is_leap_year(year: Int) -> Bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+pub fn days_in_month(year: Int, month: Int) -> Int
+    requires month >= 1 && month <= 12
+{
+    if month == 2 {
+        if is_leap_year(year) { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+pub fn date(year: Int, month: Int, day: Int) -> Result<Date, String> {
+    if year < 1 || year > 9999 {
+        return Err(f"year {year} is outside 1 to 9999")
+    }
+    if month < 1 || month > 12 {
+        return Err(f"month {month} is outside 1 to 12")
+    }
+    let last = days_in_month(year, month)
+    if day < 1 || day > last {
+        return Err(f"day {day} is outside 1 to {last} in {pad(year, 4)}-{pad(month, 2)}")
+    }
+    Ok(Date { days: days_from_civil(year, month, day) })
+}
+
+// `YYYY-MM-DD`, as in `2026-12-02`.
+pub fn parse_date(text: String) -> Result<Date, String> {
+    let bad = f"`{text}` is not a date of the form YYYY-MM-DD"
+    if text.len() != 10 || text.byte(4) != 45 || text.byte(7) != 45 {
+        return Err(bad)
+    }
+    let y = digits(text, 0, 4).ok_or(bad.clone())?
+    let m = digits(text, 5, 7).ok_or(bad.clone())?
+    let d = digits(text, 8, 10).ok_or(bad)?
+    date(y, m, d)
+}
+
+impl Date {
+    pub fn year(self) -> Int {
+        civil(self.days).year
+    }
+
+    pub fn month(self) -> Int {
+        civil(self.days).month
+    }
+
+    pub fn day(self) -> Int {
+        civil(self.days).day
+    }
+
+    pub fn weekday(self) -> Weekday {
+        // 1970-01-01 was a Thursday
+        match floor_mod(self.days + 3, 7) {
+            0 => Weekday.Monday
+            1 => Weekday.Tuesday
+            2 => Weekday.Wednesday
+            3 => Weekday.Thursday
+            4 => Weekday.Friday
+            5 => Weekday.Saturday
+            _ => Weekday.Sunday
+        }
+    }
+
+    // 1 for January 1st.
+    pub fn day_of_year(self) -> Int {
+        let c = civil(self.days)
+        self.days - days_from_civil(c.year, 1, 1) + 1
+    }
+
+    pub fn add_days(self, n: Int) -> Date {
+        Date { days: self.days + n }
+    }
+
+    // The number of days from this date to `other` (negative if `other` is earlier).
+    pub fn days_until(self, other: Date) -> Int {
+        other.days - self.days
+    }
+
+    pub fn is_before(self, other: Date) -> Bool {
+        self.days < other.days
+    }
+
+    pub fn is_after(self, other: Date) -> Bool {
+        self.days > other.days
+    }
+
+    // `YYYY-MM-DD`.
+    pub fn iso(self) -> String {
+        let c = civil(self.days)
+        f"{pad(c.year, 4)}-{pad(c.month, 2)}-{pad(c.day, 2)}"
+    }
+
+    // Midnight at the start of this day, UTC.
+    pub fn start(self) -> DateTime {
+        DateTime { nanos: self.days * NANOS_PER_DAY }
+    }
+
+    pub fn at(self, hour: Int, minute: Int, second: Int) -> Result<DateTime, String> {
+        if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+            return Err(f"{pad(hour, 2)}:{pad(minute, 2)}:{pad(second, 2)} is not a time of day")
+        }
+        Ok(DateTime { nanos: self.days * NANOS_PER_DAY + hour * NANOS_PER_HOUR + minute * NANOS_PER_MINUTE + second * NANOS_PER_SECOND })
+    }
+}
+
+// ----- points in time ----------------------------------------------------------------------
+
+// A point in time in UTC, exact to the nanosecond.
+pub struct DateTime {
+    // nanoseconds since 1970-01-01T00:00:00Z
+    nanos: Int,
+}
+
+// The current time from the system's wall clock, which can be adjusted; use `instant()` to
+// measure elapsed time.
+pub fn now() -> DateTime uses clock {
+    DateTime { nanos: unix_time_ns() }
+}
+
+pub fn from_unix_seconds(s: Int) -> DateTime {
+    DateTime { nanos: s * NANOS_PER_SECOND }
+}
+
+// `YYYY-MM-DDTHH:MM:SSZ`, with up to nine decimals of seconds before the `Z`
+// (`2026-12-02T08:30:00Z`, `2026-12-02T08:30:00.25Z`). Only UTC is accepted.
+pub fn parse_datetime(text: String) -> Result<DateTime, String> {
+    let bad = f"`{text}` is not a time of the form YYYY-MM-DDTHH:MM:SSZ"
+    let n = text.len()
+    if n < 20 || text.byte(10) != 84 || text.byte(13) != 58 || text.byte(16) != 58 || text.byte(n - 1) != 90 {
+        return Err(bad)
+    }
+    let day = parse_date(text.slice(0, 10))?
+    let h = digits(text, 11, 13).ok_or(bad.clone())?
+    let m = digits(text, 14, 16).ok_or(bad.clone())?
+    let s = digits(text, 17, 19).ok_or(bad.clone())?
+    var nanos = 0
+    if n > 20 {
+        // a fraction: `.` and 1 to 9 digits
+        if text.byte(19) != 46 || n > 30 || n == 21 {
+            return Err(bad)
+        }
+        nanos = digits(text, 20, n - 1).ok_or(bad)? * 10.pow(30 - n)
+    }
+    let t = day.at(h, m, s)?
+    Ok(DateTime { nanos: t.nanos + nanos })
+}
+
+impl DateTime {
+    pub fn date(self) -> Date {
+        Date { days: floor_div(self.nanos, NANOS_PER_DAY) }
+    }
+
+    pub fn hour(self) -> Int {
+        floor_mod(self.nanos, NANOS_PER_DAY) / NANOS_PER_HOUR
+    }
+
+    pub fn minute(self) -> Int {
+        floor_mod(self.nanos, NANOS_PER_HOUR) / NANOS_PER_MINUTE
+    }
+
+    pub fn second(self) -> Int {
+        floor_mod(self.nanos, NANOS_PER_MINUTE) / NANOS_PER_SECOND
+    }
+
+    pub fn nanosecond(self) -> Int {
+        floor_mod(self.nanos, NANOS_PER_SECOND)
+    }
+
+    // Whole seconds since 1970-01-01T00:00:00Z, rounded down.
+    pub fn unix_seconds(self) -> Int {
+        floor_div(self.nanos, NANOS_PER_SECOND)
+    }
+
+    pub fn plus(self, d: Duration) -> DateTime {
+        DateTime { nanos: self.nanos + d.nanos }
+    }
+
+    pub fn minus(self, d: Duration) -> DateTime {
+        DateTime { nanos: self.nanos - d.nanos }
+    }
+
+    // The time from `earlier` to this one (negative if `earlier` is later).
+    pub fn since(self, earlier: DateTime) -> Duration {
+        Duration { nanos: self.nanos - earlier.nanos }
+    }
+
+    pub fn is_before(self, other: DateTime) -> Bool {
+        self.nanos < other.nanos
+    }
+
+    pub fn is_after(self, other: DateTime) -> Bool {
+        self.nanos > other.nanos
+    }
+
+    // `YYYY-MM-DDTHH:MM:SSZ`, with the decimals of a second that are not zero.
+    pub fn iso(self) -> String {
+        let time = f"{pad(self.hour(), 2)}:{pad(self.minute(), 2)}:{pad(self.second(), 2)}"
+        f"{self.date().iso()}T{time}{fraction(self.nanosecond())}Z"
+    }
+}
+
+// ----- helpers -----------------------------------------------------------------------------
+
+struct Civil {
+    year: Int,
+    month: Int,
+    day: Int,
+}
+
+// Days since 1970-01-01 of a date, and back (H. Hinnant, "chrono-Compatible Low-Level Date
+// Algorithms"): exact for every year, with no tables.
+fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn civil(days: Int) -> Civil {
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    Civil { year, month, day }
+}
+
+fn floor_div(a: Int, b: Int) -> Int {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+fn floor_mod(a: Int, b: Int) -> Int {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+fn sign(a: Int, b: Int) -> Int {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+// `n` in decimal with at least `width` digits.
+fn pad(n: Int, width: Int) -> String {
+    var s = n.abs().to_string()
+    while s.len() < width {
+        s = "0" + s
+    }
+    if n < 0 { "-" + s } else { s }
+}
+
+// `.5` for 500000000 nanoseconds: a decimal point and the digits up to the last one that is not
+// zero; nothing for 0.
+fn fraction(nanos: Int) -> String {
+    if nanos == 0 {
+        return ""
+    }
+    var s = pad(nanos, 9)
+    while s.ends_with("0") {
+        s = s.slice(0, s.len() - 1)
+    }
+    "." + s
+}
+
+// The number written with the digits from `from` to `to` (exclusive), if they are all digits.
+fn digits(text: String, from: Int, to: Int) -> Option<Int> {
+    var value = 0
+    for i in from..to {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return None
+        }
+        value = value * 10 + (b - 48)
+    }
+    Some(value)
+}

@@ -136,6 +136,11 @@ effects.
 under the name `b`; `import a.b as c` binds it as `c`. A missing file is E0308; an import cycle is
 E0309. A module imported along several paths is loaded once.
 
+*(0.4)* `import std.NAME` imports a module of the **standard library**, which is compiled into
+the compiler, so `std` never names a directory of the program. The standard library has one
+module so far, `std.time` (§11.8); any other name is E0308. Standard modules are ordinary Sigra:
+their private items stay private, and their functions declare their effects.
+
 ### 2.2 Items
 
 A module is a sequence of items: `fn`, `struct`, `enum`, `impl`, `import`, `const`,
@@ -661,6 +666,8 @@ In 0.3 contracts are checked at run time. Static proof of contracts is planned (
 | `read_line() -> Option<String>` | console | the next line of standard input without its line break; `None` at end of input |
 | `args() -> List<String>` | env | the program's arguments, without the program name |
 | `clock_ns() -> Int` | clock | a monotonic clock in nanoseconds |
+| `unix_time_ns() -> Int` | clock | the wall clock: nanoseconds since 1970-01-01T00:00:00Z *(0.4)* |
+| `env_var(name) -> Option<String>` | env | an environment variable; `None` if it is not set or `name` cannot be one (empty, or with `=` or a NUL byte) *(0.4)* |
 | `exit(code: Int) -> Never` | process | end the program with this exit status |
 | `panic(message: String) -> Never` | none | stop the program (§12.3) |
 | `assert(c: Bool)`, `assert(c, message)` | none | panic if `c` is `false` |
@@ -719,15 +726,19 @@ two digits; no spaces; `None` on overflow), `parse_float() -> Option<Float>` (an
 then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `.5`, `1.` or
 `1e-3`, or `inf`, `infinity` or `nan` in any letter case; no spaces, `_` or hexadecimal; the
 result is the nearest Float, so magnitudes beyond the Float range give `inf` or `0.0`),
-`push(s)` (`mut self`, appends; also `s += t`).
-Associated functions: `String.new()`, `String.from_byte(b)` (0..=255).
+`push(s)` (`mut self`, appends; also `s += t`), `push_byte(b)` (`mut self`; 0..=255, panics
+otherwise) *(0.4)*.
+Associated functions: `String.new()`, `String.from_byte(b)` (0..=255), `String.with_capacity(n)`
+(room for `n` bytes before it grows) *(0.4)*. A `String` is its own builder: appending grows its
+buffer geometrically, so building text with `push` and `+=` takes linear time.
 
 ### 11.4 List<T>
 
 `len()`, `is_empty()`, `push(own x)`, `pop() -> Option<T>`, `insert(i, own x)` (panics unless
 `0 <= i <= len()`), `remove(i) -> T` (panics out of range), `clear()`, `reverse()`, `swap(i, j)`,
 `contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sort()` (`T: Ord`;
-stable), `join(sep) -> String` (`List<String>` only). Methods that change the list take
+stable), `join(sep) -> String` (`List<String>` only), `extend(own other)` (moves every element of
+`other` to the end) *(0.4)*. Methods that change the list take
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).
 
@@ -765,6 +776,34 @@ in insertion order). `Set.new()` creates an empty set.
 Methods that change a map or set take `mut self`. A `for` loop does not iterate over a map or set
 directly (E0412); iterate over `m.keys()` or `s.to_list()`. Two maps are equal when they have
 the same keys with equal values, in any order; two sets when they have the same elements.
+
+### 11.8 The standard module `std.time` *(0.4)*
+
+`import std.time` gives durations, calendar dates and points in time, all in UTC. It is written in
+Sigra (`stdlib/std/time.sg`); its types keep their fields private, so every value is valid.
+
+- `Duration`: a length of time in nanoseconds, possibly negative. Made by `time.nanoseconds(n)`,
+  `milliseconds`, `seconds`, `minutes`, `hours` and `days`. Methods: `as_nanoseconds()` ...
+  `as_days()` (whole units, rounded toward zero), `as_seconds_float()`, `plus(d)`, `minus(d)`,
+  `times(n)`, `is_zero()`, `is_negative()`, `is_longer_than(d)`, `is_shorter_than(d)`,
+  `compare(d)` (-1, 0 or 1), and `text()` (`1h 30m`, `2.5s`, `-45s`, `0s`).
+- `Date`: a day of the proleptic Gregorian calendar. `time.date(year, month, day)` and
+  `time.parse_date("YYYY-MM-DD")` return `Result<Date, String>` and accept the years 1 to 9999.
+  Methods: `year()`, `month()`, `day()`, `weekday() -> Weekday` (`Weekday.Monday` ...
+  `Weekday.Sunday`), `day_of_year()`, `add_days(n)`, `days_until(other)`, `is_before(other)`,
+  `is_after(other)`, `iso()`, `start()` (midnight) and `at(hour, minute, second)`. Also
+  `time.is_leap_year(year)` and `time.days_in_month(year, month)`.
+- `DateTime`: a point in time, in nanoseconds since 1970-01-01T00:00:00Z without leap seconds,
+  covering the years 1678 to 2261 (beyond them, arithmetic overflows and stops the program).
+  `time.now()` (`uses clock`), `time.from_unix_seconds(s)`, and
+  `time.parse_datetime("YYYY-MM-DDTHH:MM:SS[.fraction]Z")`. Methods: `date()`, `hour()`,
+  `minute()`, `second()`, `nanosecond()`, `unix_seconds()` (rounded down), `plus(d)`,
+  `minus(d)`, `since(earlier) -> Duration`, `is_before`, `is_after` and `iso()`.
+- `Instant`: a reading of the monotonic clock, `time.instant()` (`uses clock`), with
+  `elapsed() -> Duration` (`uses clock`) and `since(earlier)`. Use it to measure time; the wall
+  clock behind `now()` can be adjusted.
+
+`==` compares durations, dates and times by value.
 
 ---
 

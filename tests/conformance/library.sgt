@@ -594,3 +594,66 @@ fn main() uses console {
 1
 2
 true
+
+=== extend moves another list's elements to the end
+fn main() uses console {
+    var xs = [1, 2]
+    xs.extend([3, 4])
+    var names = ["a"]
+    let more = ["b", "c"]
+    names.extend(more)
+    names.extend([])
+    println(xs)
+    println(names)
+}
+--- stdout
+[1, 2, 3, 4]
+["a", "b", "c"]
+
+=== a list cannot extend itself
+fn main() {
+    var xs = [1, 2]
+    xs.extend(xs)
+}
+--- error E0506
+
+=== a string is a builder
+fn main() uses console {
+    var out = String.with_capacity(64)
+    for i in 0..4 {
+        out += f"{i}"
+        out.push_byte(44)
+    }
+    out.push("end")
+    println(out)
+    println(out.len())
+}
+--- stdout
+0,1,2,3,end
+11
+
+=== push_byte checks its byte
+fn main() {
+    var s = ""
+    s.push_byte(256)
+}
+--- panic byte value 256 is out of range 0..=255
+
+=== environment variables
+fn main() uses console, env {
+    println(env_var("PATH").is_some())
+    println(env_var("SIGRA_SURELY_UNSET_VARIABLE"))
+    println(env_var("A=B"))
+    println(env_var(""))
+}
+--- stdout
+true
+None
+None
+None
+
+=== reading the environment needs env
+fn main() uses console {
+    println(env_var("HOME"))
+}
+--- error E0601

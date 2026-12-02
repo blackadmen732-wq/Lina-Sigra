@@ -102,7 +102,7 @@ impl TestReport {
 
 /// Every test of the program, in declaration order (module by module).
 pub fn tests_of(prog: &Program) -> Vec<FnId> {
-    let mut v: Vec<FnId> = (0..prog.fns.len() as FnId).filter(|f| prog.func(*f).is_test && !prog.module(prog.func(*f).module).is_prelude).collect();
+    let mut v: Vec<FnId> = (0..prog.fns.len() as FnId).filter(|f| prog.func(*f).is_test && !prog.module(prog.func(*f).module).is_library()).collect();
     v.sort_by_key(|f| {
         let d = prog.func(*f);
         (d.module, d.span.lo)
