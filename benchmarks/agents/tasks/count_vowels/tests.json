@@ -1,0 +1,34 @@
+[
+ {
+  "input": "\n",
+  "output": "0\n"
+ },
+ {
+  "input": "AaEeIiOoUu\n",
+  "output": "10\n"
+ },
+ {
+  "input": "y Y\n",
+  "output": "0\n"
+ },
+ {
+  "input": "Programming in Sigra\n",
+  "output": "6\n"
+ },
+ {
+  "input": "12345!\n",
+  "output": "0\n"
+ },
+ {
+  "input": "ZxaZXYuOX EYYbOXo OYueYue\nuo xZieuYOYZOYoaeb\nuyXY  exoOIUeoyuOiiX EO \n\n",
+  "output": "11\n10\n14\n0\n"
+ },
+ {
+  "input": "IxXEOeZubAoozboZxYzziU\nXoixEOUZEaAzzEOuyY\naiU\n",
+  "output": "11\n11\n3\n"
+ },
+ {
+  "input": "XAIziy\noExZzi U\nyey abiUaIx a ZoZb\naziUZuxOIy\n",
+  "output": "3\n4\n8\n6\n"
+ }
+]

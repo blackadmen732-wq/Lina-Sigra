@@ -1,0 +1,18 @@
+fn main() uses console {
+    let first = read_line().unwrap()
+    let shift = ((first.trim().parse_int().unwrap() % 26) + 26) % 26
+    while let Some(line) = read_line() {
+        var out = ""
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if c >= 97 && c <= 122 {
+                out.push_byte((c - 97 + shift) % 26 + 97)
+            } else if c >= 65 && c <= 90 {
+                out.push_byte((c - 65 + shift) % 26 + 65)
+            } else {
+                out.push_byte(c)
+            }
+        }
+        println(out)
+    }
+}

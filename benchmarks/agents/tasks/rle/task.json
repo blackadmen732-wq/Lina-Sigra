@@ -1,0 +1,15 @@
+{
+  "title": "Run-length encoding",
+  "kind": "implement",
+  "prompt": "Each line of standard input is a string of printable ASCII characters (no digits). Print its run-length encoding on its own line: each maximal run of the same character is written as the character followed by the length of the run, in decimal. An empty line prints an empty line.",
+  "examples": [
+    {
+      "input": "aaabcc\nabc\n",
+      "output": "a3b1c2\na1b1c1\n"
+    },
+    {
+      "input": "zzzzzzzzzzzz\n\nxx yy\n",
+      "output": "z12\n\nx2 1y2\n"
+    }
+  ]
+}

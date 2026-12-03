@@ -1,0 +1,30 @@
+fn main() uses console {
+    let limit = 100000
+    var sieve: List<Bool> = List.with_capacity(limit + 1)
+    for i in 0..limit + 1 {
+        sieve.push(i >= 2)
+    }
+    var i = 2
+    while i * i <= limit {
+        if sieve[i] {
+            var j = i * i
+            while j <= limit {
+                sieve[j] = false
+                j += i
+            }
+        }
+        i += 1
+    }
+    while let Some(line) = read_line() {
+        let parts = line.split(" ")
+        let a = parts[0].parse_int().unwrap()
+        let b = parts[1].parse_int().unwrap()
+        var count = 0
+        for n in a..b + 1 {
+            if sieve[n] {
+                count += 1
+            }
+        }
+        println(count)
+    }
+}

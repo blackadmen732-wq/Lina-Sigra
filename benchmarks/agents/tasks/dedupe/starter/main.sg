@@ -1,0 +1,12 @@
+fn main() uses console {
+    var current = match read_line() {
+        Some(l) => l
+        None => return
+    }
+    while let Some(line) = read_line() {
+        if line != current {
+            println(current)
+            current = line
+        }
+    }
+}

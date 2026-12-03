@@ -1,0 +1,46 @@
+[
+ {
+  "input": "()\n",
+  "output": "yes\n"
+ },
+ {
+  "input": "\n",
+  "output": "yes\n"
+ },
+ {
+  "input": "([)]\n",
+  "output": "no\n"
+ },
+ {
+  "input": "{[()()]}\nx(y]z\n",
+  "output": "yes\nno\n"
+ },
+ {
+  "input": "]\n",
+  "output": "no\n"
+ },
+ {
+  "input": "(((())))\n((((()))\n",
+  "output": "yes\nno\n"
+ },
+ {
+  "input": "a{b}c[d]e(f)\n",
+  "output": "yes\n"
+ },
+ {
+  "input": "\n}}[}[)\n}}\n(}]x{x((]\n}]]((}}}))\n){{({)][)\n(x(]}}\n",
+  "output": "yes\nno\nno\nno\nno\nno\nno\n"
+ },
+ {
+  "input": "}x({{\n{{)x]]]\n(x]{[[}x])\n{[)(}[}{(\n[)\n}[}]}x}[\n(\n)((]}]\n",
+  "output": "no\nno\nno\nno\nno\nno\nno\nno\n"
+ },
+ {
+  "input": "(})\n\n}(}{]{\n]xx}}]))\n",
+  "output": "no\nyes\nno\nno\n"
+ },
+ {
+  "input": "})))]{{({x\n}x]{]x\n{}{[(}xx\n)]))x\n[x}{[[}]]\n)\n([]\n",
+  "output": "no\nno\nno\nno\nno\nno\nno\n"
+ }
+]

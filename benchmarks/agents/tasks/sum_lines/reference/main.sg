@@ -1,0 +1,10 @@
+fn main() uses console {
+    var total = 0
+    while let Some(line) = read_line() {
+        let t = line.trim()
+        if !t.is_empty() {
+            total += t.parse_int().unwrap()
+        }
+    }
+    println(total)
+}

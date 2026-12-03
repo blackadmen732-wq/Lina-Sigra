@@ -1,0 +1,42 @@
+[
+ {
+  "input": "",
+  "output": "\n"
+ },
+ {
+  "input": "\n",
+  "output": "\n"
+ },
+ {
+  "input": "a bb cc\n",
+  "output": "bb\n"
+ },
+ {
+  "input": "one\tthree  five\n",
+  "output": "three\n"
+ },
+ {
+  "input": "x\ny\nzz\n",
+  "output": "zz\n"
+ },
+ {
+  "input": "   lead  \n",
+  "output": "lead\n"
+ },
+ {
+  "input": "aaa bbb ccc\n",
+  "output": "aaa\n"
+ },
+ {
+  "input": "the longest\n",
+  "output": "longest\n"
+ },
+ {
+  "input": "a\ntiger words\na ab\na sigra tiger\n",
+  "output": "tiger\n"
+ },
+ {
+  "input": "tiger a\n",
+  "output": "tiger\n"
+ }
+]

@@ -1,0 +1,19 @@
+{
+  "title": "Sum of lines",
+  "kind": "no-change",
+  "prompt": "Standard input holds integers, one per line, possibly with spaces around them. Lines that are empty or only spaces are ignored. Print the sum of the integers; with no integers, print `0`.\n\nA user reports that the program in this directory crashes when the input is empty or contains blank lines. Investigate and fix it if needed.",
+  "examples": [
+    {
+      "input": "1\n2\n3\n",
+      "output": "6\n"
+    },
+    {
+      "input": "",
+      "output": "0\n"
+    },
+    {
+      "input": "5\n\n  -2 \n",
+      "output": "3\n"
+    }
+  ]
+}

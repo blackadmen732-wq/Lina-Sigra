@@ -588,7 +588,8 @@ and posts from a separate job that never runs it.
 
 The plan (Track D in [`PLAN.md`](../PLAN.md)):
 
-- The agent benchmark: the same tasks for agents in Sigra, Rust, C++ and Python, including tasks
-  where the right result is to change nothing.
+- Running the agent benchmark ([`benchmarks/agents`](../benchmarks/agents/README.md)) with real
+  models. The harness, the tasks (including ones where the right result is to change nothing) and
+  a Claude adapter are done. Running it is paid API use, so the owner does it.
 - A tier of the repair engine where a model proposes larger patches from the same localization,
   checked by the same verification.

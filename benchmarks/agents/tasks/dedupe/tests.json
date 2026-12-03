@@ -1,0 +1,42 @@
+[
+ {
+  "input": "a\nb\n",
+  "output": "a\nb\n"
+ },
+ {
+  "input": "a\nb\nb\n",
+  "output": "a\nb\n"
+ },
+ {
+  "input": "",
+  "output": ""
+ },
+ {
+  "input": "x\nx\nx\n",
+  "output": "x\n"
+ },
+ {
+  "input": "a\nb\na\n",
+  "output": "a\nb\na\n"
+ },
+ {
+  "input": "\n\nq\n",
+  "output": "\nq\n"
+ },
+ {
+  "input": "1\n2\n2\n3\n3\n3\n4\n",
+  "output": "1\n2\n3\n4\n"
+ },
+ {
+  "input": "\n",
+  "output": "\n"
+ },
+ {
+  "input": "\n\nb\n\nb\na\n",
+  "output": "\nb\n\nb\na\n"
+ },
+ {
+  "input": "b\n\na\n",
+  "output": "b\n\na\n"
+ }
+]

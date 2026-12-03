@@ -1,0 +1,15 @@
+{
+  "title": "Collapse repeated lines",
+  "kind": "fix",
+  "prompt": "Print the lines of standard input, leaving out each line that is equal to the line just before it (like `uniq`). The first line is always printed.\n\nThe program in this directory is meant to do this, but a user reports that some output is missing at the end. Find the bug and fix it.",
+  "examples": [
+    {
+      "input": "a\na\nb\n",
+      "output": "a\nb\n"
+    },
+    {
+      "input": "x\n",
+      "output": "x\n"
+    }
+  ]
+}

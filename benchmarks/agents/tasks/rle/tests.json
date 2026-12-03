@@ -1,0 +1,30 @@
+[
+ {
+  "input": "a\n",
+  "output": "a1\n"
+ },
+ {
+  "input": "\n",
+  "output": "\n"
+ },
+ {
+  "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+  "output": "a42\n"
+ },
+ {
+  "input": "abba\n!!??\n",
+  "output": "a1b2a1\n!2?2\n"
+ },
+ {
+  "input": "            bbbbbbbbbbbbbbbbbbbbbcc\n",
+  "output": " 12b21c2\n"
+ },
+ {
+  "input": "\n\nbbbbbbbbb       bbbbaaaaaac\n         \n",
+  "output": "\n\nb9 7b4a6c1\n 9\n"
+ },
+ {
+  "input": "cccccccccaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbb\nbbbbbbbcbbbbbbbb\n",
+  "output": "c9a27b10\nb7c1b8\n"
+ }
+]

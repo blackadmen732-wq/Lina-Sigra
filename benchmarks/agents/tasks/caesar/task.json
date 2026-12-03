@@ -1,0 +1,15 @@
+{
+  "title": "Caesar shift",
+  "kind": "fix",
+  "prompt": "The first line of standard input is an integer shift `n` (it may be negative or larger than 26). Every following line is text: print it with each letter moved `n` places forward in the alphabet, wrapping around, keeping its case (`z` shifted by 1 is `a`, `Z` shifted by 1 is `A`). Characters that are not ASCII letters are unchanged.\n\nThe program in this directory is meant to do this, but a user reports that upper-case letters come out wrong. Find the bug and fix it.",
+  "examples": [
+    {
+      "input": "1\nabc xyz\n",
+      "output": "bcd yza\n"
+    },
+    {
+      "input": "-1\nabc!\n",
+      "output": "zab!\n"
+    }
+  ]
+}

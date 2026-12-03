@@ -95,6 +95,7 @@ workloads while checking overflow and bounds everywhere. That is the claim the n
 ## Planned additions
 
 Multithreading and networking workloads (after concurrency, spec §15.5), incremental-build times,
-stripped binary sizes, and the **agent benchmark**: the same coding tasks given to AI agents in
-Sigra, Rust, C++ and Python, measuring how often the result compiles, passes hidden tests, how many
-repair rounds and tokens it takes, and whether the agent stops when nothing needs changing.
+and stripped binary sizes.
+
+The **agent benchmark**, the same coding tasks given to AI agents in Sigra, Rust, C++ and Python,
+is in [`agents/`](agents/README.md).

@@ -1,0 +1,19 @@
+{
+  "title": "Median of integers",
+  "kind": "fix",
+  "prompt": "Standard input holds integers, one per line (lines that are empty or only spaces are ignored). Print their median: for an odd count, the middle value of the sorted list; for an even count, the mean of the two middle values, printed as an integer when it is whole and otherwise with `.5` (such as `2.5` or `-0.5`). With no integers, print `none`.\n\nThe program in this directory is meant to do this, but a user reports wrong answers: for the input `3`, `1`, `2` (one per line) it prints `1` instead of `2`. Find the bug and fix it.",
+  "examples": [
+    {
+      "input": "1\n2\n3\n",
+      "output": "2\n"
+    },
+    {
+      "input": "1\n2\n3\n4\n",
+      "output": "2.5\n"
+    },
+    {
+      "input": "",
+      "output": "none\n"
+    }
+  ]
+}

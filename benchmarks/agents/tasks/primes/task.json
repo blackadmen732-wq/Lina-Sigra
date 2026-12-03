@@ -1,0 +1,15 @@
+{
+  "title": "Counting primes",
+  "kind": "implement",
+  "prompt": "Each line of standard input holds two integers `a` and `b` separated by a space, with `0 <= a <= b <= 100000`. For each line print how many prime numbers `p` satisfy `a <= p <= b`.",
+  "examples": [
+    {
+      "input": "1 10\n10 20\n",
+      "output": "4\n4\n"
+    },
+    {
+      "input": "0 1\n2 2\n1 100000\n",
+      "output": "0\n1\n9592\n"
+    }
+  ]
+}

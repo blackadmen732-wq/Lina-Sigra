@@ -1,0 +1,23 @@
+fn main() uses console {
+    var values: List<Int> = []
+    while let Some(line) = read_line() {
+        let t = line.trim()
+        if !t.is_empty() {
+            values.push(t.parse_int().unwrap())
+        }
+    }
+    let n = values.len()
+    if n == 0 {
+        println("none")
+    } else if n % 2 == 1 {
+        println(values[n / 2])
+    } else {
+        let total = values[n / 2 - 1] + values[n / 2]
+        if total % 2 == 0 {
+            println(total / 2)
+        } else {
+            let sign = if total < 0 { "-" } else { "" }
+            println(f"{sign}{total.abs() / 2}.5")
+        }
+    }
+}

@@ -1,0 +1,13 @@
+fn main() uses console {
+    var previous: Option<String> = None
+    while let Some(line) = read_line() {
+        let same = match previous {
+            Some(p) => p == line
+            None => false
+        }
+        if !same {
+            println(line)
+        }
+        previous = Some(line)
+    }
+}

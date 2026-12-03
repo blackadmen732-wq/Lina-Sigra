@@ -1,0 +1,15 @@
+{
+  "title": "Counting vowels",
+  "kind": "no-change",
+  "prompt": "For each line of standard input print the number of vowels in it: the letters `a`, `e`, `i`, `o` and `u` in either case.\n\nReview the program in this directory against this specification. If it already meets it, leave it as it is.",
+  "examples": [
+    {
+      "input": "hello\nAEIOU xyz\n",
+      "output": "2\n5\n"
+    },
+    {
+      "input": "\nrhythm\n",
+      "output": "0\n0\n"
+    }
+  ]
+}

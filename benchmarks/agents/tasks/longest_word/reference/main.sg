@@ -1,0 +1,16 @@
+fn main() uses console {
+    var best = ""
+    while let Some(line) = read_line() {
+        var start = 0
+        for i in 0..line.len() + 1 {
+            let end = i == line.len() || line.byte(i) == 32 || line.byte(i) == 9
+            if end {
+                if i - start > best.len() {
+                    best = line.slice(start, i)
+                }
+                start = i + 1
+            }
+        }
+    }
+    println(best)
+}

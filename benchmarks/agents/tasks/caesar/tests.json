@@ -1,0 +1,42 @@
+[
+ {
+  "input": "1\nZebra Yak!\n",
+  "output": "Afcsb Zbl!\n"
+ },
+ {
+  "input": "0\nHello, World\n",
+  "output": "Hello, World\n"
+ },
+ {
+  "input": "26\nAbc\n",
+  "output": "Abc\n"
+ },
+ {
+  "input": "-27\nAbc Xyz\n",
+  "output": "Zab Wxy\n"
+ },
+ {
+  "input": "53\nzZ\n",
+  "output": "aA\n"
+ },
+ {
+  "input": "3\n\nThe Quick Brown Fox\n",
+  "output": "\nWkh Txlfn Eurzq Ira\n"
+ },
+ {
+  "input": "-3\nABC xyz 123\n",
+  "output": "XYZ uvw 123\n"
+ },
+ {
+  "input": "-51\ny.CByZ XA,YyZY\nC!XZ!!zBaB\nbCCAxAy!xc!B\n",
+  "output": "z.DCzA YB,ZzAZ\nD!YA!!aCbC\ncDDByBz!yd!C\n"
+ },
+ {
+  "input": "-2\nX!y!xx cYACXzy\nA C\nyAbaCA!aC\n!YAX\n",
+  "output": "V!w!vv aWYAVxw\nY A\nwYzyAY!yA\n!WYV\n"
+ },
+ {
+  "input": "-87\nb.BZbB !acZA.c\nxAXzX \n\n",
+  "output": "s.SQsS !rtQR.t\noROqO \n\n"
+ }
+]

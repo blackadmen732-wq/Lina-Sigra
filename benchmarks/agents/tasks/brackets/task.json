@@ -1,0 +1,15 @@
+{
+  "title": "Balanced brackets",
+  "kind": "implement",
+  "prompt": "For each line of standard input print `yes` if its brackets `()`, `[]` and `{}` are balanced and properly nested, and `no` otherwise. Other characters are ignored. A line without brackets is balanced.",
+  "examples": [
+    {
+      "input": "([]{})\n(]\nf(a[1]) + {b}\n",
+      "output": "yes\nno\nyes\n"
+    },
+    {
+      "input": "((\n\n)(\n",
+      "output": "no\nyes\nno\n"
+    }
+  ]
+}

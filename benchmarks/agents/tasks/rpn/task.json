@@ -1,0 +1,15 @@
+{
+  "title": "Reverse Polish calculator",
+  "kind": "implement",
+  "prompt": "Each line of standard input is an expression in reverse Polish notation: tokens separated by spaces. A token is an integer (digits, with an optional leading `-`, such as `12` or `-3`) or one of the operators `+`, `-`, `*`, `/`. Evaluate each line with a stack and print the result on its own line. `/` divides integers and truncates toward zero (`-7 3 /` is `-2`).\n\nPrint `error` for a line if a token is neither an integer nor an operator, an operator finds fewer than two values on the stack, a division is by zero, or the stack does not hold exactly one value at the end (so an empty line prints `error`). All values fit in a signed 64-bit integer.",
+  "examples": [
+    {
+      "input": "3 4 +\n5 1 2 + 4 * + 3 -\n",
+      "output": "7\n14\n"
+    },
+    {
+      "input": "-7 3 /\n1 +\n2 0 /\n",
+      "output": "-2\nerror\nerror\n"
+    }
+  ]
+}

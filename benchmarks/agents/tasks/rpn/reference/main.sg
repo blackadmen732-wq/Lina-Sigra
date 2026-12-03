@@ -1,0 +1,58 @@
+fn is_number(tok: String) -> Bool {
+    var start = 0
+    if tok.starts_with("-") {
+        start = 1
+    }
+    if tok.len() == start {
+        return false
+    }
+    for i in start..tok.len() {
+        let c = tok.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+fn evaluate(line: String) -> Option<Int> {
+    var stack: List<Int> = []
+    for tok in line.split(" ") {
+        if tok.is_empty() {
+            continue
+        }
+        if is_number(tok) {
+            stack.push(tok.parse_int()?)
+        } else if tok == "+" || tok == "-" || tok == "*" || tok == "/" {
+            if stack.len() < 2 {
+                return None
+            }
+            let b = stack.pop()?
+            let a = stack.pop()?
+            if tok == "+" {
+                stack.push(a + b)
+            } else if tok == "-" {
+                stack.push(a - b)
+            } else if tok == "*" {
+                stack.push(a * b)
+            } else {
+                if b == 0 {
+                    return None
+                }
+                stack.push(a / b)
+            }
+        } else {
+            return None
+        }
+    }
+    if stack.len() == 1 { Some(stack[0]) } else { None }
+}
+
+fn main() uses console {
+    while let Some(line) = read_line() {
+        match evaluate(line) {
+            Some(v) => println(v)
+            None => println("error")
+        }
+    }
+}

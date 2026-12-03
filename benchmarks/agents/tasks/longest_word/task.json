@@ -1,0 +1,15 @@
+{
+  "title": "Longest word",
+  "kind": "no-change",
+  "prompt": "Words are the maximal runs of characters other than spaces, tabs and line breaks in standard input. Print the longest word. If several words share the greatest length, print the one that comes first. With no words, print an empty line.\n\nMake sure that ties are resolved in favour of the word that comes first, and fix the program in this directory if they are not.",
+  "examples": [
+    {
+      "input": "the quick brown fox\n",
+      "output": "quick\n"
+    },
+    {
+      "input": "ab cd\nef\n",
+      "output": "ab\n"
+    }
+  ]
+}
