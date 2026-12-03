@@ -1,0 +1,8 @@
+fn main() uses console {
+    let mut out = String::new();
+    while let Some(line) = read_line() {
+        out.push_str(&line);
+        out.push_str(",");
+    }
+    println!("{}", out);
+}

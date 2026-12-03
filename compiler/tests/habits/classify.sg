@@ -1,0 +1,15 @@
+fn classify(n: i64) -> &'static str {
+    if n < 0 {
+        return "neg";
+    } else if n == 0 {
+        return "zero";
+    }
+    "pos"
+}
+
+fn main() uses console {
+    while let Some(line) = read_line() {
+        let n: i64 = line.trim().parse().unwrap();
+        println!("{}", classify(n));
+    }
+}

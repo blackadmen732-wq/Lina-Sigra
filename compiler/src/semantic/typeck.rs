@@ -1671,19 +1671,35 @@ impl<'a> FnChecker<'a> {
             return None;
         }
         let first = raw(0)?;
-        let holes = first.matches("{}").count();
-        let mut out = String::new();
-        if holes > 0 {
-            // every brace is a `{}` hole, one per further argument, and those are not strings
-            if holes != args.len() - 1 || first.replace("{}", "").contains(['{', '}']) || texts[1..].iter().any(|t| t.contains('"')) {
+        // the format string split at its holes: `{}`, `{:?}` and `{:.N}`, which f-strings share
+        let mut parts: Vec<&str> = Vec::new();
+        let mut specs: Vec<&str> = Vec::new();
+        let mut from = 0;
+        while let Some(open) = first[from..].find('{').map(|i| from + i) {
+            let close = open + first[open..].find('}')?;
+            let spec = &first[open + 1..close];
+            let ok = spec.is_empty() || spec == ":?" || (spec.len() > 2 && spec.starts_with(":.") && spec[2..].bytes().all(|b| b.is_ascii_digit()));
+            if !ok {
                 return None;
             }
-            let mut rest = texts[1..].iter();
-            for (i, part) in first.split("{}").enumerate() {
-                if i > 0 {
-                    out.push_str(&format!("{{{}}}", rest.next()?));
-                }
+            parts.push(&first[from..open]);
+            specs.push(spec);
+            from = close + 1;
+        }
+        parts.push(&first[from..]);
+        let holes = specs.len();
+        let mut out = String::new();
+        if holes > 0 {
+            // every brace is a hole, one per further argument; string literals inside an
+            // f-string's braces are fine, braces inside them are not
+            if holes != args.len() - 1 || parts.iter().any(|p| p.contains('}')) || texts[1..].iter().any(|t| t.contains(['{', '}'])) {
+                return None;
+            }
+            for (i, part) in parts.iter().enumerate() {
                 out.push_str(part);
+                if i < holes {
+                    out.push_str(&format!("{{{}{}}}", texts[i + 1], specs[i]));
+                }
             }
         } else {
             // Python: the values separated by spaces
@@ -1694,7 +1710,7 @@ impl<'a> FnChecker<'a> {
                 match raw(i) {
                     Some(r) if !r.contains(['{', '}']) => out.push_str(r),
                     Some(_) => return None,
-                    None if texts[i].contains(['"', '{', '}']) => return None,
+                    None if texts[i].contains(['{', '}']) => return None,
                     None => out.push_str(&format!("{{{}}}", texts[i])),
                 }
             }
@@ -1739,13 +1755,16 @@ impl<'a> FnChecker<'a> {
                             },
                             _ => false,
                         };
-                        let iterator = matches!(method.name.as_str(), "iter" | "into_iter" | "iter_mut" | "copied" | "cloned") && args.is_empty();
+                        let iterator = matches!(method.name.as_str(), "iter" | "into_iter" | "iter_mut" | "copied" | "cloned" | "collect") && args.is_empty();
                         if pointer_field {
                             d = d.help(format!("`{0}` is a field holding a C function pointer; call it with `(value.{0})(...)` inside `unsafe`", method.name));
                         } else if iterator && matches!(rs, Ty::List(_)) {
                             // Rust's `xs.iter().sum()`, `for x in xs.iter()`
                             let call = Span::new(e.span.file, receiver.span.hi, e.span.hi);
                             d = d.help("Sigra has no iterators: a `for` loop and the list's own methods (`len`, `contains`, `sum`, ...) take the list itself").fix(call, "", format!("remove `.{}()`", method.name));
+                        } else if method.name == "parse" && args.is_empty() && matches!(rs, Ty::Str) {
+                            // Rust's `s.parse()`, its type taken from the context
+                            d = d.help("Sigra names the result type: `s.parse_int()` gives an `Option<Int>`, `s.parse_float()` an `Option<Float>`").fix(method.span, "parse_int", "use `parse_int`");
                         } else if method.name == "chars" && args.is_empty() && matches!(rs, Ty::Str) {
                             // a String is bytes; its one-character pieces are `split("")`
                             let call = Span::new(e.span.file, method.span.lo, e.span.hi);

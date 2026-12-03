@@ -1,0 +1,15 @@
+fn main() uses console {
+    let mut n = 0;
+    loop {
+        n += 1;
+        if n == 3 {
+            break;
+        }
+    }
+    let mut i = 10;
+    while true {
+        i -= 4;
+        if i < 0 { break; }
+    }
+    println!("{} {}", n, i);
+}

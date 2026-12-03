@@ -609,6 +609,20 @@ impl<'a> Lexer<'a> {
     /// fix, and the token is read as the string, so the rest of the line still checks.
     fn char_literal(&mut self) {
         let lo = self.pos;
+        // a Rust lifetime after `&`: `&'static str`, `&'a T`
+        if lo > 0 && self.src[lo - 1] == b'&' && self.peek(1).is_ascii_alphabetic() {
+            let mut end = lo + 1;
+            while end < self.end && (self.src[end] == b'_' || self.src[end].is_ascii_alphanumeric()) {
+                end += 1;
+            }
+            if self.src.get(end) != Some(&b'\'') {
+                let cut = if self.src.get(end) == Some(&b' ') { end + 1 } else { end };
+                let d = self.error("E0203", lo, end, "Sigra has no lifetimes").help("the ownership rules (§8) need no lifetime names; write the type itself").fix(self.span(lo, cut), "", "remove the lifetime");
+                self.diags.push(d);
+                self.pos = cut;
+                return;
+            }
+        }
         let close = self.src[lo + 1..self.end].iter().position(|&c| c == b'\n').map_or(self.end, |n| lo + 1 + n);
         // the first unescaped closing quote on this line
         let mut i = lo + 1;
@@ -887,6 +901,20 @@ impl<'a> Lexer<'a> {
                 self.pos = end;
                 return;
             }
+        }
+        if c0 == b'#' && c1 == b'[' {
+            // a Rust attribute line: `#[derive(Debug, Clone, PartialEq)]`, `#[allow(...)]`
+            let eol = self.src[lo..self.end].iter().position(|&c| c == b'\n').map_or(self.end, |n| lo + n);
+            let line_start = self.text[..lo].rfind('\n').map_or(0, |p| p + 1);
+            let alone = self.text[line_start..lo].trim().is_empty() && self.text[lo..eol].trim_end().ends_with(']');
+            let mut d = self.error("E0101", lo, eol, "Sigra has no attributes").help("structs and enums already compare with `==`, clone and print (`{x}`, `{x:?}`) without being asked (§11.5); tests are `test` items (§4.5)");
+            if alone {
+                let cut = if eol < self.end { eol + 1 } else { eol };
+                d = d.fix(self.span(line_start, cut), "", "remove the attribute line");
+            }
+            self.diags.push(d);
+            self.pos = eol;
+            return;
         }
         if c0 == b'!' && (c1 == b'[' || c1 == b'(') {
             // a Rust macro call: `vec![1, 2]`, `println!("{}", x)`

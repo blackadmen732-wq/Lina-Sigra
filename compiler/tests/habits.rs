@@ -105,6 +105,15 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("cart", "", "18.00\n"),
         ("numbered", "a\nb\n", "1: a\n2: b\n"),
         ("errcount", "# error\nERROR x\nok\nan error\n", "2\n"),
+        // round 9: `*m.entry(k).or_insert(0) += 1`, `#[derive(...)]`, `println!("{:?}", x)`,
+        // `loop`, `contains_key` with `println!("{}", m.get("k").unwrap())`, `&'static str`,
+        // `parse()` without a type
+        ("entry_count", "b a\na c\n", "a 2\nb 1\nc 1\n"),
+        ("derive_point", "", "same\nPoint { x: 1, y: 2 }\n"),
+        ("join_lines", "x\ny\n", "x,y,\n"),
+        ("loops", "", "3 -2\n"),
+        ("map_set", "", "30\n1\n"),
+        ("classify", "-3\n0\n5\n", "neg\nzero\npos\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

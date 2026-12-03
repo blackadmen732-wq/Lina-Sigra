@@ -81,6 +81,9 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0101", "unexpected `::`", "`::` inesperado"),
     ("E0101", "Sigra has no `::<T>` type arguments on calls", "Sigra no tiene argumentos de tipo `::<T>` en las llamadas"),
     ("E0101", "Sigra has no macros", "Sigra no tiene macros"),
+    ("E0101", "Sigra has no attributes", "Sigra no tiene atributos"),
+    ("E0203", "Sigra has no lifetimes", "Sigra no tiene tiempos de vida"),
+    ("E0202", "Sigra has no dereference `*`", "Sigra no tiene desreferencia `*`"),
     ("E0201", "Sigra has no `as` casts", "Sigra no tiene conversiones con `as`"),
     ("E0102", "unterminated f-string", "f-string sin cerrar"),
     ("E0102", "unterminated string literal", "literal de cadena sin cerrar"),
@@ -336,6 +339,18 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 9
+    ("an endless loop is `while true { ... }`, left with `break`", "un bucle sin fin es `while true { ... }`, del que se sale con `break`"),
+    ("write `while true`", "escribe `while true`"),
+    ("Sigra names the result type: `s.parse_int()` gives an `Option<Int>`, `s.parse_float()` an `Option<Float>`", "Sigra nombra el tipo del resultado: `s.parse_int()` da un `Option<Int>` y `s.parse_float()` un `Option<Float>`"),
+    ("use `parse_int`", "usa `parse_int`"),
+    ("structs and enums already compare with `==`, clone and print (`{x}`, `{x:?}`) without being asked (§11.5); tests are `test` items (§4.5)", "los structs y enums ya se comparan con `==`, se clonan y se imprimen (`{x}`, `{x:?}`) sin pedirlo (§11.5); las pruebas son elementos `test` (§4.5)"),
+    ("remove the attribute line", "quita la línea del atributo"),
+    ("the ownership rules (§8) need no lifetime names; write the type itself", "las reglas de propiedad (§8) no necesitan nombres de tiempo de vida; escribe el tipo"),
+    ("remove the lifetime", "quita el tiempo de vida"),
+    ("values are used directly; a map entry is updated with `m[k] = m.get_or(k, 0) + 1`", "los valores se usan directamente; una entrada de un mapa se actualiza con `m[k] = m.get_or(k, 0) + 1`"),
+    ("update the map entry", "actualiza la entrada del mapa"),
+    ("remove the `*`", "quita el `*`"),
     // round 8
     ("`self` is borrowed already; a method that changes it takes `mut self`", "`self` ya está prestado; un método que lo cambia toma `mut self`"),
     ("a method that changes its value takes `mut self`", "un método que cambia su valor toma `mut self`"),

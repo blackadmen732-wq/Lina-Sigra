@@ -257,9 +257,7 @@ impl<'a> Parser<'a> {
             Tok::Ident(name) => {
                 let span = self.bump().span;
                 if RESERVED.contains(&name.as_str()) {
-                    self.err(
-                        Diagnostic::error("E0207", span, format!("`{}` is reserved for a future version of Sigra", name)).label("reserved word"),
-                    );
+                    self.err(Diagnostic::error("E0207", span, format!("`{}` is reserved for a future version of Sigra", name)).label("reserved word"));
                 }
                 Ok(Ident { name, span })
             }
@@ -925,6 +923,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 StmtKind::Continue
             }
+            Tok::Ident(n) if n == "loop" && self.peek_at(1) == &Tok::LBrace => {
+                // Rust's `loop { ... }`: reported, with a fix, and read as `while true`
+                let span = self.bump().span;
+                self.err(Diagnostic::error("E0207", span, "`loop` is reserved for a future version of Sigra").label("reserved word").help("an endless loop is `while true { ... }`, left with `break`").fix(span, "while true", "write `while true`"));
+                let cond = self.mk(ExprKind::Bool(true), span);
+                let body = self.head_block()?;
+                StmtKind::While { cond, body }
+            }
             Tok::While => {
                 self.bump();
                 if self.eat(&Tok::Let) {
@@ -1042,6 +1048,23 @@ impl<'a> Parser<'a> {
 
     fn unary(&mut self, structs: bool) -> PResult<Expr> {
         let lo = self.span();
+        if self.at(&Tok::Star) {
+            // a Rust or C dereference: `*count += 1`, `*m.entry(k).or_insert(0) += 1`
+            let star = self.bump().span;
+            let eol = self.text[star.hi as usize..].find('\n').map_or(self.text.len(), |n| star.hi as usize + n);
+            let rest = self.text[star.hi as usize..eol].trim_end();
+            let d = Diagnostic::error("E0202", star, "Sigra has no dereference `*`").help("values are used directly; a map entry is updated with `m[k] = m.get_or(k, 0) + 1`");
+            if let Some(text) = entry_update(rest) {
+                // the whole statement is replaced; the rest of the line is not read
+                self.err(d.fix(Span::new(self.file, star.lo, star.hi + rest.len() as u32), text, "update the map entry"));
+                while !matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::Eof) {
+                    self.bump();
+                }
+                return Err(());
+            }
+            self.err(d.fix(star, "", "remove the `*`"));
+            return self.unary(structs);
+        }
         match self.peek() {
             Tok::Minus => {
                 self.bump();
@@ -1745,4 +1768,58 @@ fn main() uses console, fs.read {
         let codes = std::thread::Builder::new().stack_size(64 << 20).spawn(move || parse_codes(&src)).unwrap().join().unwrap();
         assert!(codes.contains(&"E0701"));
     }
+}
+
+/// `m.entry(k).or_insert(d) += x` (the text after Rust's `*`) as `m[k] = m.get_or(k, d) + x`;
+/// also `-=`. `m` must be a name or a field path.
+fn entry_update(rest: &str) -> Option<String> {
+    let at = rest.find(".entry(")?;
+    let base = &rest[..at];
+    if base.is_empty() || !base.chars().all(|c| c == '_' || c == '.' || c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    // the text inside the parentheses that open at `open`, and the index after the closing one
+    let group = |open: usize| -> Option<(&str, usize)> {
+        let mut depth = 0;
+        let (mut in_str, mut escaped) = (false, false);
+        for (i, c) in rest[open..].char_indices() {
+            if in_str {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((&rest[open + 1..open + i], open + i + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let (key, after) = group(at + ".entry".len())?;
+    let tail = rest[after..].strip_prefix(".or_insert")?;
+    let (default, after) = group(rest.len() - tail.len())?;
+    let tail = rest[after..].trim_start();
+    let (op, value) = if let Some(v) = tail.strip_prefix("+=") {
+        ('+', v)
+    } else if let Some(v) = tail.strip_prefix("-=") {
+        ('-', v)
+    } else {
+        return None;
+    };
+    let value = value.trim();
+    if value.is_empty() || key.trim().is_empty() || default.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{0}[{1}] = {0}.get_or({1}, {2}) {3} {4}", base, key.trim(), default.trim(), op, value))
 }

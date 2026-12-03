@@ -789,3 +789,58 @@ fn main() uses console {
     }
 }
 --- error E0201
+
+=== a Rust attribute
+#[derive(Debug, Clone)]
+struct P { x: Int }
+
+fn main() uses console {
+    println(P { x: 1 })
+}
+--- error E0101
+
+=== a Rust lifetime
+fn name() -> &'static str {
+    "x"
+}
+
+fn main() uses console {
+    println(name())
+}
+--- error E0203
+
+=== Rust's loop
+fn main() uses console {
+    var n = 0
+    loop {
+        n += 1
+        if n == 2 {
+            break
+        }
+    }
+    println(n)
+}
+--- error E0207
+
+=== a dereference
+fn main() uses console {
+    var m: Map<String, Int> = Map.new()
+    *m.entry("a").or_insert(0) += 1
+    println(m)
+}
+--- error E0202
+
+=== parse without a type
+fn main() uses console {
+    let n: Int = "4".parse().unwrap()
+    println(n)
+}
+--- error E0305
+
+=== println with a debug format argument
+struct P { x: Int }
+
+fn main() uses console {
+    println("{:?}", P { x: 1 })
+}
+--- error E0402

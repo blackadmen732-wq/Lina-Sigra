@@ -1,0 +1,14 @@
+#[derive(Debug, Clone, PartialEq)]
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn main() uses console {
+    let a = Point { x: 1, y: 2 };
+    let b = a.clone();
+    if a == b {
+        println!("same");
+    }
+    println!("{:?}", a);
+}

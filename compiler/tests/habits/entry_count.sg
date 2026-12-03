@@ -1,0 +1,13 @@
+fn main() uses console {
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    while let Some(line) = read_line() {
+        for w in line.split_whitespace() {
+            *counts.entry(w.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut keys: Vec<String> = counts.keys().cloned().collect();
+    keys.sort();
+    for k in keys {
+        println!("{} {}", k, counts[&k]);
+    }
+}
