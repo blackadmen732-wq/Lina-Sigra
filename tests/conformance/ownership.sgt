@@ -186,6 +186,66 @@ fn main() uses console {
 }
 --- error E0502
 
+=== moving out of a recursive value frees the boxes it was stored in
+struct Node {
+    name: String,
+    next: Option<Node>,
+}
+
+enum Expr {
+    Num(Int),
+    Add(Expr, Expr),
+    Neg(Expr),
+}
+
+fn simplify(own e: Expr) -> Expr {
+    match e {
+        Neg(x) => match x {
+            Neg(y) => simplify(y)
+            other => Expr.Neg(simplify(other))
+        }
+        Add(a, b) => Expr.Add(simplify(a), simplify(b))
+        other => other
+    }
+}
+
+fn eval(own e: Expr) -> Int {
+    match e {
+        Num(n) => n
+        Add(a, b) => eval(a) + eval(b)
+        Neg(x) => 0 - eval(x)
+    }
+}
+
+fn left(own e: Expr) -> Expr {
+    match e {
+        Add(a, _) => a
+        other => other
+    }
+}
+
+fn main() uses console {
+    let n = Node { name: "a", next: Some(Node { name: "b", next: None }) }
+    let rest = n.next
+    println(n.name)
+    match rest {
+        Some(m) => println(m.name)
+        None => {}
+    }
+    let k = Node { name: "k", next: Some(Node { name: "l", next: None }) }
+    let name = k.name
+    println(name)
+    let e = Expr.Add(Expr.Neg(Expr.Neg(Expr.Num(3))), Expr.Neg(Expr.Num(1)))
+    println(eval(simplify(e)))
+    println(eval(left(Expr.Add(Expr.Num(4), Expr.Neg(Expr.Num(9))))))
+}
+--- stdout
+a
+b
+k
+2
+4
+
 === cannot assign to a let binding
 fn main() {
     let n = 1

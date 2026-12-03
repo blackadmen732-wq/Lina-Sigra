@@ -238,7 +238,7 @@ fn rewrite_block(ss: &mut Vec<Stmt>, consts: &HashMap<LocalIx, Const>, types: &[
                 }
             }
             Stmt::Eval(rv) => changed |= subst_rv(rv, consts),
-            Stmt::Drop(p) | Stmt::DropIf(_, p) => changed |= subst_place(p, consts),
+            Stmt::Drop(p) | Stmt::DropIf(_, p) | Stmt::FreeBox(p) => changed |= subst_place(p, consts),
             Stmt::Return(o) => changed |= subst_op(o, consts),
             Stmt::If(c, a, b) => {
                 changed |= subst_op(c, consts);

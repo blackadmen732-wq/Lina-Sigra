@@ -367,14 +367,25 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn scope_exit(&mut self) {
         let s = self.scopes.pop().unwrap_or_default();
         for (f, p) in s.into_iter().rev() {
-            self.emit(Stmt::DropIf(f, p));
+            let d = Self::scope_drop(f, p);
+            self.emit(d);
+        }
+    }
+    /// The drop at the end of a scope. A field with a flag of its own belongs to a local whose
+    /// fields are tracked one by one (its flag is set only then), so the whole value's drop will
+    /// not run, and a field stored in a box needs that box freed as well.
+    fn scope_drop(f: LocalIx, p: Place) -> Stmt {
+        if matches!(p.projs.as_slice(), [Proj::Field(_)]) {
+            Stmt::If(Operand::Copy(Place::local(f)), vec![Stmt::Drop(p.clone()), Stmt::FreeBox(p), Stmt::SetFlag(f, false)], vec![])
+        } else {
+            Stmt::DropIf(f, p)
         }
     }
     fn drop_scopes_from(&mut self, depth: usize) {
         let mut out = Vec::new();
         for s in self.scopes[depth..].iter().rev() {
             for (f, p) in s.iter().rev() {
-                out.push(Stmt::DropIf(*f, p.clone()));
+                out.push(Self::scope_drop(*f, p.clone()));
             }
         }
         for s in out {
@@ -990,6 +1001,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     if let Some(Some(f)) = ff.get(i as usize) {
                         self.pending.push(Stmt::SetFlag(*f, false));
                     }
+                    // the field's contents are gone; a field stored in a box of its own frees it
+                    self.pending.push(Stmt::FreeBox(Place::local(root).field(i)));
                 }
                 _ => {}
             }
@@ -1021,6 +1034,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 for (i, (_, ft)) in fs.iter().enumerate() {
                     let sub: Vec<Vec<Proj>> = moved.iter().filter(|m| matches!(m[0], Proj::Field(j) if j == i as u32)).map(|m| m[1..].to_vec()).collect();
                     self.drop_except(&base.field(i as u32), *ft, &sub, out);
+                    // a field moved out of, or dropped, here may live in a box of its own
+                    out.push(Stmt::FreeBox(base.field(i as u32)));
                 }
             }
             TyKind::Enum(vs) => {
@@ -1035,6 +1050,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                             let sub: Vec<Vec<Proj>> =
                                 moved.iter().filter(|m| matches!(m[0], Proj::VariantField(w, j) if w == v && j == i as u32)).map(|m| m[1..].to_vec()).collect();
                             self.drop_except(&base.variant_field(v, i as u32), *ft, &sub, out);
+                            out.push(Stmt::FreeBox(base.variant_field(v, i as u32)));
                         }
                     }
                     None => out.push(Stmt::Drop(base.clone())),

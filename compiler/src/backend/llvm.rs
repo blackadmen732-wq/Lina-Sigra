@@ -1054,6 +1054,34 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     self.line(format!("call void {}(ptr {})", d, a));
                 }
             }
+            Stmt::FreeBox(p) => {
+                let Some((last, base)) = p.projs.split_last() else { return };
+                let base = Place { local: p.local, projs: base.to_vec() };
+                let bt = self.place_ty(&base);
+                let (boxed, slot) = match (last, self.e.ty(bt).kind.clone()) {
+                    (Proj::Field(i), TyKind::Struct(_)) if self.e.ty(bt).boxed[0][*i as usize] => {
+                        let a = self.place_addr(&base);
+                        let lt = self.e.lty(bt);
+                        let f = self.tmp();
+                        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", f, lt, a, i));
+                        (true, f)
+                    }
+                    (Proj::VariantField(v, i), TyKind::Enum(_)) if self.e.ty(bt).boxed[*v as usize][*i as usize] => {
+                        let a = self.place_addr(&base);
+                        let lt = self.e.lty(bt);
+                        let (pl, f) = (self.tmp(), self.tmp());
+                        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", pl, lt, a));
+                        self.line(format!("{} = getelementptr %T{}.v{}, ptr {}, i32 0, i32 {}", f, bt, v, pl, i));
+                        (true, f)
+                    }
+                    _ => (false, String::new()),
+                };
+                if boxed {
+                    let b = self.tmp();
+                    self.line(format!("{} = load ptr, ptr {}", b, slot));
+                    self.line(format!("call void @sg_free(ptr {})", b));
+                }
+            }
             Stmt::SetFlag(l, b) => self.line(format!("store i1 {}, ptr %l{}", b, l)),
             Stmt::DropIf(fl, p) => {
                 let t = self.place_ty(p);

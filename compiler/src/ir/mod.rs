@@ -225,6 +225,10 @@ pub enum Stmt {
     Assign(Place, Rvalue),
     Eval(Rvalue),
     Drop(Place),
+    /// The place's last projection is a field: if that field is stored behind a pointer (a boxed
+    /// field of a recursive type), free the box, whose contents were moved out or dropped
+    /// already. Nothing for a field stored inline.
+    FreeBox(Place),
     SetFlag(LocalIx, bool),
     /// If the flag is set, drop the place and clear the flag.
     DropIf(LocalIx, Place),
@@ -379,6 +383,9 @@ fn stmts_str(out: &mut String, ss: &[Stmt], f: &IrFunc, prog: &IrProgram, ind: u
             }
             Stmt::Drop(p) => {
                 let _ = writeln!(out, "{}drop {}", pad, place_str(p, f));
+            }
+            Stmt::FreeBox(p) => {
+                let _ = writeln!(out, "{}free_box {}", pad, place_str(p, f));
             }
             Stmt::SetFlag(l, b) => {
                 let _ = writeln!(out, "{}flag %{} = {}", pad, l, b);

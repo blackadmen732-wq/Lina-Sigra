@@ -123,6 +123,13 @@ pub struct Outcome {
 
 /// Compile and run one case in `dir` (a fresh directory). Returns a failure description.
 pub fn run_case(case: &Case, dir: &Path) -> Option<String> {
+    run_case_with(case, dir, std::env::var_os("SIGRA_VALGRIND").is_some())
+}
+
+/// `run_case`, with the program run under valgrind when `valgrind` is set: any invalid read or
+/// write, or (for a program that ends normally) any leak, fails the case. A panic or `exit` ends
+/// the program without dropping what is live, so only memory errors count there.
+pub fn run_case_with(case: &Case, dir: &Path, valgrind: bool) -> Option<String> {
     let main = dir.join("main.sg");
     if let Err(e) = std::fs::write(&main, &case.source) {
         return Some(format!("cannot write source: {}", e));
@@ -170,7 +177,21 @@ pub fn run_case(case: &Case, dir: &Path) -> Option<String> {
         Err(_) => return Some("the compiler crashed during code generation".into()),
     }
     // the program runs in the case's directory, so it finds the case's files by relative paths
-    let mut child = match toolchain::spawn_fresh(Command::new(&exe).args(&case.args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())) {
+    let ends_early = case.panic.is_some() || case.exit.is_some();
+    let mut cmd = if valgrind {
+        let mut c = Command::new("valgrind");
+        c.args(["-q", "--error-exitcode=99"]);
+        if ends_early {
+            c.arg("--leak-check=no");
+        } else {
+            c.args(["--leak-check=full", "--errors-for-leak-kinds=all"]);
+        }
+        c.arg(&exe);
+        c
+    } else {
+        Command::new(&exe)
+    };
+    let mut child = match toolchain::spawn_fresh(cmd.args(&case.args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())) {
         Ok(c) => c,
         Err(e) => return Some(format!("cannot run the program: {}", e)),
     };
@@ -189,6 +210,9 @@ pub fn run_case(case: &Case, dir: &Path) -> Option<String> {
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let code = out.status.code().unwrap_or(-1);
+    if valgrind && code == 99 {
+        return Some(format!("valgrind found memory errors:\n{}", stderr));
+    }
     if let Some(p) = &case.panic {
         if code != 101 || !stderr.contains(p.as_str()) {
             return Some(format!("expected a panic containing {:?}; exit status {}, stderr:\n{}stdout:\n{}", p, code, stderr, stdout));
@@ -208,8 +232,13 @@ pub fn run_case(case: &Case, dir: &Path) -> Option<String> {
     None
 }
 
-/// Run every case of every suite file in parallel.
+/// Run every case of every suite file in parallel (under valgrind if SIGRA_VALGRIND is set).
 pub fn run_suites(files: &[PathBuf], filter: Option<&str>) -> Result<Vec<Outcome>, String> {
+    run_suites_with(files, filter, std::env::var_os("SIGRA_VALGRIND").is_some())
+}
+
+/// `run_suites`, choosing whether the programs run under valgrind.
+pub fn run_suites_with(files: &[PathBuf], filter: Option<&str>, valgrind: bool) -> Result<Vec<Outcome>, String> {
     let mut cases = Vec::new();
     for f in files {
         cases.extend(parse_suite(f)?);
@@ -217,7 +246,7 @@ pub fn run_suites(files: &[PathBuf], filter: Option<&str>) -> Result<Vec<Outcome
     if let Some(flt) = filter {
         cases.retain(|c| c.name.contains(flt) || c.file.contains(flt));
     }
-    let root = std::env::temp_dir().join(format!("sigra-conformance-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("sigra-conformance-{}{}", std::process::id(), if valgrind { "-valgrind" } else { "" }));
     let _ = std::fs::create_dir_all(&root);
     // build the runtime once before the workers start
     toolchain::runtime_object()?;
@@ -234,7 +263,7 @@ pub fn run_suites(files: &[PathBuf], filter: Option<&str>) -> Result<Vec<Outcome
                 let c2 = case.clone();
                 let failure = std::thread::Builder::new()
                     .stack_size(256 << 20)
-                    .spawn(move || run_case(&c2, &dir))
+                    .spawn(move || run_case_with(&c2, &dir, valgrind))
                     .ok()
                     .and_then(|h| h.join().ok())
                     .unwrap_or_else(|| Some("the test runner crashed".into()));
