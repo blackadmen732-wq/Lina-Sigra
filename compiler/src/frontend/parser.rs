@@ -564,6 +564,20 @@ impl<'a> Parser<'a> {
 
     fn param(&mut self) -> PResult<Param> {
         let lo = self.span();
+        if self.at(&Tok::Amp) && (self.peek_at(1) == &Tok::SelfValue || (self.peek_at(1) == &Tok::Mut && self.peek_at(2) == &Tok::SelfValue)) {
+            // Rust's `&self` and `&mut self`
+            let (amp, is_mut) = self.skip_reference().unwrap();
+            let d = if is_mut {
+                Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("a method that changes its value takes `mut self`").fix(amp, "mut ", "write `mut self`")
+            } else {
+                Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("`self` is borrowed already; a method that changes it takes `mut self`").fix(amp, "", "remove the `&`")
+            };
+            self.err(d);
+            let id = self.new_id();
+            let span = self.bump().span;
+            let mode = if is_mut { ParamMode::Mut } else { ParamMode::Borrow };
+            return Ok(Param { id, mode, name: Ident { name: "self".into(), span }, ty: None, span: self.from(lo) });
+        }
         let mode = if self.eat(&Tok::Mut) {
             ParamMode::Mut
         } else if self.eat(&Tok::Own) {
@@ -929,7 +943,11 @@ impl<'a> Parser<'a> {
                 self.bump();
                 if self.at(&Tok::LParen) || (matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Comma) {
                     // `for (k, v) in m`, `for i, x in enumerate(xs)`
-                    self.err(Diagnostic::error("E0201", self.span(), "a `for` loop binds one name").label("a pattern of several names").help("Sigra has no tuples: to walk a map, `for k in m.keys()` and read `m[k]`; to know the position, `for i in 0..xs.len()` and read `xs[i]`"));
+                    let mut d = Diagnostic::error("E0201", self.span(), "a `for` loop binds one name").label("a pattern of several names").help("Sigra has no tuples: to walk a map, `for k in m.keys()` and read `m[k]`; to know the position, `for i in 0..xs.len()` and read `xs[i]`");
+                    if let Some((whole, text)) = self.enumerate_loop() {
+                        d = d.fix(whole, text, "loop over the positions and read each element");
+                    }
+                    self.err(d);
                     return Err(());
                 }
                 let var = self.ident()?;
@@ -1118,9 +1136,103 @@ impl<'a> Parser<'a> {
                     let span = e.span.to(q);
                     e = self.mk(ExprKind::Try(Box::new(e)), span);
                 }
+                Tok::As if matches!(self.peek_at(1), Tok::Ident(_)) => {
+                    // Rust's cast, `n as f64`: Sigra converts with a method
+                    self.bump();
+                    let target = self.ident()?;
+                    let cast = Span::new(self.file, e.span.hi, target.span.hi);
+                    let method = match target.name.as_str() {
+                        // the same targets as the type-name fixes (`i32` and `u64` are `Int` there)
+                        "f64" | "f32" | "Float" | "float" | "double" => Some("to_float"),
+                        "i64" | "i32" | "u64" | "isize" | "usize" | "Int" | "int" | "long" => Some("to_int"),
+                        "i8" | "Int8" => Some("to_int8"),
+                        "i16" | "Int16" => Some("to_int16"),
+                        "Int32" => Some("to_int32"),
+                        "u8" | "UInt8" => Some("to_uint8"),
+                        "u16" | "UInt16" => Some("to_uint16"),
+                        "u32" | "UInt32" => Some("to_uint32"),
+                        "UInt64" => Some("to_uint64"),
+                        "Float32" => Some("to_float32"),
+                        _ => None,
+                    };
+                    let mut d = Diagnostic::error("E0201", cast, "Sigra has no `as` casts").help("numbers convert with checked methods: `n.to_float()`, `x.to_int()`, `n.to_uint8()` (§3.6)");
+                    if let Some(m) = method {
+                        d = d.fix(cast, format!(".{}()", m), format!("use `.{}()`", m));
+                    }
+                    self.err(d);
+                }
                 _ => return Ok(e),
             }
         }
+    }
+
+    /// For `for (i, x) in xs.iter().enumerate() {` (Rust) or `for i, x in enumerate(xs) {` (Python),
+    /// the text of `for i in 0..xs.len() {` followed by `let x = xs[i]` on the next line, and the
+    /// span it replaces (from `for`'s pattern to the `{`). Only when `xs` is a plain name or field
+    /// path, so reading it again is the same value.
+    fn enumerate_loop(&self) -> Option<(Span, String)> {
+        let mut k = self.pos;
+        let tok = |k: usize| &self.toks[k.min(self.toks.len() - 1)].tok;
+        let paren = tok(k) == &Tok::LParen;
+        if paren {
+            k += 1;
+        }
+        let (Tok::Ident(i), Tok::Comma, Tok::Ident(x)) = (tok(k), tok(k + 1), tok(k + 2)) else { return None };
+        k += 3;
+        if paren {
+            if tok(k) != &Tok::RParen {
+                return None;
+            }
+            k += 1;
+        }
+        if tok(k) != &Tok::In {
+            return None;
+        }
+        k += 1;
+        // the list: `enumerate(path)` or `path[.iter()].enumerate()`
+        let python = matches!(tok(k), Tok::Ident(n) if n == "enumerate") && tok(k + 1) == &Tok::LParen;
+        if python {
+            k += 2;
+        }
+        let lo = k;
+        let mut hi = k;
+        while matches!(tok(hi), Tok::Ident(_) | Tok::SelfValue) {
+            let is_call = matches!(tok(hi + 1), Tok::Dot) && matches!(tok(hi + 2), Tok::Ident(n) if matches!(n.as_str(), "iter" | "enumerate" | "into_iter"));
+            if is_call || tok(hi + 1) != &Tok::Dot {
+                hi += 1;
+                break;
+            }
+            hi += 2;
+        }
+        if hi == lo {
+            return None;
+        }
+        let mut j = hi;
+        if python {
+            if tok(j) != &Tok::RParen {
+                return None;
+            }
+            j += 1;
+        } else {
+            for m in ["iter", "enumerate"] {
+                let here = matches!(tok(j), Tok::Dot) && matches!(tok(j + 1), Tok::Ident(n) if n == m) && tok(j + 2) == &Tok::LParen && tok(j + 3) == &Tok::RParen;
+                if here {
+                    j += 4;
+                } else if m == "enumerate" {
+                    return None;
+                }
+            }
+        }
+        if tok(j) != &Tok::LBrace {
+            return None;
+        }
+        let list = &self.text[self.toks[lo].span.lo as usize..self.toks[hi - 1].span.hi as usize];
+        // the indentation of the `for` line, plus one level, for the new `let`
+        let for_lo = self.toks[self.pos - 1].span.lo as usize;
+        let line_start = self.text[..for_lo].rfind('\n').map_or(0, |p| p + 1);
+        let indent: String = self.text[line_start..for_lo].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let whole = Span::new(self.file, self.toks[self.pos].span.lo, self.toks[j].span.hi);
+        Some((whole, format!("{} in 0..{}.len() {{\n{}    let {} = {}[{}]", i, list, indent, x, list, i)))
     }
 
     fn call_args(&mut self) -> PResult<Vec<Arg>> {

@@ -1,0 +1,20 @@
+struct Item {
+    name: String,
+    price: f64,
+    qty: i32,
+}
+
+impl Item {
+    fn total(&self) -> f64 {
+        self.price * self.qty as f64
+    }
+}
+
+fn main() uses console {
+    let items = vec![Item { name: "pen".to_string(), price: 1.5, qty: 4 }, Item { name: "book".to_string(), price: 12.0, qty: 1 }]
+    let mut sum = 0.0
+    for it in &items {
+        sum += it.total()
+    }
+    println(f"{sum:.2}")
+}

@@ -2540,6 +2540,38 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 }
                 self.option(dest, &ok, &r, T_INT)
             }
+            B::ListMin | B::ListMax => {
+                let el = tys[0];
+                let l = self.arg_ptr(&args[0], T_UNIT);
+                let g = self.e.need(Glue::Cmp, el);
+                let sz = self.e.size(el).max(1);
+                self.e.declare("declare i64 @sg_list_extreme(ptr, i64, ptr, i32)".into());
+                let i = self.tmp();
+                self.line(format!("{} = call i64 @sg_list_extreme(ptr {}, i64 {}, ptr {}, i32 {})", i, l, sz, g, (b == B::ListMax) as i32));
+                let ok = self.tmp();
+                self.line(format!("{} = icmp sge i64 {}, 0", ok, i));
+                let elt = self.e.lty(el);
+                let slot = self.alloca(&elt);
+                let (some, done) = (self.bb(), self.bb());
+                self.line(format!("br i1 {}, label %{}, label %{}", ok, some, done));
+                self.start(&some);
+                let (data, _, _) = self.list_parts(&l);
+                let a = self.tmp();
+                self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, data, i));
+                if self.e.ty(el).needs_drop {
+                    let c = self.e.need(Glue::Clone, el);
+                    self.line(format!("call void {}(ptr {}, ptr {})", c, slot, a));
+                } else {
+                    let v = self.tmp();
+                    self.line(format!("{} = load {}, ptr {}", v, elt, a));
+                    self.line(format!("store {} {}, ptr {}", elt, v, slot));
+                }
+                self.line(format!("br label %{}", done));
+                self.start(&done);
+                let v = self.tmp();
+                self.line(format!("{} = load {}, ptr {}", v, elt, slot));
+                self.option(dest, &ok, &v, el)
+            }
             B::ListMap | B::ListFilter => {
                 let el = tys[0];
                 let l = self.arg_ptr(&args[0], T_UNIT);

@@ -1,0 +1,9 @@
+fn main() uses console {
+    var xs: List<Int> = []
+    while let Some(line) = read_line() {
+        xs.push(line.trim().parse_int().unwrap())
+    }
+    let lo = xs.iter().min().unwrap()
+    let hi = xs.iter().max().unwrap()
+    println(f"{lo} {hi}")
+}

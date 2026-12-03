@@ -864,3 +864,36 @@ fn main() uses console {
     println([1, 2].map(shout))
 }
 --- error E0417
+
+=== min and max of a list
+fn main() uses console {
+    let xs = [4, -2, 9, 9, 0]
+    println(xs.min())
+    println(xs.max())
+    let words = ["pear", "apple", "fig"]
+    println(words.min().unwrap())
+    println(words.max().unwrap())
+    println(words.len())
+    let none: List<String> = []
+    println(none.min().is_none())
+    println(none.max().is_none())
+    println([2.5, -1.0].min().unwrap())
+}
+--- stdout
+Some(-2)
+Some(9)
+apple
+pear
+3
+true
+true
+-1.0
+
+=== min needs ordered elements
+struct P { x: Int }
+
+fn main() uses console {
+    let ps = [P { x: 1 }]
+    println(ps.min().is_some())
+}
+--- error E0409

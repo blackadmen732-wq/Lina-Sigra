@@ -97,6 +97,14 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("maxline", "ab\nabcd\nx\n", "abcd\n"),
         // round 6: sorting records by a field, written as the closure error's help says
         ("grades", "ann,95\nbob,70\ncid,88\ndee,95\n", "ann 95 A\ndee 95 A\ncid 88 B\nbob 70 C\naverage 87\n"),
+        // round 8: Python's `strip`/`upper`/`startswith`, Rust's `parse::<i64>()`, `iter().min()`,
+        // `&self`, `vec![...]`, `as f64`, `for (i, x) in xs.iter().enumerate()`
+        ("upper", " hello \n\nworld\n", "HELLO\nWORLD\n"),
+        ("sum_lines", "3\nx\n4\n", "7\n"),
+        ("minmax", "5\n2\n9\n", "2 9\n"),
+        ("cart", "", "18.00\n"),
+        ("numbered", "a\nb\n", "1: a\n2: b\n"),
+        ("errcount", "# error\nERROR x\nok\nan error\n", "2\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

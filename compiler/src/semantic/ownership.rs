@@ -422,11 +422,15 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if p.path.contains(&Proj::Index) {
-                    self.err(
-                        Diagnostic::error("E0502", span, "cannot move a value out of a list element")
-                            .label(format!("this is a `{}`, which would be moved", self.prog.display(&ty, self.generics)))
-                            .help("clone it (`xs[i].clone()`), or take it out with `xs.remove(i)` or `xs.pop()`"),
-                    );
+                    let mut d = Diagnostic::error("E0502", span, "cannot move a value out of a list element")
+                        .label(format!("this is a `{}`, which would be moved", self.prog.display(&ty, self.generics)))
+                        .help("clone it (`xs[i].clone()`), or take it out with `xs.remove(i)` or `xs.pop()`");
+                    let unclonable = matches!(ty, Ty::Param(g) if !self.generics.get(g as usize).is_some_and(|g| g.bounds.contains(Bounds::CLONE)));
+                    if !unclonable {
+                        let (at, text) = self.clone_at(span);
+                        d = d.fix(at, text, "clone the element");
+                    }
+                    self.err(d);
                     return;
                 }
                 match class {

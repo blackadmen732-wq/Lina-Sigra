@@ -1376,6 +1376,17 @@ void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
     }
 }
 
+// `xs.min()` / `xs.max()`: the index of the first smallest / largest element, or -1 when empty.
+int64_t sg_list_extreme(const sg_list *l, int64_t esize, sg_cmp_fn cmp, int32_t want_max) {
+    if (l->len == 0) return -1;
+    int64_t best = 0;
+    for (int64_t i = 1; i < l->len; i++) {
+        int32_t c = cmp(l->ptr + i * esize, l->ptr + best * esize);
+        if (want_max ? c > 0 : c < 0) best = i;
+    }
+    return best;
+}
+
 // `xs.map(f)`: a new list of f applied to each element, in order. The adapter, written by the
 // compiler for the two element types, calls the Sigra function and stores its result.
 void sg_list_map(sg_list *out, const sg_list *in, int64_t isize, int64_t osize, void (*adapter)(void *, const void *, void *), void *f) {

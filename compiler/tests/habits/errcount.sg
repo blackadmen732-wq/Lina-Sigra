@@ -1,0 +1,12 @@
+fn main() uses console {
+    var count = 0
+    while let Some(line) = read_line() {
+        if line.startswith("#") {
+            continue
+        }
+        if line.to_lowercase().contains("error") {
+            count += 1
+        }
+    }
+    println(count)
+}

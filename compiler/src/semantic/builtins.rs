@@ -95,6 +95,8 @@ pub enum Builtin {
     ListSum,
     ListSortBy,
     ListMap,
+    ListMin,
+    ListMax,
     ListFilter,
     ListSort,
     ListSwap,
@@ -402,6 +404,11 @@ pub fn register(prog: &mut Program) {
     def(prog, "index_of", l, vec![g("T", Bounds::EQ)], 1, Some(Borrow), vec![("value", Borrow, t())], oi, &[], B::ListIndexOf);
     def(prog, "reverse", l, lt(), 1, Some(Mut), vec![], Ty::Unit, &[], B::ListReverse);
     def(prog, "sort", l, vec![g("T", Bounds::ORD)], 1, Some(Mut), vec![], Ty::Unit, &[], B::ListSort);
+    // min() / max(): a copy of the first smallest / largest element by the order `sort` uses;
+    // None for an empty list
+    let oc = opt(prog, t());
+    def(prog, "min", l, vec![g("T", Bounds::ORD.union(Bounds::CLONE))], 1, Some(Borrow), vec![], oc.clone(), &[], B::ListMin);
+    def(prog, "max", l, vec![g("T", Bounds::ORD.union(Bounds::CLONE))], 1, Some(Borrow), vec![], oc, &[], B::ListMax);
     def(prog, "swap", l, lt(), 1, Some(Mut), vec![("i", Borrow, Ty::Int), ("j", Borrow, Ty::Int)], Ty::Unit, &[], B::ListSwap);
     def(prog, "join", l, lt(), 1, Some(Borrow), vec![("separator", Borrow, Ty::Str)], Ty::Str, &[], B::ListJoin);
     def(prog, "sum", l, lt(), 1, Some(Borrow), vec![], t(), &[], B::ListSum);

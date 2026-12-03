@@ -852,6 +852,64 @@ impl<'a> Lexer<'a> {
     fn punct(&mut self) {
         let lo = self.pos;
         let (c0, c1, c2) = (self.peek(0), self.peek(1), self.peek(2));
+        if (c0, c1, c2) == (b':', b':', b'<') {
+            // Rust's turbofish: `s.parse::<i64>()`, `Vec::<Int>::new()`
+            let mut depth = 0;
+            let mut end = lo + 2;
+            while end < self.end && !matches!(self.text.as_bytes()[end], b'\n' | b'(' | b')' | b'{' | b'}') {
+                match self.text.as_bytes()[end] {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            if depth == 0 {
+                let ty = self.text[lo + 3..end - 1].trim().to_string();
+                let parse = match self.out.last() {
+                    Some(Token { tok: Tok::Ident(n), span, .. }) if n == "parse" => Some(*span),
+                    _ => None,
+                };
+                let target = match ty.as_str() {
+                    "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" | "usize" | "isize" | "Int" | "int" => Some("parse_int"),
+                    "f64" | "f32" | "Float" | "float" => Some("parse_float"),
+                    _ => None,
+                };
+                let mut d = self.error("E0101", lo, end, "Sigra has no `::<T>` type arguments on calls").help("the type comes from the method or from the variable's declared type: `s.parse_int()`, `let xs: List<Int> = List.new()`");
+                d = match (parse, target) {
+                    (Some(p), Some(t)) => d.fix(Span::new(self.file, p.lo, end as u32), t, format!("use `{}`", t)),
+                    _ => d.fix(self.span(lo, end), "", "remove the type arguments"),
+                };
+                self.diags.push(d);
+                self.pos = end;
+                return;
+            }
+        }
+        if c0 == b'!' && (c1 == b'[' || c1 == b'(') {
+            // a Rust macro call: `vec![1, 2]`, `println!("{}", x)`
+            if let Some(Token { tok: Tok::Ident(n), span, .. }) = self.out.last() {
+                let (n, span) = (n.clone(), *span);
+                let known = matches!(n.as_str(), "vec" | "println" | "print" | "panic" | "assert" | "format");
+                if known && span.hi as usize == lo {
+                    let d = if n == "vec" {
+                        self.error("E0101", span.lo as usize, lo + 1, "Sigra has no macros").help("a list is written `[1, 2, 3]`").fix(Span::new(self.file, span.lo, lo as u32 + 1), "", "write the list literal")
+                    } else if n == "format" {
+                        self.error("E0101", lo, lo + 1, "Sigra has no macros").help("build a string with an f-string: `f\"x = {x}\"`")
+                    } else {
+                        self.error("E0101", lo, lo + 1, "Sigra has no macros").help(format!("`{}` is a function: `{}(...)`", n, n)).fix(self.span(lo, lo + 1), "", "remove the `!`")
+                    };
+                    self.diags.push(d);
+                    if n == "vec" {
+                        self.out.pop();
+                    }
+                    self.pos += 1;
+                    return;
+                }
+            }
+        }
         if (c0, c1) == (b':', b':') {
             // Rust and C++ paths: `Map::new()`, `Shape::Circle`, `std::time`
             let d = self.error("E0101", lo, lo + 2, "unexpected `::`").help("Sigra writes paths with `.`: `Map.new()`, `Shape.Circle`, `std.time`").fix(self.span(lo, lo + 2), ".", "use `.`");

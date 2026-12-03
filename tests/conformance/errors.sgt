@@ -725,3 +725,67 @@ fn main() uses console {
     }
 }
 --- error E0413
+
+=== Rust's turbofish on parse
+fn main() uses console {
+    let n = "5".parse::<i64>().unwrap_or(0)
+    println(n)
+}
+--- error E0101
+
+=== a Rust vec! macro
+fn main() uses console {
+    let xs = vec![1, 2]
+    println(xs)
+}
+--- error E0101
+
+=== a Rust println! macro
+fn main() uses console {
+    println!("hi")
+}
+--- error E0101
+
+=== &self in a method
+struct C { n: Int }
+
+impl C {
+    fn get(&self) -> Int {
+        self.n
+    }
+}
+
+fn main() uses console {
+    println(C { n: 1 }.get())
+}
+--- error E0203
+
+=== an as cast
+fn main() uses console {
+    let n = 3
+    println(n as f64)
+}
+--- error E0201
+
+=== a Python method name
+fn main() uses console {
+    println(" a ".strip())
+}
+--- error E0305
+
+=== moving a string out of a list
+fn main() uses console {
+    let xs = ["a"]
+    let s = xs[0]
+    println(s)
+}
+--- error E0502
+
+=== a Python enumerate loop
+fn main() uses console {
+    let xs = ["a", "b"]
+    for i, x in enumerate(xs) {
+        println(x)
+    }
+}
+--- error E0201

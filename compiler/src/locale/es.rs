@@ -79,6 +79,9 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     // lexical
     ("E0101", "unexpected character `{}`", "carácter inesperado `{}`"),
     ("E0101", "unexpected `::`", "`::` inesperado"),
+    ("E0101", "Sigra has no `::<T>` type arguments on calls", "Sigra no tiene argumentos de tipo `::<T>` en las llamadas"),
+    ("E0101", "Sigra has no macros", "Sigra no tiene macros"),
+    ("E0201", "Sigra has no `as` casts", "Sigra no tiene conversiones con `as`"),
     ("E0102", "unterminated f-string", "f-string sin cerrar"),
     ("E0102", "unterminated string literal", "literal de cadena sin cerrar"),
     ("E0103", "a string cannot end with `\\`", "una cadena no puede terminar en `\\`"),
@@ -333,6 +336,23 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 8
+    ("`self` is borrowed already; a method that changes it takes `mut self`", "`self` ya está prestado; un método que lo cambia toma `mut self`"),
+    ("a method that changes its value takes `mut self`", "un método que cambia su valor toma `mut self`"),
+    ("write `mut self`", "escribe `mut self`"),
+    ("the type comes from the method or from the variable's declared type: `s.parse_int()`, `let xs: List<Int> = List.new()`", "el tipo viene del método o del tipo declarado de la variable: `s.parse_int()`, `let xs: List<Int> = List.new()`"),
+    ("remove the type arguments", "quita los argumentos de tipo"),
+    ("a list is written `[1, 2, 3]`", "una lista se escribe `[1, 2, 3]`"),
+    ("write the list literal", "escribe el literal de lista"),
+    ("build a string with an f-string: `f\"x = {x}\"`", "construye una cadena con una f-string: `f\"x = {x}\"`"),
+    ("`{}` is a function: `{}(...)`", "`{}` es una función: `{}(...)`"),
+    ("remove the `!`", "quita el `!`"),
+    ("numbers convert with checked methods: `n.to_float()`, `x.to_int()`, `n.to_uint8()` (§3.6)", "los números se convierten con métodos comprobados: `n.to_float()`, `x.to_int()`, `n.to_uint8()` (§3.6)"),
+    ("use `.{}()`", "usa `.{}()`"),
+    ("Sigra calls it `{}`", "en Sigra se llama `{}`"),
+    ("loop over the positions and read each element", "recorre las posiciones y lee cada elemento"),
+    ("clone the element", "clona el elemento"),
+    ("the type is `{}`: `{}.new()`", "el tipo es `{}`: `{}.new()`"),
     ("a function is a value when it is a plain, non-generic function without effects (§3.7)", "una función es un valor cuando es simple, no genérica y sin efectos (§3.7)"),
     ("a function value borrows its arguments; `mut` is not allowed", "un valor de función toma prestados sus argumentos; no se permite `mut`"),
     ("use `{}` before the assignment, or clone it first: `let copy = {}.clone()`", "usa `{}` antes de la asignación, o clónalo antes: `let copy = {}.clone()`"),

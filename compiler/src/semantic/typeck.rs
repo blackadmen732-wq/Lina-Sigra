@@ -1083,6 +1083,9 @@ impl<'a> FnChecker<'a> {
             d = d.help("`result` names the return value, so it is only available in `ensures` clauses");
         } else if let Some(s) = suggest_name(name, cands.iter().map(|s| s.as_str())) {
             d = d.help(format!("did you mean `{}`?", s)).fix(span, s, "use the similar name");
+        } else if let Some(t) = collection_type_name(name) {
+            // `Vec::new()` after the `::` fix, `HashMap.new()`
+            d = d.help(format!("the type is `{}`: `{}.new()`", t, t)).fix(span, t, format!("use `{}`", t));
         } else if matches!(name, "null" | "nil" | "None_" | "undefined") {
             d = d.help("Sigra has no null; use `Option`: `None` or `Some(value)`");
         } else if matches!(name, "True" | "False") {
@@ -1747,6 +1750,9 @@ impl<'a> FnChecker<'a> {
                             // a String is bytes; its one-character pieces are `split("")`
                             let call = Span::new(e.span.file, method.span.lo, e.span.hi);
                             d = d.help("a `String` is a sequence of bytes: `s.split(\"\")` gives its one-byte pieces as strings, and `s.byte(i)` the byte at `i` as an `Int`").fix(call, "split(\"\")", "split it into one-byte strings");
+                        } else if let Some(s) = method_synonym(&method.name).filter(|s| cands.iter().any(|c| c == s)) {
+                            // the same method under the name another language gives it
+                            d = d.help(format!("Sigra calls it `{}`", s)).fix(method.span, s, format!("use `{}`", s));
                         } else if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
                             d = d.help(format!("did you mean `{}`?", s)).fix(method.span, s, "use the similar method");
                         } else if (method.name == "length" || method.name == "size" || method.name == "count") && args.is_empty() && cands.iter().any(|c| c == "len") {
@@ -2188,4 +2194,34 @@ fn is_num_lit(e: &Expr) -> bool {
         ExprKind::Unary { op: UnOp::Neg, expr } => is_num_lit(expr),
         _ => false,
     }
+}
+
+/// The Sigra name of a method that other languages call `name`: Python's `strip` and `upper`,
+/// JavaScript's `toUpperCase`, Rust's `to_uppercase` and `to_owned`. The caller checks that the
+/// receiver has the method.
+fn method_synonym(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "strip" | "trim_whitespace" => "trim",
+        "upper" | "to_uppercase" | "toUpperCase" | "uppercase" | "upcase" => "to_upper",
+        "lower" | "to_lowercase" | "toLowerCase" | "lowercase" | "downcase" => "to_lower",
+        "startswith" | "startsWith" | "has_prefix" => "starts_with",
+        "endswith" | "endsWith" | "has_suffix" => "ends_with",
+        "includes" | "has" => "contains",
+        "to_owned" | "copy" | "deepcopy" => "clone",
+        "indexOf" | "position" => "index_of",
+        "splitlines" => "lines",
+        "isEmpty" | "empty" => "is_empty",
+        _ => return None,
+    })
+}
+
+/// Sigra's collection type for another language's name of it (the same names as the type-name
+/// fixes in `collect`), for `Vec.new()` written as a value.
+fn collection_type_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Vec" | "VecDeque" | "ArrayList" | "vector" | "Array" => "List",
+        "HashMap" | "BTreeMap" | "Dict" | "unordered_map" | "Dictionary" => "Map",
+        "HashSet" | "BTreeSet" | "unordered_set" => "Set",
+        _ => return None,
+    })
 }

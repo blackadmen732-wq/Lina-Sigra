@@ -1,0 +1,9 @@
+fn main() uses console {
+    var lines: List<String> = []
+    while let Some(line) = read_line() {
+        lines.push(line)
+    }
+    for (i, l) in lines.iter().enumerate() {
+        println(f"{i + 1}: {l}")
+    }
+}

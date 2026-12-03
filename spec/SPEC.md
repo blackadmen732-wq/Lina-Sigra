@@ -806,7 +806,9 @@ buffer geometrically, so building text with `push` and `+=` takes linear time.
 `contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sum()` (`List<Int>` or
 `List<Float>` only; `0` for an empty list; an `Int` sum panics on overflow like `+`) *(0.4)*, `sort()` (`T: Ord`;
 stable: equal elements keep their order; floats ascend by `<`, so `0.0` and `-0.0` are equal, and
-every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only),
+every `NaN` goes after all numbers), `min() -> Option<T>` and `max() -> Option<T>` (`T: Ord`; a copy
+of the first smallest or largest element by the order `sort()` uses; `None` for an empty list)
+*(0.4)*, `join(sep) -> String` (`List<String>` only),
 `sort_by(before: fn(T, T) -> Bool)` (`mut self`; a stable sort in which `a` goes ahead of `b`
 when `before(a, b)` is true; elements it does not order keep their order; §3.7) *(0.4)*,
 `map(f: fn(T) -> U) -> List<U>` (a new list of `f(x)` for each element, in order) *(0.4)*,
