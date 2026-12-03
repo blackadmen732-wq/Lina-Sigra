@@ -63,6 +63,11 @@
           ]
         },
         {
+          "comment": "a character literal: one ASCII character or escape, an Int",
+          "name": "constant.character.sigra",
+          "match": "'(?:[^'\\\\]|\\\\(?:[nrt0\\\\\"']|u\\{[0-9A-Fa-f]{1,6}\\}))'"
+        },
+        {
           "name": "string.quoted.double.sigra",
           "begin": "\"",
           "end": "\"",

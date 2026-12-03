@@ -112,6 +112,12 @@ ordinary names.
 - **Booleans**: `true`, `false`.
 - **Strings**: `"..."` on one line (E0102 otherwise). Escapes: `\n \r \t \0 \\ \" \'` and
   `\u{X}` with 1 to 6 hex digits naming a Unicode scalar value. Anything else after `\` is E0103.
+- **Characters** *(0.4)*: one ASCII character or escape in single quotes, such as `'a'`, `'#'`,
+  `'\n'` or `'\''`, is an integer literal whose value is that character's byte (`'A'` is `65`), so
+  it compares with `String.byte(i)` and goes to `push_byte`. Its type is inferred like any integer
+  literal. An empty literal, a character outside ASCII, or more than one character is E0107; more
+  than one character in single quotes is read as a string written with the wrong quotes, with a fix
+  to double quotes.
 - **Format strings**: `f"..."` interpolates expressions in braces: `{expr}` (display form),
   `{expr:?}` (debug form, §12.4) and `{expr:.N}` (a `Float` or `Float32` with N decimals,
   0 ≤ N ≤ 17; E0414 for other types). `{{` and `}}` are literal braces. Unbalanced braces or other specifications are
@@ -737,8 +743,10 @@ A `String` is a sequence of bytes. String literals are UTF-8; methods work on by
 `len()` (bytes), `is_empty()`, `byte(i) -> Int` (panics out of range), `slice(a, b) -> String`
 (bytes `a` to `b`, panics if `0 <= a <= b <= len()` does not hold), `contains(s)`,
 `starts_with(s)`, `ends_with(s)`, `find(s) -> Option<Int>`, `split(sep) -> List<String>` (an empty
-separator splits into single bytes), `lines() -> List<String>` (splits on `\n`, drops a trailing
-`\r`, no final empty line), `trim()`, `to_upper()`, `to_lower()`, `repeat(n)`,
+separator splits into single bytes), `split_whitespace() -> List<String>` (the words: the runs
+of bytes between ASCII spaces, tabs, line breaks, `\v` and `\f`, never an empty string) *(0.4)*,
+`lines() -> List<String>` (splits on `\n`, drops a trailing `\r`, no final empty line), `trim()`,
+`to_upper()`, `to_lower()`, `repeat(n)`,
 `parse_int() -> Option<Int>` (an optional sign, then digits, with a single `_` allowed between
 two digits; no spaces; `None` on overflow), `parse_float() -> Option<Float>` (an optional sign,
 then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `.5`, `1.` or
@@ -1084,6 +1092,7 @@ every independent error it finds, and never crashes on invalid input.
 | E0104 | invalid number literal |
 | E0105 | unterminated block comment |
 | E0106 | invalid format string |
+| E0107 | invalid character literal |
 | E0201 | unexpected token |
 | E0202 | expected expression |
 | E0203 | expected type |

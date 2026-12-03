@@ -16,7 +16,7 @@ fn main() uses console {
         i += 1
     }
     while let Some(line) = read_line() {
-        let parts = line.split(" ")
+        let parts = line.split_whitespace()
         let a = parts[0].parse_int().unwrap()
         let b = parts[1].parse_int().unwrap()
         var count = 0

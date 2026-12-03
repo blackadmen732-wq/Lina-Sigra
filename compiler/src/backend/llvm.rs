@@ -2210,12 +2210,14 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = icmp sge i64 {}, 0", ok, x));
                 self.option(dest, &ok, &x, T_INT)
             }
-            B::StrSplit | B::StrLines => {
+            B::StrSplit | B::StrLines | B::StrSplitWhitespace => {
                 let s = self.arg_ptr(&args[0], T_STR);
                 let out = self.alloca("%List");
                 if b == B::StrSplit {
                     let sep = self.arg_ptr(&args[1], T_STR);
                     self.line(format!("call void @sg_str_split(ptr {}, ptr {}, ptr {})", out, s, sep));
+                } else if b == B::StrSplitWhitespace {
+                    self.line(format!("call void @sg_str_split_whitespace(ptr {}, ptr {})", out, s));
                 } else {
                     self.line(format!("call void @sg_str_lines(ptr {}, ptr {})", out, s));
                 }
@@ -3193,6 +3195,7 @@ declare i8 @sg_str_ends_with(ptr, ptr)
 declare i64 @sg_str_find(ptr, ptr)
 declare void @sg_str_split(ptr, ptr, ptr)
 declare void @sg_str_lines(ptr, ptr)
+declare void @sg_str_split_whitespace(ptr, ptr)
 declare void @sg_str_trim(ptr, ptr)
 declare void @sg_str_to_upper(ptr, ptr)
 declare void @sg_str_to_lower(ptr, ptr)

@@ -8,7 +8,7 @@ fn is_number(tok: String) -> Bool {
     }
     for i in start..tok.len() {
         let c = tok.byte(i)
-        if c < 48 || c > 57 {
+        if c < '0' || c > '9' {
             return false
         }
     }
@@ -17,10 +17,7 @@ fn is_number(tok: String) -> Bool {
 
 fn evaluate(line: String) -> Option<Int> {
     var stack: List<Int> = []
-    for tok in line.split(" ") {
-        if tok.is_empty() {
-            continue
-        }
+    for tok in line.split_whitespace() {
         if is_number(tok) {
             stack.push(tok.parse_int()?)
         } else if tok == "+" || tok == "-" || tok == "*" || tok == "/" {

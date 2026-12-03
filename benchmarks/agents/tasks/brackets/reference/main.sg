@@ -2,10 +2,10 @@ fn balanced(line: String) -> Bool {
     var stack: List<Int> = []
     for i in 0..line.len() {
         let c = line.byte(i)
-        if c == 40 || c == 91 || c == 123 {
+        if c == '(' || c == '[' || c == '{' {
             stack.push(c)
-        } else if c == 41 || c == 93 || c == 125 {
-            let open = if c == 41 { 40 } else if c == 93 { 91 } else { 123 }
+        } else if c == ')' || c == ']' || c == '}' {
+            let open = if c == ')' { '(' } else if c == ']' { '[' } else { '{' }
             match stack.pop() {
                 Some(top) => {
                     if top != open {

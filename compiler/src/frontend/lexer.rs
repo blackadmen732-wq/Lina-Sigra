@@ -364,6 +364,7 @@ impl<'a> Lexer<'a> {
                     let s = self.string();
                     self.push(Tok::Str(s), lo);
                 }
+                b'\'' => self.char_literal(),
                 b'f' if self.peek(1) == b'"' && !self.ident_char_before() => self.fstring(),
                 c if c == b'_' || c.is_ascii_alphabetic() => self.ident(),
                 _ => self.punct(),
@@ -601,6 +602,68 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Reads a character literal such as `'a'` or `'\n'`; `self.pos` is at the opening quote. It
+    /// holds one ASCII character, and its value is that character's byte, an `Int`. Text in single
+    /// quotes that is longer is a string written with the wrong quotes: that is an error with a
+    /// fix, and the token is read as the string, so the rest of the line still checks.
+    fn char_literal(&mut self) {
+        let lo = self.pos;
+        let close = self.src[lo + 1..self.end].iter().position(|&c| c == b'\n').map_or(self.end, |n| lo + 1 + n);
+        // the first unescaped closing quote on this line
+        let mut i = lo + 1;
+        let mut end = None;
+        while i < close {
+            match self.src[i] {
+                b'\\' => i += 2,
+                b'\'' => {
+                    end = Some(i);
+                    break;
+                }
+                _ => i += 1,
+            }
+        }
+        let Some(end) = end else {
+            self.pos = close;
+            let d = self.error("E0107", lo, close, "unterminated character literal").help("a character literal is one character in single quotes, such as 'a' or '\\n'; strings use double quotes: \"text\"");
+            self.diags.push(d);
+            self.push(Tok::Int(0), lo);
+            return;
+        };
+        self.pos = lo + 1;
+        let mut value = String::new();
+        while self.pos < end {
+            if self.src[self.pos] == b'\\' {
+                self.escape(&mut value);
+            } else {
+                let ch = self.text[self.pos..].chars().next().unwrap_or('?');
+                self.pos += ch.len_utf8().max(1);
+                value.push(ch);
+            }
+        }
+        self.pos = end + 1;
+        let mut chars = value.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii() => self.push(Tok::Int(c as u128), lo),
+            (Some(c), None) => {
+                let d = self.error("E0107", lo, self.pos, format!("`{}` is not an ASCII character", c)).help("a character literal holds one ASCII character, whose value is its byte; put other text in a string: \"text\"");
+                self.diags.push(d);
+                self.push(Tok::Int(0), lo);
+            }
+            (None, _) => {
+                let d = self.error("E0107", lo, self.pos, "empty character literal").help("a character literal holds one character, such as 'a'");
+                self.diags.push(d);
+                self.push(Tok::Int(0), lo);
+            }
+            _ => {
+                let inner = &self.text[lo + 1..end];
+                let fixed = format!("\"{}\"", inner.replace("\\'", "'").replace('"', "\\\""));
+                let d = self.error("E0107", lo, self.pos, "strings use double quotes").help("single quotes hold one character, such as 'a'").fix(self.span(lo, self.pos), fixed, "use double quotes");
+                self.diags.push(d);
+                self.push(Tok::Str(value), lo);
+            }
+        }
+    }
+
     /// Reads a plain string literal; `self.pos` is at the opening quote.
     fn string(&mut self) -> String {
         let lo = self.pos;
@@ -800,8 +863,6 @@ impl<'a> Lexer<'a> {
                 let mut d = self.error("E0101", lo, self.pos, format!("unexpected character `{}`", ch.escape_default()));
                 if ch == ';' {
                     d = d.help("Sigra statements end at the end of a line; remove the `;`").fix(self.span(lo, self.pos), "", "remove the semicolon");
-                } else if ch == '\'' {
-                    d = d.help("strings use double quotes: \"text\"");
                 } else if !ch.is_ascii() {
                     d = d.help("identifiers are ASCII; put other text inside a string literal");
                 }

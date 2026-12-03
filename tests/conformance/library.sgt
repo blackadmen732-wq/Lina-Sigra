@@ -353,6 +353,47 @@ small
 inner none
 none
 
+=== character literals are bytes
+fn kind(c: Int) -> String {
+    if c >= 'a' && c <= 'z' { "lower" } else if c >= '0' && c <= '9' { "digit" } else if c == ' ' || c == '\t' { "space" } else { "other" }
+}
+
+fn main() uses console {
+    let s = "a1 \tZ"
+    for i in 0..s.len() {
+        println(kind(s.byte(i)))
+    }
+    println('A')
+    println(['\n', '\'', '\\', '"', '\0'])
+    var t = String.new()
+    t.push_byte('o')
+    t.push_byte('k')
+    println(t)
+}
+--- stdout
+lower
+digit
+space
+space
+other
+65
+[10, 39, 92, 34, 0]
+ok
+
+=== split_whitespace
+fn main() uses console {
+    let words = "  one two\t\tthree \n four  ".split_whitespace()
+    println(words.len())
+    println(words.join("|"))
+    println("   ".split_whitespace().len())
+    println("".split_whitespace().len())
+}
+--- stdout
+4
+one|two|three|four
+0
+0
+
 === reading standard input
 fn main() uses console {
     var total = 0

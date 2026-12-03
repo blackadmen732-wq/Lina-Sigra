@@ -22,6 +22,30 @@ fn main() {
 }
 --- error E0103
 
+=== text in single quotes is a string with the wrong quotes
+fn main() {
+    let s = 'hello'
+}
+--- error E0107
+
+=== an empty character literal
+fn main() {
+    let c = ''
+}
+--- error E0107
+
+=== a character literal outside ASCII
+fn main() {
+    let c = '\u{e9}'
+}
+--- error E0107
+
+=== an unterminated character literal
+fn main() {
+    let c = 'a
+}
+--- error E0107
+
 === integer literal too large
 fn main() {
     let x = 99999999999999999999999999999999999999999

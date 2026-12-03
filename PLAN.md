@@ -157,6 +157,21 @@ checked on each `cargo test`, together with a floor agent that changes nothing. 
 is included. It has not been run with a model yet: that costs money and is the owner's step. "Easier
 for agents" is claimed only once it shows that.
 
+### Improvement rounds
+
+Each round takes the weakest point the agent benchmark or the tests show, fixes it, and records the
+measurement. Until the benchmark has been run with a model, the evidence is what writing the
+benchmark's own solutions showed, labelled as such.
+
+| Round | Weak point found | Change | Measured |
+| --- | --- | --- | --- |
+| 1 (2026-12-03) | Writing the ten Sigra reference solutions: `'('` was a lexer error whose hint (double quotes) led to a type error, since `byte(i)` is an `Int`; there was no `split_whitespace`, and the suggested fix for it was `split`, which takes a separator, so applying the fix caused the next error; `'text'` (Python's quotes) gave two errors and no fix | Character literals (`'a'`, `'\n'`: an ASCII byte as an `Int`, §1.6, E0107 for the rest, with a fix to double quotes for text); `String.split_whitespace()`; a misspelt method is fixed only to one taking the same number of arguments | Each of the three habits went from one or two errors with no working fix to compiling, or to one error whose fix compiles (`tests/habits.rs`). The Sigra reference solutions shrank from 5,672 to 5,468 bytes, with no byte codes like `40` for `(` left in them |
+
+Next candidate: `for word in line.split_whitespace() { best = word }` is E0502 (moving out of a
+loop variable that borrows), although the list is a temporary that nothing else can see. A `for`
+over a temporary could consume it, as a `match` on a temporary already does (O11). Today the
+diagnostic's fix (`.clone()`) is right, so this costs one repair round rather than a dead end.
+
 Tools in this track study open projects (SWE-agent, AutoCodeRover, Agentless, Semgrep,
 OpenReviewer and open-weight code models) through their published papers, code and licenses.
 They never use proprietary model weights or private source code without permission.

@@ -75,6 +75,7 @@ pub enum Builtin {
     StrRepeat,
     StrPush,
     StrLines,
+    StrSplitWhitespace,
     StrNew,
     StrFromByte,
     // List
@@ -364,6 +365,7 @@ pub fn register(prog: &mut Program) {
     def(prog, "find", s, vec![], 0, Some(Borrow), vec![("text", Borrow, Ty::Str)], oi.clone(), &[], B::StrFind);
     def(prog, "split", s, vec![], 0, Some(Borrow), vec![("separator", Borrow, Ty::Str)], Ty::list(Ty::Str), &[], B::StrSplit);
     def(prog, "lines", s, vec![], 0, Some(Borrow), vec![], Ty::list(Ty::Str), &[], B::StrLines);
+    def(prog, "split_whitespace", s, vec![], 0, Some(Borrow), vec![], Ty::list(Ty::Str), &[], B::StrSplitWhitespace);
     for (name, b) in [("trim", B::StrTrim), ("to_upper", B::StrToUpper), ("to_lower", B::StrToLower)] {
         def(prog, name, s, vec![], 0, Some(Borrow), vec![], Ty::Str, &[], b);
     }

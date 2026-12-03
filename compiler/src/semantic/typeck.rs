@@ -1612,7 +1612,16 @@ impl<'a> FnChecker<'a> {
                     _ => {
                         let shown = self.prog.display(&self.resolve(&rs), &self.generics);
                         let mut d = Diagnostic::error("E0305", method.span, format!("`{}` has no method `{}`", shown, method.name));
-                        let cands = self.method_names(&rs);
+                        // only a method that takes as many arguments is offered as a fix: renaming
+                        // the call to one that takes a different number would only move the error
+                        let cands: Vec<String> = self
+                            .method_names(&rs)
+                            .into_iter()
+                            .filter(|n| match self.lookup_method(&rs, n) {
+                                Some((f, _)) => self.prog.func(f).params.len() == args.len(),
+                                None => args.is_empty(),
+                            })
+                            .collect();
                         let pointer_field = match &rs {
                             Ty::Adt(id, _) => match &self.prog.adt(*id).kind {
                                 AdtKind::Struct(fs) => fs.iter().any(|f| f.name == method.name && matches!(f.ty, Ty::CFn(..))),

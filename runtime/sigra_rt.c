@@ -359,6 +359,18 @@ void sg_str_lines(sg_list *out, const sg_str *s) {
 
 static int is_space(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
 
+void sg_str_split_whitespace(sg_list *out, const sg_str *s) {
+    sg_list r = {NULL, 0, 0};
+    int64_t i = 0;
+    while (i < s->len) {
+        while (i < s->len && is_space(s->ptr[i])) i++;
+        int64_t start = i;
+        while (i < s->len && !is_space(s->ptr[i])) i++;
+        if (i > start) list_push_str(&r, s->ptr + start, i - start);
+    }
+    *out = r;
+}
+
 void sg_str_trim(sg_str *out, const sg_str *s) {
     int64_t a = 0, b = s->len;
     while (a < b && is_space(s->ptr[a])) a++;
