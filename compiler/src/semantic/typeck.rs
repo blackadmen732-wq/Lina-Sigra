@@ -1336,6 +1336,13 @@ impl<'a> FnChecker<'a> {
                         // Python's built-in functions, rewritten as the method for the argument's type
                         let tys: Vec<Ty> = args.iter().map(|a| self.check_expr(&a.expr, None)).collect();
                         let tys: Vec<Ty> = tys.iter().map(|t| self.shallow(t)).collect();
+                        let format = (n.name == "format" && !args.is_empty()).then(|| self.print_args_as_fstring(args)).flatten();
+                        if let Some(text) = format {
+                            // Rust's `format!("x = {}", x)`, its `!` already removed
+                            d = d.help("build a string with an f-string: `f\"x = {x}\"`").fix(e.span, text, "write an f-string");
+                            self.err(d);
+                            return Ty::Error;
+                        }
                         if let Some(text) = self.python_builtin(&n.name, args, &tys) {
                             d = d.help("Sigra uses methods for this").fix(e.span, text.clone(), format!("write `{}`", text));
                             self.err(d);
@@ -1808,6 +1815,10 @@ impl<'a> FnChecker<'a> {
                             // Rust's `xs.iter().sum()`, `for x in xs.iter()`
                             let call = Span::new(e.span.file, receiver.span.hi, e.span.hi);
                             d = d.help("Sigra has no iterators: a `for` loop and the list's own methods (`len`, `contains`, `sum`, ...) take the list itself").fix(call, "", format!("remove `.{}()`", method.name));
+                        } else if matches!(method.name.as_str(), "copied" | "cloned" | "as_ref" | "as_deref") && args.is_empty() && matches!(&rs, Ty::Adt(..)) && self.prog.display(&rs, &self.generics).starts_with("Option<") {
+                            // Rust's `m.get(k).copied()`: a Sigra `Option` holds its value already
+                            let call = Span::new(e.span.file, receiver.span.hi, e.span.hi);
+                            d = d.help("a Sigra `Option` holds the value itself, not a reference to it").fix(call, "", format!("remove `.{}()`", method.name));
                         } else if method.name == "join" && args.len() == 1 && matches!(rs, Ty::Str) {
                             // Python's `", ".join(words)`: the list joins, the string separates
                             let sep = self.prog.sources.text(receiver.span).to_string();

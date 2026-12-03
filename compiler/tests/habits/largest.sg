@@ -1,0 +1,14 @@
+fn largest<T: PartialOrd + Copy>(xs: &[T]) -> T {
+    let mut best = xs[0];
+    for &x in xs {
+        if x > best {
+            best = x;
+        }
+    }
+    best
+}
+
+fn main() uses console {
+    println!("{}", largest(&vec![3, 9, 2]));
+    println!("{}", largest(&vec![1.5, 0.5]));
+}

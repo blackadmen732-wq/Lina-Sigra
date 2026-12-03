@@ -948,7 +948,8 @@ impl<'a> Lexer<'a> {
                     let d = if n == "vec" {
                         self.error("E0101", span.lo as usize, lo + 1, "Sigra has no macros").help("a list is written `[1, 2, 3]`").fix(Span::new(self.file, span.lo, lo as u32 + 1), "", "write the list literal")
                     } else if n == "format" {
-                        self.error("E0101", lo, lo + 1, "Sigra has no macros").help("build a string with an f-string: `f\"x = {x}\"`")
+                        // the `!` goes first; the call then becomes an f-string
+                        self.error("E0101", lo, lo + 1, "Sigra has no macros").help("build a string with an f-string: `f\"x = {x}\"`").fix(self.span(lo, lo + 1), "", "remove the `!`")
                     } else {
                         self.error("E0101", lo, lo + 1, "Sigra has no macros").help(format!("`{}` is a function: `{}(...)`", n, n)).fix(self.span(lo, lo + 1), "", "remove the `!`")
                     };

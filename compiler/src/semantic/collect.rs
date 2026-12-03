@@ -445,9 +445,20 @@ impl<'a> Collector<'a> {
             for b in &gp.bounds {
                 match Bounds::from_name(&b.name) {
                     Some(x) => bounds = bounds.union(x),
-                    None => self.err(
-                        Diagnostic::error("E0302", b.span, format!("unknown bound `{}`", b.name)).help("the bounds in Sigra 0.3 are Copy, Clone, Eq, Ord and Show"),
-                    ),
+                    None => {
+                        let mut d = Diagnostic::error("E0302", b.span, format!("unknown bound `{}`", b.name)).help("the bounds in Sigra 0.3 are Copy, Clone, Eq, Ord and Show");
+                        // Rust's trait names for the same bounds
+                        let same = match b.name.as_str() {
+                            "PartialOrd" => Some("Ord"),
+                            "PartialEq" => Some("Eq"),
+                            "Debug" | "Display" | "ToString" => Some("Show"),
+                            _ => None,
+                        };
+                        if let Some(s) = same {
+                            d = d.fix(b.span, s, format!("use `{}`", s));
+                        }
+                        self.err(d);
+                    }
                 }
             }
             out.push(GenericDef { name: gp.name.name.clone(), bounds });

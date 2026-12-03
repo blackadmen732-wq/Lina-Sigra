@@ -123,6 +123,12 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("cpp_vector", "", "1\n2\n3\n1\n3\n"),
         ("py_strings", "a b\n", "o b\n2\n"),
         ("find_index", "", "1\nmissing\n"),
+        // round 11: larger Rust programs: `Op::Add(n)` arms, `impl` with `&mut self` and `Self`,
+        // `<T: PartialOrd + Copy>(xs: &[T])` with `for &x in xs`, `m.get(k).copied()`, `*n`
+        ("enum_ops", "", "2\n"),
+        ("counter", "", "7\n"),
+        ("largest", "", "9\n1.5\n"),
+        ("inventory", "", "5 0\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

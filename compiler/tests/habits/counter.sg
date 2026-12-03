@@ -1,0 +1,20 @@
+struct Counter {
+    count: i64,
+}
+
+impl Counter {
+    fn new() -> Self {
+        Counter { count: 0 }
+    }
+
+    fn bump(&mut self, by: i64) {
+        self.count += by;
+    }
+}
+
+fn main() uses console {
+    let mut c = Counter::new();
+    c.bump(2);
+    c.bump(5);
+    println!("{}", c.count);
+}

@@ -673,6 +673,19 @@ impl<'a> Parser<'a> {
                 self.bump();
                 path.push(self.ident()?);
             }
+        } else if self.at(&Tok::LBracket) {
+            // Rust's slice `[T]` (after `&` was removed) and array `[T; N]`: a list
+            let open = self.bump().span;
+            let inner = self.type_expr()?;
+            let inner_text = self.text[inner.span().lo as usize..inner.span().hi as usize].to_string();
+            while !matches!(self.peek(), Tok::RBracket | Tok::Newline | Tok::Eof) {
+                self.bump();
+            }
+            self.expect(&Tok::RBracket)?;
+            let span = self.from(open);
+            self.err(Diagnostic::error("E0203", span, "Sigra has no slice or array types").help("a sequence is a `List<T>`; a function that reads one takes `xs: List<T>`").fix(span, format!("List<{}>", inner_text), "use `List`"));
+            let list = Ident { name: "List".into(), span: open };
+            return Ok(TypeExpr::Path { path: vec![list], args: vec![inner], span });
         } else {
             let found = describe(self.peek());
             self.err(Diagnostic::error("E0203", self.span(), format!("expected a type, found {}", found)).label("expected a type such as `Int` or `List<String>`"));
@@ -977,6 +990,10 @@ impl<'a> Parser<'a> {
                     }
                     self.err(d);
                     return Err(());
+                }
+                if let Some((amp, _)) = self.skip_reference() {
+                    // Rust's `for &x in xs`
+                    self.err(Diagnostic::error("E0201", amp, "Sigra has no reference patterns").help("the loop variable reads each element as it is").fix(amp, "", "remove the `&`"));
                 }
                 let var = self.ident()?;
                 self.expect(&Tok::In)?;

@@ -911,3 +911,45 @@ fn main() uses console {
     println(v.length)
 }
 --- error E0304
+
+=== a Rust trait name as a bound
+fn big<T: PartialOrd>(a: T, b: T) -> Bool {
+    a > b
+}
+
+fn main() uses console {
+    println(big(2, 1))
+}
+--- error E0302
+
+=== a Rust slice type
+fn first(xs: [Int]) -> Int {
+    xs[0]
+}
+
+fn main() uses console {
+    println(first([4]))
+}
+--- error E0203
+
+=== a reference pattern in a for loop
+fn main() uses console {
+    for &x in [1, 2] {
+        println(x)
+    }
+}
+--- error E0201
+
+=== copied on an Option
+fn main() uses console {
+    let o: Option<Int> = Some(1)
+    println(o.copied().unwrap_or(0))
+}
+--- error E0305
+
+=== a Rust format! macro
+fn main() uses console {
+    let s = format!("n={}", 3)
+    println(s)
+}
+--- error E0101

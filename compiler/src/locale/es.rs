@@ -82,6 +82,8 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0101", "Sigra has no `::<T>` type arguments on calls", "Sigra no tiene argumentos de tipo `::<T>` en las llamadas"),
     ("E0101", "Sigra has no macros", "Sigra no tiene macros"),
     ("E0101", "Sigra has no attributes", "Sigra no tiene atributos"),
+    ("E0203", "Sigra has no slice or array types", "Sigra no tiene tipos slice ni arreglo"),
+    ("E0201", "Sigra has no reference patterns", "Sigra no tiene patrones de referencia"),
     ("E0101", "Sigra writes this comparison `{}`", "Sigra escribe esta comparación `{}`"),
     ("E0201", "Sigra has no C-style `for` loops", "Sigra no tiene bucles `for` al estilo de C"),
     ("E0201", "Sigra declares variables with `let` or `var`", "Sigra declara las variables con `let` o `var`"),
@@ -344,6 +346,11 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 11
+    ("a Sigra `Option` holds the value itself, not a reference to it", "un `Option` de Sigra guarda el valor mismo, no una referencia a él"),
+    ("a sequence is a `List<T>`; a function that reads one takes `xs: List<T>`", "una secuencia es un `List<T>`; una función que la lee toma `xs: List<T>`"),
+    ("the loop variable reads each element as it is", "la variable del bucle lee cada elemento tal cual"),
+    ("write an f-string", "escribe una f-string"),
     // round 10
     ("a counting loop is `for i in a..b` (`a..=b` to include `b`)", "un bucle que cuenta es `for i in a..b` (`a..=b` para incluir `b`)"),
     ("write a range loop", "escribe un bucle sobre un rango"),

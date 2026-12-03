@@ -1,0 +1,22 @@
+enum Op {
+    Add(Int),
+    Mul(Int),
+    Reset,
+}
+
+fn apply(acc: Int, op: Op) -> Int {
+    match op {
+        Op::Add(n) => acc + n,
+        Op::Mul(n) => acc * n,
+        Op::Reset => 0,
+    }
+}
+
+fn main() uses console {
+    let ops = vec![Op::Add(3), Op::Mul(4), Op::Reset, Op::Add(2)];
+    let mut acc = 0;
+    for op in ops {
+        acc = apply(acc, op);
+    }
+    println!("{}", acc);
+}

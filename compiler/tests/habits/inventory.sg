@@ -1,0 +1,24 @@
+struct Inventory {
+    items: HashMap<String, i64>,
+}
+
+impl Inventory {
+    fn add(&mut self, name: &str, n: i64) {
+        let cur = self.items.get(name).copied().unwrap_or(0);
+        self.items.insert(name.to_string(), cur + n);
+    }
+
+    fn count(&self, name: &str) -> i64 {
+        match self.items.get(name) {
+            Some(n) => *n,
+            None => 0,
+        }
+    }
+}
+
+fn main() uses console {
+    let mut inv = Inventory { items: HashMap::new() };
+    inv.add("apple", 3);
+    inv.add("apple", 2);
+    println!("{} {}", inv.count("apple"), inv.count("pear"));
+}
