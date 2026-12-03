@@ -76,6 +76,10 @@ usage:
                                           reasons; each check with new code is an attempt
   sigra task show [--json] [--task PATH]  the task and its attempts
   sigra new PATH                          start a project: sigra.toml, src/main.sg, .gitignore
+  sigra add NAME --path DIR | --git URL [--tag T | --branch B | --rev R]
+                                          add a dependency to sigra.toml and fetch it
+  sigra fetch [--update]                  fetch the git dependencies and pin them in
+                                          sigra.lock; --update looks the references up again
   sigra fmt [--check | --stdout] PATH...   lay out source files the one canonical way (a
                                           directory means every .sg file in it); --check
                                           changes nothing and exits 1 if a file would change
@@ -138,6 +142,8 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("fix") => cmd_fix(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("new") => cmd_new(&args[1..]),
+        Some("fetch") => cmd_fetch(&args[1..]),
+        Some("add") => cmd_add(&args[1..]),
         Some("repair") => cmd_repair(&args[1..]),
         Some("review") => cmd_review(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
@@ -500,6 +506,130 @@ fn cmd_review(args: &[String]) -> i32 {
 }
 
 /// `sigra new PATH`: a project with `sigra.toml`, `src/main.sg` and a `.gitignore`.
+/// The project file in the current directory or above it.
+fn current_project(cmd: &str) -> Result<PathBuf, i32> {
+    crate::project::find(Path::new(".")).ok_or_else(|| {
+        eprintln!("sigra {}: run it in a project (a directory with a {}, made by `sigra new`)", cmd, crate::project::FILE);
+        2
+    })
+}
+
+fn run_fetch(toml: &Path, update: bool) -> i32 {
+    let root = toml.parent().unwrap_or(Path::new("."));
+    match crate::packages::fetch(root, update) {
+        Ok(done) => {
+            for f in &done {
+                match &f.commit {
+                    Some(c) => println!("{:<16} {}  {}{}", f.name, &c[..c.len().min(12)], f.source, if f.changed { "  (checked out)" } else { "" }),
+                    None => println!("{:<16} {:<12}  {}", f.name, "", f.source),
+                }
+            }
+            if done.is_empty() {
+                println!("sigra fetch: the project has no dependencies");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("sigra fetch: {}", e);
+            1
+        }
+    }
+}
+
+fn cmd_fetch(args: &[String]) -> i32 {
+    let mut update = false;
+    for a in args {
+        match a.as_str() {
+            "--update" => update = true,
+            other => {
+                eprintln!("sigra fetch: unknown argument `{}` (usage: sigra fetch [--update])", other);
+                return 2;
+            }
+        }
+    }
+    match current_project("fetch") {
+        Ok(toml) => run_fetch(&toml, update),
+        Err(c) => c,
+    }
+}
+
+fn cmd_add(args: &[String]) -> i32 {
+    let usage = "usage: sigra add NAME --path DIR | sigra add NAME --git URL [--tag T | --branch B | --rev R]";
+    let mut name = None;
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let key = match a {
+            "--path" => "path",
+            "--git" => "git",
+            "--tag" => "tag",
+            "--branch" => "branch",
+            "--rev" => "rev",
+            _ if !a.starts_with("--") && name.is_none() => {
+                name = Some(a.to_string());
+                i += 1;
+                continue;
+            }
+            _ => {
+                eprintln!("sigra add: unexpected `{}` ({})", a, usage);
+                return 2;
+            }
+        };
+        let Some(v) = args.get(i + 1) else {
+            eprintln!("sigra add: `{}` needs a value ({})", a, usage);
+            return 2;
+        };
+        fields.push((key, v.clone()));
+        i += 2;
+    }
+    let Some(name) = name else {
+        eprintln!("sigra add: give the dependency's name ({})", usage);
+        return 2;
+    };
+    let toml = match current_project("add") {
+        Ok(t) => t,
+        Err(c) => return c,
+    };
+    // a path is written relative to the project, as the user would write it
+    if let Some(f) = fields.iter_mut().find(|(k, _)| *k == "path") {
+        let given = PathBuf::from(&f.1);
+        let abs = if given.is_absolute() { given } else { std::env::current_dir().unwrap_or_default().join(given) };
+        let root = std::fs::canonicalize(toml.parent().unwrap_or(Path::new("."))).unwrap_or_default();
+        if let Ok(abs) = std::fs::canonicalize(&abs) {
+            f.1 = relative(&abs, &root).display().to_string();
+        }
+    }
+    if let Err(e) = crate::packages::add_to_project(&toml, &name, &fields) {
+        eprintln!("sigra add: {}", e);
+        return 1;
+    }
+    println!("sigra add: added `{}` to {}", name, toml.display());
+    let code = run_fetch(&toml, false);
+    if code != 0 {
+        eprintln!("sigra add: the dependency is in {}, but fetching it failed; fix it and run `sigra fetch`", crate::project::FILE);
+    }
+    code
+}
+
+/// `to` written relative to the directory `from` (both absolute).
+fn relative(to: &Path, from: &Path) -> PathBuf {
+    let a: Vec<_> = to.components().collect();
+    let b: Vec<_> = from.components().collect();
+    let common = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+    let mut out = PathBuf::new();
+    for _ in common..b.len() {
+        out.push("..");
+    }
+    for c in &a[common..] {
+        out.push(c);
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
 fn cmd_new(args: &[String]) -> i32 {
     let [dir] = args else {
         eprintln!("usage: sigra new PATH");

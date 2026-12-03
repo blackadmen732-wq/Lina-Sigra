@@ -137,6 +137,14 @@ effects.
 under the name `b`; `import a.b as c` binds it as `c`. A missing file is E0308; an import cycle is
 E0309. A module imported along several paths is loaded once.
 
+*(0.4)* **Dependencies.** When the importing file belongs to a project (the nearest `sigra.toml` above
+it) whose `[dependencies]` table lists `NAME`, `import NAME` loads that dependency's library
+module (its `[package] lib`, by default `src/lib.sg` or `lib.sg`) and `import NAME.a.b` loads
+`a/b.sg` relative to the library module's directory. A dependency is visible only to the files
+of the project that lists it. If a file `NAME.sg` (or `NAME/a/b.sg`) also exists next to the
+importing file, the import is ambiguous: E0308. A git dependency must have been fetched at the
+commit `sigra.lock` pins (`sigra fetch`); otherwise the import is E0308. Analysis never fetches.
+
 *(0.4)* `import std.NAME` imports a module of the **standard library**, which is compiled into
 the compiler, so `std` never names a directory of the program. The standard library has one
 module so far, `std.time` (§11.8); any other name is E0308. Standard modules are ordinary Sigra:

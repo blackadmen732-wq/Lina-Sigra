@@ -139,14 +139,25 @@ allow = ["fs.read"]           # effects `sigra run` grants (console always is)
 [test]
 allow = ["fs.read"]           # effects `sigra test` grants
 timeout = 10                  # seconds per test
+
+[dependencies]                # other Sigra projects, imported by name: `import geometry`
+geometry = { path = "../geometry" }
+money = { git = "https://example.com/money.git", tag = "v1.2.0" }
 ```
 
 Command-line options add to these (`--link`, `--allow`) or replace them (`-o`, `--timeout`).
 Unknown tables and keys are errors, with a suggestion for a misspelt one.
 
+`sigra add` adds a dependency; `sigra fetch` clones the git ones into `.sigra/deps/` and pins
+each to a commit in `sigra.lock`, which you commit. Building never touches the network, and
+later fetches give the pinned commits until `sigra fetch --update`. A dependency's code is
+checked like your own, so its effects show in your functions' signatures and in `sigra effects`.
+
 | Command | What it does |
 | --- | --- |
 | `sigra new PATH` | Start a project: `sigra.toml`, `src/main.sg` with a test, `.gitignore` |
+| `sigra add NAME --path DIR` / `--git URL [--tag T]` | Add a dependency to `sigra.toml` and fetch it |
+| `sigra fetch [--update]` | Fetch the git dependencies at the commits `sigra.lock` pins (`--update` pins them again) |
 | `sigra run FILE [ARGS]` | Compile and run. `--allow fs.read,clock` or `--allow-all` grants effects |
 | `sigra test FILE` | Run the `test "..." { }` items, each in its own process; `--filter`, `--json` |
 | `sigra build [-o OUT] FILE` | Build an executable. `--emit-ir` and `--emit-llvm` print the intermediate forms; `--link` passes a library to the linker |

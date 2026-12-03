@@ -26,6 +26,7 @@ pub mod json;
 pub mod locale;
 pub mod lsp;
 pub mod optimizer;
+pub mod packages;
 pub mod project;
 pub mod repair;
 pub mod review;

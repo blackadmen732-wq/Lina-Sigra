@@ -18,14 +18,21 @@
 //! [test]
 //! allow = ["fs.read"]           # effects `sigra test` grants
 //! timeout = 10                  # seconds per test
+//!
+//! [dependencies]                # other Sigra projects, imported by name (see `packages`)
+//! geometry = { path = "../geometry" }
+//! money = { git = "https://example.com/money.git", tag = "v1.2.0" }
 //! ```
+//!
+//! A project that others import names its library module with `lib` in [package] (default:
+//! `src/lib.sg`, or `lib.sg`).
 //!
 //! Commands given no source file use the project found in the current directory or above it;
 //! given a file inside a project, they use that project's settings. Options on the command line
 //! add to the project's (`--link`, `--allow`) or replace them (`-o`, `--timeout`).
 //!
 //! The file is read by a small reader for the part of TOML a project needs: tables, strings,
-//! integers, floats, booleans, arrays (over several lines too) and comments. Unknown tables and
+//! integers, floats, booleans, arrays (over several lines too), inline tables and comments. Unknown tables and
 //! keys are errors, so a misspelt setting never passes silently.
 
 use std::path::{Path, PathBuf};
@@ -48,6 +55,9 @@ pub struct Project {
     pub run_allow: Vec<String>,
     pub test_allow: Vec<String>,
     pub test_timeout: Option<f64>,
+    /// The module other projects import, when it exists.
+    pub lib: Option<PathBuf>,
+    pub dependencies: Vec<crate::packages::Dependency>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +67,8 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Arr(Vec<Value>),
+    /// An inline table: `{ key = value, ... }`.
+    Table(Vec<(String, Value)>),
 }
 
 impl Value {
@@ -67,6 +79,7 @@ impl Value {
             Value::Float(_) => "a number",
             Value::Bool(_) => "a boolean",
             Value::Arr(_) => "an array",
+            Value::Table(_) => "a table",
         }
     }
 }
@@ -230,7 +243,33 @@ fn value(s: &str) -> Result<(Value, &str), String> {
             }
         }
     }
-    let end = s.find(|c: char| c == ',' || c == ']' || c.is_whitespace()).unwrap_or(s.len());
+    if let Some(mut rest) = s.strip_prefix('{') {
+        let mut pairs: Vec<(String, Value)> = Vec::new();
+        loop {
+            rest = rest.trim_start();
+            if let Some(r) = rest.strip_prefix('}') {
+                return Ok((Value::Table(pairs), r));
+            }
+            let eq = rest.find('=').ok_or("expected `key = value` in the inline table")?;
+            let key = rest[..eq].trim();
+            let key = key.strip_prefix('"').and_then(|k| k.strip_suffix('"')).unwrap_or(key);
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Err(format!("`{}` is not a key sigra.toml uses", key));
+            }
+            if pairs.iter().any(|(k, _)| k == key) {
+                return Err(format!("`{}` is given twice in the inline table", key));
+            }
+            let (v, r) = value(&rest[eq + 1..])?;
+            pairs.push((key.to_string(), v));
+            rest = r.trim_start();
+            if let Some(r) = rest.strip_prefix(',') {
+                rest = r;
+            } else if !rest.starts_with('}') {
+                return Err("expected `,` or `}` in the inline table".into());
+            }
+        }
+    }
+    let end = s.find(|c: char| c == ',' || c == ']' || c == '}' || c.is_whitespace()).unwrap_or(s.len());
     let (word, rest) = s.split_at(end);
     match word {
         "true" => return Ok((Value::Bool(true), rest)),
@@ -254,7 +293,7 @@ fn value(s: &str) -> Result<(Value, &str), String> {
 }
 
 const KEYS: &[(&str, &[&str])] = &[
-    ("package", &["name", "version", "main", "description"]),
+    ("package", &["name", "version", "main", "lib", "description"]),
     ("build", &["output", "link"]),
     ("run", &["allow"]),
     ("test", &["allow", "timeout"]),
@@ -268,10 +307,23 @@ pub fn load(path: &Path) -> Result<Project, String> {
     let root = path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p }).unwrap_or(Path::new(".")).to_path_buf();
     let mut p = Project { root: root.clone(), ..Default::default() };
     let mut main: Option<String> = None;
+    let mut lib: Option<String> = None;
     for (table, key, v, line) in &entries {
         let err = |msg: String| Err(format!("{}:{}: {}", path.display(), line, msg));
+        if table == "dependencies" {
+            match crate::packages::Dependency::from_toml(key, v, &root) {
+                Ok(d) => {
+                    if p.dependencies.iter().any(|x| x.name == d.name) {
+                        return err(format!("the dependency `{}` is listed twice", key));
+                    }
+                    p.dependencies.push(d);
+                    continue;
+                }
+                Err(e) => return err(e),
+            }
+        }
         let Some((_, keys)) = KEYS.iter().find(|(t, _)| t == table) else {
-            let names: Vec<&str> = KEYS.iter().map(|(t, _)| *t).collect();
+            let names: Vec<&str> = KEYS.iter().map(|(t, _)| *t).chain(["dependencies"]).collect();
             let hint = suggest_name(table, names.iter().copied()).map(|s| format!("; did you mean [{}]?", s)).unwrap_or_default();
             if table.is_empty() {
                 return err(format!("`{}` must be inside a table such as [package]", key));
@@ -294,6 +346,7 @@ pub fn load(path: &Path) -> Result<Project, String> {
             ("package", "name") => string(v).map(|s| p.name = s),
             ("package", "version") => string(v).map(|s| p.version = s),
             ("package", "main") => string(v).map(|s| main = Some(s)),
+            ("package", "lib") => string(v).map(|s| lib = Some(s)),
             ("package", "description") => string(v).map(|_| ()),
             ("build", "output") => string(v).map(|s| p.output = Some(root.join(s))),
             ("build", "link") => strings(v).map(|xs| p.link = xs.into_iter().map(|a| link_arg(&root, &a)).collect()),
@@ -328,6 +381,10 @@ pub fn load(path: &Path) -> Result<Project, String> {
         Some(m) => root.join(m),
         None if root.join("src/main.sg").exists() => root.join("src/main.sg"),
         None => root.join("main.sg"),
+    };
+    p.lib = match lib {
+        Some(l) => Some(root.join(l)),
+        None => ["src/lib.sg", "lib.sg"].iter().map(|f| root.join(f)).find(|f| f.is_file()),
     };
     Ok(p)
 }

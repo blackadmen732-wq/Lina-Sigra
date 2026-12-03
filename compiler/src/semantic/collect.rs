@@ -62,6 +62,8 @@ pub struct Collector<'a> {
     /// Whether the entry file must have `main` (or tests). False for a file opened in an editor,
     /// which may be a module.
     pub require_main: bool,
+    /// Imports of dependencies (`[dependencies]` in sigra.toml).
+    packages: Option<crate::packages::Resolver>,
 }
 
 fn suggest<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
@@ -130,7 +132,7 @@ impl<'a> Collector<'a> {
             main: None,
             bodies: HashMap::new(),
         };
-        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new(), test_ids: HashMap::new(), require_main: true }
+        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new(), test_ids: HashMap::new(), require_main: true, packages: None }
     }
 
     fn err(&mut self, d: Diagnostic) {
@@ -149,6 +151,7 @@ impl<'a> Collector<'a> {
 
         let text = self.loader.load(entry).map_err(|e| format!("cannot read {}: {}", entry.display(), e))?;
         let name = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+        self.packages = Some(crate::packages::Resolver::new(entry));
         let mut stack = Vec::new();
         let id = self.load_module(entry.to_path_buf(), name, Some(text), &mut stack, None);
         self.prog.entry = id.unwrap_or(0);
@@ -219,7 +222,30 @@ impl<'a> Collector<'a> {
                     p.push(&seg.name);
                 }
                 p.set_extension("sg");
-                (p, None)
+                // `import NAME...` where NAME is a dependency of this file's project
+                let segs: Vec<String> = im.path.iter().map(|s| s.name.clone()).collect();
+                let dep = match (&mut self.packages, is_std) {
+                    (Some(r), false) => r.resolve(&dir, &segs),
+                    _ => Ok(None),
+                };
+                match dep {
+                    Ok(Some(d)) => {
+                        // the module the import would load without the dependency
+                        if p.is_file() {
+                            self.err(
+                                Diagnostic::error("E0308", span, format!("`{}` is both a dependency in sigra.toml and a module next to this file", segs[0]))
+                                    .help("rename the module, or the dependency in sigra.toml"),
+                            );
+                            continue;
+                        }
+                        (d, None)
+                    }
+                    Ok(None) => (p, None),
+                    Err(e) => {
+                        self.err(Diagnostic::error("E0308", span, e));
+                        continue;
+                    }
+                }
             };
             if let Some(child) = self.load_module(p, child_name, text, stack, Some(span)) {
                 if child == id {
