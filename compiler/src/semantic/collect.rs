@@ -1065,6 +1065,12 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
                     d = d.help("the integer type is `Int` (64-bit, signed)").fix(path[0].span, "Int", "use `Int`");
                 } else if matches!(name, "f64" | "float" | "Double" | "f32") {
                     d = d.help("the floating-point type is `Float` (64-bit)").fix(path[0].span, "Float", "use `Float`");
+                } else if matches!(name, "Vec" | "VecDeque" | "list" | "ArrayList" | "vector" | "Array") {
+                    d = d.help("the growable sequence type is `List<T>`").fix(path[0].span, "List", "use `List`");
+                } else if matches!(name, "HashMap" | "BTreeMap" | "dict" | "Dict" | "map" | "unordered_map" | "Dictionary") {
+                    d = d.help("the map type is `Map<K, V>`, kept in insertion order").fix(path[0].span, "Map", "use `Map`");
+                } else if matches!(name, "HashSet" | "BTreeSet" | "set" | "unordered_set") {
+                    d = d.help("the set type is `Set<T>`, kept in insertion order").fix(path[0].span, "Set", "use `Set`");
                 } else if matches!(name, "bool" | "Boolean") {
                     d = d.help("the boolean type is `Bool`").fix(path[0].span, "Bool", "use `Bool`");
                 }

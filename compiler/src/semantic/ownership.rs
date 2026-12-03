@@ -13,7 +13,9 @@
 //! - **exclusivity**: a value passed `mut` is not reachable through another argument of the same
 //!   call, and a moved value is not also borrowed by it (E0506);
 //! - **frozen owners**: while a `for` loop or a `match` arm borrows a value, its owner cannot be
-//!   moved, assigned or mutably borrowed (E0507).
+//!   moved, assigned or mutably borrowed (E0507). One exception: inside a `match` arm, the owner
+//!   may be assigned; the arm's borrowing bindings then become stale, and a later use of one is
+//!   E0507 (`Some(b) => if x.len() > b.len() { best = Some(x) }`).
 //!
 //! It also decides which `match` expressions take their scrutinee apart (when an arm moves a
 //! binding out of an owned value); the lowering reads that decision from `Body::consuming`.
@@ -146,11 +148,16 @@ struct Checker<'a> {
     fid: FnId,
     state: State,
     class: Vec<Class>,
-    frozen: Vec<(LocalId, Span, &'static str)>,
+    /// owners borrowed by a loop or a match, with the bindings that borrow from them (a match's)
+    frozen: Vec<(LocalId, Span, &'static str, Vec<LocalId>)>,
+    /// match bindings made stale by assigning their owner, with where it was assigned
+    stale: std::collections::HashMap<LocalId, Span>,
     loops: Vec<LoopCtx>,
     consuming: HashSet<NodeId>,
     /// Locals from which a field is moved somewhere in the function.
     partial: HashSet<LocalId>,
+    /// where a struct literal uses the shorthand `S { name }`: a fix there must keep the field name
+    shorthand: HashSet<u32>,
     /// While probing a match in borrowing mode: bindings that an arm tried to move.
     probe: Option<(HashSet<LocalId>, bool)>,
     in_ensures: bool,
@@ -182,6 +189,16 @@ fn within(inner: Span, outer: Span) -> bool {
 }
 
 impl<'a> Checker<'a> {
+    /// The fix that clones the value at `span`: `x.clone()`, or `x: x.clone()` in a shorthand field.
+    fn clone_at(&self, span: Span) -> (Span, String) {
+        let text = self.prog.sources.text(span);
+        if self.shorthand.contains(&span.lo) {
+            (span, format!("{0}: {0}.clone()", text))
+        } else {
+            (span, format!("{}.clone()", text))
+        }
+    }
+
     fn new(prog: &'a Program, body: &'a Body, generics: &'a [GenericDef], diags: &'a mut Diags, fid: FnId) -> Self {
         let class = body.locals.iter().map(|l| class_of(l.kind)).collect();
         Checker {
@@ -193,9 +210,11 @@ impl<'a> Checker<'a> {
             state: State { locals: vec![St::Init; body.locals.len()], reachable: true },
             class,
             frozen: Vec::new(),
+            stale: std::collections::HashMap::new(),
             loops: Vec::new(),
             consuming: HashSet::new(),
             partial: HashSet::new(),
+            shorthand: HashSet::new(),
             probe: None,
             in_ensures: false,
             reported: HashSet::new(),
@@ -290,7 +309,7 @@ impl<'a> Checker<'a> {
     }
 
     fn frozen_by(&self, root: LocalId) -> Option<(Span, &'static str)> {
-        self.frozen.iter().rev().find(|(l, _, _)| *l == root).map(|(_, s, w)| (*s, *w))
+        self.frozen.iter().rev().find(|f| f.0 == root).map(|f| (f.1, f.2))
     }
 
     fn check_init(&mut self, p: &PlaceInfo, span: Span) -> bool {
@@ -323,6 +342,16 @@ impl<'a> Checker<'a> {
             St::Moved(s) | St::MaybeMoved(s) => *s,
         };
         let name = self.name(p.root).to_string();
+        if self.stale.get(&p.root) == Some(&moved_at) {
+            self.err(
+                Diagnostic::error("E0507", span, format!("`{}` borrowed from a value that has been assigned since", name))
+                    .label("used here")
+                    .secondary(moved_at, "the value it borrowed from is replaced here")
+                    .help(format!("use `{}` before the assignment, or clone it first: `let copy = {}.clone()`", name, name)),
+            );
+            self.state.locals[p.root as usize] = St::Init;
+            return false;
+        }
         let ty = self.prog.display(&self.body.locals[p.root as usize].ty, self.generics);
         let in_loop_again = self.loops.iter().any(|l| within(moved_at, l.span)) && moved_at.lo >= span.lo;
         let d = if in_loop_again {
@@ -340,7 +369,8 @@ impl<'a> Checker<'a> {
         };
         // where the move is the bare name, cloning there is a fix that keeps the program's meaning
         let d = if (moved_at.hi - moved_at.lo) as usize == name.len() && moved_at.hi <= span.lo {
-            d.fix(Span::new(moved_at.file, moved_at.hi, moved_at.hi), ".clone()", format!("clone `{}` where it is moved", name))
+            let (at, text) = self.clone_at(moved_at);
+            d.fix(at, text, format!("clone `{}` where it is moved", name))
         } else {
             d
         };
@@ -412,12 +442,20 @@ impl<'a> Checker<'a> {
                             LocalKind::Param(ParamMode::Borrow) | LocalKind::SelfParam(ParamMode::Borrow) => format!("clone it (`{}.clone()`), or declare the parameter `own` to take ownership", text),
                             _ => format!("clone it: `{}.clone()`", text),
                         };
-                        self.err(
-                            Diagnostic::error("E0502", span, format!("cannot move out of `{}`, which is {}", name, what))
-                                .label(format!("this `{}` would be moved", self.prog.display(&ty, self.generics)))
-                                .help(help)
-                                .fix(span, format!("{}.clone()", self.prog.sources.text(span)), "clone the value"),
-                        );
+                        let d = Diagnostic::error("E0502", span, format!("cannot move out of `{}`, which is {}", name, what))
+                            .label(format!("this `{}` would be moved", self.prog.display(&ty, self.generics)))
+                            .help(help);
+                        // a type parameter without `Clone` cannot be cloned: taking the parameter
+                        // `own` is the fix that compiles (`fn push(mut self, x: T)` storing `x`)
+                        let unclonable = matches!(ty, Ty::Param(g) if !self.generics.get(g as usize).is_some_and(|g| g.bounds.contains(Bounds::CLONE)));
+                        let local = &self.body.locals[p.root as usize];
+                        let d = if unclonable && p.path.is_empty() && matches!(local.kind, LocalKind::Param(ParamMode::Borrow)) {
+                            d.fix(Span::new(local.span.file, local.span.lo, local.span.lo), "own ", format!("take `{}` with `own`", name))
+                        } else {
+                            let (at, text) = self.clone_at(span);
+                            d.fix(at, text, "clone the value")
+                        };
+                        self.err(d);
                     }
                     Class::Owned | Class::OwnedMut => {
                         if let Some((fs, w)) = self.frozen_by(p.root) {
@@ -485,7 +523,37 @@ impl<'a> Checker<'a> {
                 self.err(d);
             }
         }
-        if let Some((fs, w)) = self.frozen_by(p.root) {
+        // what assigning `p.root` would leave dangling: the bindings of every match on it, and
+        // transitively of matches on those bindings; allowed only when no loop borrows any of it
+        let mut roots = vec![p.root];
+        let mut binds: Vec<LocalId> = Vec::new();
+        let mut loop_borrows = false;
+        let mut i = 0;
+        while i < roots.len() {
+            let r = roots[i];
+            for f in self.frozen.iter().filter(|f| f.0 == r) {
+                if f.2 != "match" {
+                    loop_borrows = true;
+                }
+                for b in &f.3 {
+                    if !roots.contains(b) {
+                        roots.push(*b);
+                        binds.push(*b);
+                    }
+                }
+            }
+            i += 1;
+        }
+        let only_matches = self.frozen.iter().any(|f| f.0 == p.root) && !loop_borrows;
+        if assign && only_matches {
+            // assigning the owner of a match: its bindings may no longer be used
+            for b in binds {
+                if self.state.reachable {
+                    self.state.locals[b as usize] = St::Moved(span);
+                }
+                self.stale.insert(b, span);
+            }
+        } else if let Some((fs, w)) = self.frozen_by(p.root) {
             self.err(
                 Diagnostic::error("E0507", span, format!("cannot change `{}` while it is borrowed", name))
                     .label("changed here")
@@ -547,6 +615,9 @@ impl<'a> Checker<'a> {
             }
             ExprKind::StructLit { fields, .. } => {
                 for f in fields {
+                    if f.name.span == f.value.span {
+                        self.shorthand.insert(f.value.span.lo);
+                    }
                     self.expr(&f.value, Use::Consume);
                 }
             }
@@ -729,19 +800,21 @@ impl<'a> Checker<'a> {
             self.collect_binds(arm.pat, &mut binds);
             // bindings: owned when consuming or Copy, borrowed otherwise
             let mut any_ref = false;
+            let mut refs = Vec::new();
             for (lid, _) in &binds {
                 let t = self.body.locals[*lid as usize].ty.clone();
                 let copy = self.is_copy(&t);
                 self.class[*lid as usize] = if consuming || copy { Class::Owned } else { Class::Shared };
                 if !consuming && !copy {
                     any_ref = true;
+                    refs.push(*lid);
                 }
                 self.state.locals[*lid as usize] = St::Init;
             }
             let frozen_len = self.frozen.len();
             if any_ref {
                 if let Some(p) = place {
-                    self.frozen.push((p.root, scrut.span, "match"));
+                    self.frozen.push((p.root, scrut.span, "match", refs));
                 }
             }
             if let Some(g) = arm.guard {
@@ -943,7 +1016,7 @@ impl<'a> Checker<'a> {
             self.loops.push(LoopCtx { breaks: Vec::new(), continues: Vec::new(), span });
             let flen = self.frozen.len();
             if let Some((r, fs)) = freeze {
-                self.frozen.push((r, fs, "`for` loop"));
+                self.frozen.push((r, fs, "`for` loop", Vec::new()));
             }
             body(self);
             self.frozen.truncate(flen);

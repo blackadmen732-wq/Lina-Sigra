@@ -101,6 +101,37 @@ fn main() uses console {
 }
 --- error E0401
 
+=== a closure
+fn main() uses console {
+    var xs = [3, 1, 2]
+    xs.sort_by(|a, b| a < b)
+}
+--- error E0202
+
+=== ref in a pattern
+fn main() uses console {
+    let o: Option<String> = Some("a")
+    match o {
+        Some(ref s) => println(s)
+        None => {}
+    }
+}
+--- error E0201
+
+=== a Rust collection type
+fn main() uses console {
+    let xs: Vec<Int> = []
+    println(xs.len())
+}
+--- error E0302
+
+=== println with format arguments
+fn main() uses console {
+    let x = 1
+    println("x = {}", x)
+}
+--- error E0402
+
 === integer literal too large
 fn main() {
     let x = 99999999999999999999999999999999999999999

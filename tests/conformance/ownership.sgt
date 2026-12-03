@@ -884,3 +884,69 @@ fn main() uses console {
     println(both(s, s))
 }
 --- error E0506
+
+=== a match arm may assign the value it matches
+fn main() uses console {
+    var best: Option<String> = None
+    for line in ["ab", "abcd", "x"] {
+        match best {
+            None => best = Some(line)
+            Some(b) => {
+                if line.len() > b.len() {
+                    best = Some(line)
+                }
+            }
+        }
+    }
+    println(best.unwrap())
+}
+--- stdout
+abcd
+
+=== a binding cannot be used after the value it borrows is assigned
+fn main() uses console {
+    var best: Option<String> = Some("a")
+    match best {
+        Some(b) => {
+            best = None
+            println(b)
+        }
+        None => {}
+    }
+}
+--- error E0507
+
+=== nor a binding of a match on that binding
+struct Pair { name: String, note: Option<String> }
+
+fn main() uses console {
+    var p: Option<Pair> = Some(Pair { name: "a", note: Some("n") })
+    match p {
+        Some(x) => match x.note {
+            Some(n) => {
+                p = None
+                println(n)
+            }
+            None => {}
+        }
+        None => {}
+    }
+}
+--- error E0507
+
+=== a loop over a binding still keeps the owner from being assigned
+struct Bag { items: List<String> }
+
+fn main() uses console {
+    var bag: Option<Bag> = Some(Bag { items: ["a", "b"] })
+    match bag {
+        Some(b) => {
+            for s in b.items {
+                bag = None
+                println(s)
+            }
+        }
+        None => {}
+    }
+}
+--- error E0507

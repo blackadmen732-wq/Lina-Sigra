@@ -1447,10 +1447,15 @@ impl<'a> FnChecker<'a> {
         let arity_ok = args.len() == fd.params.len() || (is_assert && args.len() == 2);
         if !arity_ok {
             let n = fd.params.len();
-            self.err(
-                Diagnostic::error("E0402", e.span, format!("`{}` takes {} argument{}, but {} were given", fd.name, n, if n == 1 { "" } else { "s" }, args.len()))
-                    .note(format!("signature: {}", self.prog.signature(f))),
-            );
+            let mut d = Diagnostic::error("E0402", e.span, format!("`{}` takes {} argument{}, but {} were given", fd.name, n, if n == 1 { "" } else { "s" }, args.len()))
+                .note(format!("signature: {}", self.prog.signature(f)));
+            if matches!(fd.kind, FnKind::Builtin(_)) && matches!(fd.name.as_str(), "println" | "print" | "eprintln" | "eprint") && args.len() >= 2 {
+                if let Some(fs) = self.print_args_as_fstring(args) {
+                    let whole = Span::new(args[0].span.file, args[0].span.lo, args[args.len() - 1].span.hi);
+                    d = d.help("printing takes one value; an f-string puts several values into one: `println(f\"x = {x}\")`").fix(whole, fs, "make one f-string");
+                }
+            }
+            self.err(d);
             self.check_args_loosely(args);
         } else {
             for (i, arg) in args.iter().enumerate() {
@@ -1597,6 +1602,49 @@ impl<'a> FnChecker<'a> {
         }
         self.body.res.insert(e.id, Res::PtrCall);
         *r
+    }
+
+    /// `println("x = {}, y = {}", x, y)` (Rust, C++'s format) or `println("total", n)` (Python's
+    /// print) as one f-string, when the arguments are simple enough to move inside the braces.
+    fn print_args_as_fstring(&self, args: &[Arg]) -> Option<String> {
+        let texts: Vec<String> = args.iter().map(|a| self.prog.sources.text(a.span).to_string()).collect();
+        let raw = |i: usize| -> Option<&str> {
+            let t = texts[i].as_str();
+            (matches!(args[i].expr.kind, ExprKind::Str(_)) && t.len() >= 2 && t.starts_with('"') && t.ends_with('"')).then(|| &t[1..t.len() - 1])
+        };
+        if texts.iter().any(|t| t.contains('\n')) || args.iter().any(|a| a.is_mut) {
+            return None;
+        }
+        let first = raw(0)?;
+        let holes = first.matches("{}").count();
+        let mut out = String::new();
+        if holes > 0 {
+            // every brace is a `{}` hole, one per further argument, and those are not strings
+            if holes != args.len() - 1 || first.replace("{}", "").contains(['{', '}']) || texts[1..].iter().any(|t| t.contains('"')) {
+                return None;
+            }
+            let mut rest = texts[1..].iter();
+            for (i, part) in first.split("{}").enumerate() {
+                if i > 0 {
+                    out.push_str(&format!("{{{}}}", rest.next()?));
+                }
+                out.push_str(part);
+            }
+        } else {
+            // Python: the values separated by spaces
+            for i in 0..args.len() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                match raw(i) {
+                    Some(r) if !r.contains(['{', '}']) => out.push_str(r),
+                    Some(_) => return None,
+                    None if texts[i].contains(['"', '{', '}']) => return None,
+                    None => out.push_str(&format!("{{{}}}", texts[i])),
+                }
+            }
+        }
+        Some(format!("f\"{}\"", out))
     }
 
     fn check_method_call(&mut self, e: &Expr, receiver: &Expr, method: &Ident, args: &[Arg], expected: Option<&Ty>) -> Ty {

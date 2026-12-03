@@ -1,0 +1,39 @@
+struct Account {
+    name: String,
+    balance: Int,
+}
+
+impl Account {
+    fn new(name: String) -> Account {
+        Account { name, balance: 0 }
+    }
+
+    fn deposit(mut self, amount: Int) {
+        self.balance += amount
+    }
+
+    fn withdraw(mut self, amount: Int) -> Result<(), String> {
+        if amount > self.balance {
+            return Err("insufficient funds".to_string())
+        }
+        self.balance -= amount
+        Ok(())
+    }
+}
+
+fn main() uses console {
+    var acc = Account::new("ann".to_string())
+    while let Some(line) = read_line() {
+        let parts: Vec<&str> = line.split(" ")
+        let amount = parts[1].parse_int().unwrap()
+        if parts[0] == "dep" {
+            acc.deposit(amount)
+        } else {
+            match acc.withdraw(amount) {
+                Ok(_) => {},
+                Err(e) => println("error: {}", e),
+            }
+        }
+    }
+    println(f"{acc.name}: {acc.balance}")
+}

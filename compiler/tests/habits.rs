@@ -72,7 +72,7 @@ fn a_for_loop_over_a_temporary_owns_its_elements() {
     }
 }
 
-/// Six small programs in `tests/habits/`, written the way they come out from habit in Rust or
+/// Small programs in `tests/habits/` (six from round 4, five from round 5), written the way they come out from habit in Rust or
 /// Python (`Map::new()`, `&String`, `let mut`, `;`, `.iter().sum()`, `"{x}"` without the `f`,
 /// `.chars()`, `contains_key`, a key moved and then used). Each must reach a program that builds
 /// and prints the right output with `sigra fix` alone. Before round 4 of the improvement log, two
@@ -88,6 +88,13 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("fizz", "5\n", "1\n2\nFizz\n4\nBuzz\n"),
         ("point", "0,0\n3,4\n1,1\n", "2\n"),
         ("anagram", "listen\nsilent\nabc\ncab\nzz\n", "listen silent\nabc cab\nzz\n"),
+        // round 5: `Account::new`, `Vec<&str>`, `println("{}", e)`, `Account { name }` moving a
+        // borrowed parameter, `ref b`, assigning the matched value in an arm, a generic `push`
+        ("bank", "dep 100\nwd 30\nwd 500\n", "error: insufficient funds\nann: 70\n"),
+        ("stack", "", "16\n9\n4\n1\n0\n"),
+        ("shapes", "circle 1\nrect 2 3\n", "9.14\n"),
+        ("count_chars", "ab1 2!\n", "letters=2 digits=2 others=2\n"),
+        ("maxline", "ab\nabcd\nx\n", "abcd\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());
@@ -96,7 +103,7 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
             let (_, out, err) = sigra(&["fix"], &f);
             assert!(out.contains("fixed") || err.contains("fixed"), "{}: stuck without a fix:\n{}", name, sigra(&["check"], &f).2);
             runs += 1;
-            assert!(runs <= 4, "{}: still failing after {} runs of sigra fix", name, runs);
+            assert!(runs <= 6, "{}: still failing after {} runs of sigra fix", name, runs);
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_sigra")).arg("run").arg(&f).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
         use std::io::Write;

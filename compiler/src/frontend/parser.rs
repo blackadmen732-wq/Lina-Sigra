@@ -1250,6 +1250,10 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.mk(ExprKind::List(items), self.from(lo)))
             }
+            Tok::Pipe | Tok::OrOr => {
+                self.err(Diagnostic::error("E0202", lo, "Sigra has no closures").label("an anonymous function").help("name the function with `fn` at the top level and call it; a loop does what `map`, `filter` and `sort_by` do"));
+                Err(())
+            }
             Tok::Else => {
                 self.err(Diagnostic::error("E0202", lo, "expected an expression, found `else`").help("`else` must follow the closing `}` of an `if` block"));
                 Err(())
@@ -1406,6 +1410,17 @@ impl<'a> Parser<'a> {
     }
 
     fn pattern_inner(&mut self) -> PResult<Pattern> {
+        // Rust's `ref x`, `ref mut x`, `mut x` in a pattern: bindings already borrow or move as
+        // the matched value allows (§8), so the word is dropped
+        if matches!(self.peek(), Tok::Ident(w) if w == "ref") || (self.at(&Tok::Mut) && matches!(self.peek_at(1), Tok::Ident(_))) {
+            let start = self.span().lo;
+            let first = self.bump();
+            if first.tok != Tok::Mut {
+                self.eat(&Tok::Mut);
+            }
+            let words = Span::new(self.file, start, self.span().lo);
+            self.err(Diagnostic::error("E0201", words, "a pattern binds a plain name").label("not needed").help("a binding borrows from the matched value, or moves out of it when the value is consumed (§8); write the name alone").fix(words, "", "remove it"));
+        }
         let lo = self.span();
         let kind = match self.peek().clone() {
             Tok::Underscore => {

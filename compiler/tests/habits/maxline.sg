@@ -1,0 +1,14 @@
+fn main() uses console {
+    var best: Option<String> = None
+    while let Some(line) = read_line() {
+        match best {
+            None => best = Some(line),
+            Some(ref b) => if line.len() > b.len() { best = Some(line) },
+        }
+    }
+    if let Some(b) = best {
+        println(b)
+    } else {
+        println("empty")
+    }
+}

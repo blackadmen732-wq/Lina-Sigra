@@ -608,7 +608,11 @@ sees the value `p` had before the call.
 
 **O10. Frozen owners.** While a `for` loop iterates over a variable's list, and while a match
 arm holds borrowing bindings into a variable, that variable cannot be moved, assigned or passed as
-`mut` (E0507).
+`mut` (E0507). One exception *(0.4)*: inside a match arm (or `if let`, `while let`), the variable
+may be **assigned**, as in `Some(b) => if x.len() > b.len() { best = Some(x) }`. From the
+assignment on, the arm's borrowing bindings are stale: using one is E0507. Staleness passes on
+to the bindings of a match on a stale binding, and the assignment stays an error while a `for`
+loop iterates over anything that borrows from the variable.
 
 **O11. Consuming and borrowing matches.** A `match`, `if let` or `while let` consumes its value if
 the value is a temporary, or if it is a whole owned variable and some arm moves a binding out of
@@ -1098,7 +1102,12 @@ Code written from the habits of other languages gets a fix where the Sigra form 
 `.chars()` (`.split("")`), `.length()`, `.size()`, `.count()` (`.len()`), `.append(x)` and
 `.add(x)` (`.push(x)`), a plain string such as `"{x}"` (an f-string, W0108), and a value used
 after it was moved, where the move is the bare name (`.clone()` at the move). A `for` loop over
-several names, `for (k, v) in m`, is an error whose help shows the Sigra loop.
+several names, `for (k, v) in m`, is an error whose help shows the Sigra loop. Also fixed: Rust's
+collection names in types (`Vec`, `HashMap`, `HashSet` and kin → `List`, `Map`, `Set`), `ref` and
+`mut` before a name in a pattern (removed), `println("x = {}", x)` and Python's `print("x", x)`
+(one f-string), and moving a borrowed parameter of a type parameter without `Clone` into a
+place that keeps it (the parameter is taken `own`). A closure (`|a, b| ...`) is E0202 with a help:
+Sigra 0.4 has none.
 
 | Code | Title |
 | --- | --- |

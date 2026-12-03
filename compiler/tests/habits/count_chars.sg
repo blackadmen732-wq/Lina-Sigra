@@ -1,0 +1,18 @@
+fn main() uses console {
+    var letters = 0
+    var digits = 0
+    var others = 0
+    while let Some(line) = read_line() {
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+                letters += 1
+            } else if c >= '0' && c <= '9' {
+                digits += 1
+            } else {
+                others += 1
+            }
+        }
+    }
+    println(f"letters={letters} digits={digits} others={others}")
+}

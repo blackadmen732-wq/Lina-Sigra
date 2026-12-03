@@ -1,0 +1,24 @@
+enum Shape {
+    Circle(Float),
+    Rect(Float, Float),
+}
+
+fn area(s: Shape) -> Float {
+    match s {
+        Shape.Circle(r) => 3.14159 * r * r,
+        Shape.Rect(w, h) => w * h,
+    }
+}
+
+fn main() uses console {
+    var total = 0.0
+    while let Some(line) = read_line() {
+        let parts = line.split_whitespace()
+        if parts[0] == "circle" {
+            total += area(Shape.Circle(parts[1].parse_float().unwrap()))
+        } else {
+            total += area(Shape.Rect(parts[1].parse_float().unwrap(), parts[2].parse_float().unwrap()))
+        }
+    }
+    println(f"{total:.2}")
+}
