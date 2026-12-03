@@ -799,3 +799,68 @@ ann 70
 cid 70
 ["a", "e", "bb", "dd", "ccc"]
 0
+
+=== map and filter with named functions
+struct P { name: String, age: Int }
+
+fn double(n: Int) -> Int { n * 2 }
+fn label(n: Int) -> String { f"#{n}" }
+fn even(n: Int) -> Bool { n % 2 == 0 }
+fn adult(p: P) -> Bool { p.age >= 18 }
+fn name_of(p: P) -> String { p.name.clone() }
+fn long(s: String) -> Bool { s.len() > 2 }
+
+fn main() uses console {
+    let xs = [1, 2, 3, 4]
+    println(xs.map(double))
+    println(xs.map(label))
+    println(xs.filter(even))
+    println(xs)
+    let ps = [P { name: "Ana", age: 30 }, P { name: "Bo", age: 9 }, P { name: "Cyd", age: 18 }]
+    let grown = ps.filter(adult)
+    println(grown.map(name_of))
+    println(ps.len())
+    let none: List<Int> = []
+    println(none.map(label).len())
+    println(none.filter(even).len())
+    println(["a", "abc", "abcd"].filter(long))
+    println(xs.filter(even).map(double).sum())
+}
+--- stdout
+[2, 4, 6, 8]
+["#1", "#2", "#3", "#4"]
+[2, 4]
+[1, 2, 3, 4]
+["Ana", "Cyd"]
+3
+0
+0
+["abc", "abcd"]
+12
+
+=== map with a function of the wrong parameter type
+fn label(s: String) -> String { s }
+
+fn main() uses console {
+    println([1, 2].map(label))
+}
+--- error E0401
+
+=== filter needs a function that returns Bool
+fn double(n: Int) -> Int { n * 2 }
+
+fn main() uses console {
+    println([1, 2].filter(double))
+}
+--- error E0401
+
+=== map with a function that has effects
+fn shout(n: Int) -> Int uses console {
+    println(n)
+    n
+}
+
+fn main() uses console {
+    println([1, 2].map(shout))
+}
+--- error E0417

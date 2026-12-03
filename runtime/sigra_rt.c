@@ -1376,6 +1376,34 @@ void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
     }
 }
 
+// `xs.map(f)`: a new list of f applied to each element, in order. The adapter, written by the
+// compiler for the two element types, calls the Sigra function and stores its result.
+void sg_list_map(sg_list *out, const sg_list *in, int64_t isize, int64_t osize, void (*adapter)(void *, const void *, void *), void *f) {
+    int64_t n = in->len;
+    out->ptr = n ? sg_alloc(n * osize) : NULL;
+    out->len = 0;
+    out->cap = n;
+    for (int64_t i = 0; i < n; i++) {
+        adapter(f, in->ptr + i * isize, out->ptr + i * osize);
+        out->len = i + 1;
+    }
+}
+
+// `xs.filter(keep)`: a new list holding copies of the elements for which keep is true, in order.
+void sg_list_filter(sg_list *out, const sg_list *in, int64_t esize, int32_t (*adapter)(void *, const void *), void *f, sg_clone_fn clone) {
+    out->ptr = NULL;
+    out->len = 0;
+    out->cap = 0;
+    for (int64_t i = 0; i < in->len; i++) {
+        const uint8_t *x = in->ptr + i * esize;
+        if (!adapter(f, x)) continue;
+        sg_list_reserve(out, 1, esize);
+        if (clone) clone(out->ptr + out->len * esize, x);
+        else memcpy(out->ptr + out->len * esize, x, (size_t)esize);
+        out->len++;
+    }
+}
+
 // `xs.sort_by(before)`: the same stable merge sort, asking the Sigra function `before` through an
 // adapter the compiler writes for the element type. An element moves ahead of an earlier one only
 // when `before(later, earlier)` is true, so elements it does not order keep their order.

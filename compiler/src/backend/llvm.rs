@@ -44,6 +44,8 @@ pub struct Emitter<'a> {
     thunks: BTreeSet<FuncId>,
     /// element types whose `sort_by` adapter has been emitted
     sort_thunks: HashSet<TyId>,
+    /// (element, result) pairs whose `map` adapter, or `filter` adapter (result `TyId::MAX`), has been emitted
+    map_thunks: HashSet<(TyId, TyId)>,
     /// Constant arrays made so far (list literals).
     arrays: usize,
     /// Record which functions run (`emit_coverage`).
@@ -188,7 +190,7 @@ pub fn emit_coverage(p: &IrProgram) -> String {
 }
 
 fn emit_with(p: &IrProgram, coverage: bool) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), sort_thunks: HashSet::new(), arrays: 0, coverage };
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), sort_thunks: HashSet::new(), map_thunks: HashSet::new(), arrays: 0, coverage };
     if coverage {
         let _ = writeln!(e.globals, "@sg_cov = internal global [{} x i8] zeroinitializer", p.funcs.len().max(1));
         e.decls.insert("declare void @sg_cov_init(ptr, i64)".into());
@@ -619,7 +621,63 @@ impl<'a> Emitter<'a> {
 
     /// The `fn(T, T) -> Bool` type, for an element type `T` (`sort_by`'s argument).
     fn fn_type_of(&self, el: TyId) -> TyId {
-        self.p.types.iter().position(|t| matches!(&t.kind, TyKind::Fn(ps, r) if ps.len() == 2 && ps[0] == el && ps[1] == el && matches!(self.ty(*r).kind, TyKind::Bool))).expect("sort_by's function type is interned") as TyId
+        self.find_fn_type(&[el, el], |k| matches!(k, TyKind::Bool))
+    }
+
+    /// The interned function type with these parameters and a result of this kind (the lowering
+    /// interned it for the argument of `sort_by`, `map` or `filter`).
+    fn find_fn_type(&self, params: &[TyId], ret: impl Fn(&TyKind) -> bool) -> TyId {
+        self.p.types.iter().position(|t| matches!(&t.kind, TyKind::Fn(ps, r) if ps.as_slice() == params && ret(&self.ty(*r).kind))).expect("the function type is interned") as TyId
+    }
+
+    /// How a Sigra function takes an element stored at `%name`: the value (Copy types) or the
+    /// pointer. Returns the argument text.
+    fn elem_arg(c: &mut FnCx, el: TyId, name: &str) -> String {
+        if c.e.ty(el).needs_drop {
+            format!("ptr {}", name)
+        } else {
+            let lt = c.e.lty(el);
+            let x = c.tmp();
+            c.line(format!("{} = load {}, ptr {}", x, lt, name));
+            format!("{} {}", lt, x)
+        }
+    }
+
+    /// `void adapter(ptr f, ptr a, ptr out)` for `map`: stores `f(*a)` at `out`.
+    fn map_thunk(&mut self, el: TyId, out: TyId) -> String {
+        let name = format!("@sg_mapfn_{}_{}", el, out);
+        if !self.map_thunks.insert((el, out)) {
+            return name;
+        }
+        let mut c = FnCx::bare(self);
+        c.header = format!("define internal void {}(ptr %f, ptr %a, ptr %out) {{", name);
+        let arg = Self::elem_arg(&mut c, el, "%a");
+        let lt = c.e.lty(out);
+        let r = c.tmp();
+        c.line(format!("{} = call {} %f({})", r, lt, arg));
+        c.line(format!("store {} {}, ptr %out", lt, r));
+        c.line("ret void".to_string());
+        let text = c.finish();
+        self.funcs.push_str(&text);
+        name
+    }
+
+    /// `i32 adapter(ptr f, ptr a)` for `filter`: 1 if `f(*a)` is true.
+    fn keep_thunk(&mut self, el: TyId) -> String {
+        let name = format!("@sg_keepfn_{}", el);
+        if !self.map_thunks.insert((el, TyId::MAX)) {
+            return name;
+        }
+        let mut c = FnCx::bare(self);
+        c.header = format!("define internal i32 {}(ptr %f, ptr %a) {{", name);
+        let arg = Self::elem_arg(&mut c, el, "%a");
+        let (r, z) = (c.tmp(), c.tmp());
+        c.line(format!("{} = call i1 %f({})", r, arg));
+        c.line(format!("{} = zext i1 {} to i32", z, r));
+        c.line(format!("ret i32 {}", z));
+        let text = c.finish();
+        self.funcs.push_str(&text);
+        name
     }
 
     /// `i32 adapter(ptr f, ptr a, ptr b)`: calls the Sigra function `f` on two elements stored at
@@ -2481,6 +2539,31 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     return ok;
                 }
                 self.option(dest, &ok, &r, T_INT)
+            }
+            B::ListMap | B::ListFilter => {
+                let el = tys[0];
+                let l = self.arg_ptr(&args[0], T_UNIT);
+                let out = self.alloca("%List");
+                let sz = self.e.size(el).max(1);
+                if b == B::ListMap {
+                    let u = tys[1];
+                    let fty = self.e.p.types.iter().position(|t| matches!(&t.kind, TyKind::Fn(ps, r) if ps.as_slice() == [el] && *r == u)).expect("map's function type is interned") as TyId;
+                    let fp = self.arg_val(&args[1], fty);
+                    let thunk = self.e.map_thunk(el, u);
+                    let usz = self.e.size(u).max(1);
+                    self.e.declare("declare void @sg_list_map(ptr, ptr, i64, i64, ptr, ptr)".into());
+                    self.line(format!("call void @sg_list_map(ptr {}, ptr {}, i64 {}, i64 {}, ptr {}, ptr {})", out, l, sz, usz, thunk, fp));
+                } else {
+                    let fty = self.e.find_fn_type(&[el], |k| matches!(k, TyKind::Bool));
+                    let fp = self.arg_val(&args[1], fty);
+                    let thunk = self.e.keep_thunk(el);
+                    let c = if self.e.ty(el).needs_drop { self.e.need(Glue::Clone, el) } else { "null".into() };
+                    self.e.declare("declare void @sg_list_filter(ptr, ptr, i64, ptr, ptr, ptr)".into());
+                    self.line(format!("call void @sg_list_filter(ptr {}, ptr {}, i64 {}, ptr {}, ptr {}, ptr {})", out, l, sz, thunk, fp, c));
+                }
+                let r = self.tmp();
+                self.line(format!("{} = load %List, ptr {}", r, out));
+                r
             }
             B::ListSortBy => {
                 // the runtime's stable merge sort, asking `before(right, left)` through a small

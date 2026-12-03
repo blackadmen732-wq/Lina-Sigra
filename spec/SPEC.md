@@ -320,6 +320,8 @@ fn main() uses console {
 }
 ```
 
+The same values drive `map` and `filter` (§11.4): `scores.filter(passed).map(name_of)`.
+
 Sigra has no closures (anonymous functions); a function value cannot capture local variables.
 
 ## 4. Declarations (Normative)
@@ -806,7 +808,10 @@ buffer geometrically, so building text with `push` and `+=` takes linear time.
 stable: equal elements keep their order; floats ascend by `<`, so `0.0` and `-0.0` are equal, and
 every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only),
 `sort_by(before: fn(T, T) -> Bool)` (`mut self`; a stable sort in which `a` goes ahead of `b`
-when `before(a, b)` is true; elements it does not order keep their order; §3.7) *(0.4)*, `extend(own other)` (moves every element of
+when `before(a, b)` is true; elements it does not order keep their order; §3.7) *(0.4)*,
+`map(f: fn(T) -> U) -> List<U>` (a new list of `f(x)` for each element, in order) *(0.4)*,
+`filter(keep: fn(T) -> Bool) -> List<T>` (a new list of copies of the elements for which `keep`
+is true, in order) *(0.4)*; neither changes the list. `extend(own other)` (moves every element of
 `other` to the end) *(0.4)*. Methods that change the list take
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).
