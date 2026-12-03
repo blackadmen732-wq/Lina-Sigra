@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;
 
 use crate::backend::{llvm, toolchain};
-use crate::diag::{render, render_json, Diags};
+use crate::diag::{render_json, Diags};
 use crate::semantic::collect::FsLoader;
 use crate::semantic::types::{effect_covers, FnId, FnKind};
 use crate::semantic::{analyze, Program};
@@ -108,7 +108,7 @@ usage:
       --allow-effect E, --allow-foreign, --allow-unsafe, --allow-contract-changes,
       --allow-test-changes, --test-allow E, --no-api-changes, --no-new-warnings,
       --max-files N, --max-lines N, --max-functions N   as for `gate`
-  sigra explain CODE | --list             explain a diagnostic code (e.g. E0501)
+  sigra explain CODE | --list [--lang es] explain a diagnostic code (e.g. E0501)
   sigra --version";
 
 pub fn main(args: Vec<String>) -> i32 {
@@ -993,8 +993,9 @@ fn cmd_test(args: &[String]) -> i32 {
             ]);
             print!("{}", doc.to_pretty());
         } else {
+            let lang = crate::locale::Lang::from_env();
             for d in diags.list.iter().filter(|d| d.is_error()) {
-                eprint!("{}", render(&prog.sources, d));
+                eprint!("{}", crate::diag::render_in(&prog.sources, d, lang));
                 eprintln!();
             }
             eprintln!("sigra test: the program does not compile, so its tests cannot run");
@@ -1212,18 +1213,18 @@ fn cmd_gate(args: &[String]) -> i32 {
 /// Run analysis and print diagnostics. Returns the program if it has no errors.
 pub fn analyze_file(path: &Path, json: bool) -> Result<Program, i32> {
     let (prog, diags) = analyze_quiet(path)?;
+    let lang = crate::locale::Lang::from_env();
     if json {
         println!("{}", render_json(&prog.sources, &diags.list));
     } else {
         for d in &diags.list {
-            eprint!("{}", render(&prog.sources, d));
+            eprint!("{}", crate::diag::render_in(&prog.sources, d, lang));
             eprintln!();
         }
     }
     if diags.has_errors() {
         if !json {
-            let n = diags.error_count();
-            eprintln!("sigra: {} error{} found", n, if n == 1 { "" } else { "s" });
+            eprintln!("sigra: {}", crate::locale::errors_found(diags.error_count(), lang));
         }
         return Err(1);
     }
@@ -1534,16 +1535,40 @@ fn cmd_run(args: &[String]) -> i32 {
 }
 
 fn cmd_explain(args: &[String]) -> i32 {
-    match args.first().map(|s| s.as_str()) {
+    use crate::locale::{self, Lang};
+    let mut lang = Lang::from_env();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let value = if a == "--lang" {
+            i += 1;
+            Some(args.get(i).map(|s| s.as_str()).unwrap_or(""))
+        } else {
+            a.strip_prefix("--lang=")
+        };
+        match value {
+            Some(v) => match Lang::parse(v) {
+                Some(l) => lang = l,
+                None => {
+                    eprintln!("sigra explain: unknown language `{}` (known: en, es)", v);
+                    return 2;
+                }
+            },
+            None => rest.push(a),
+        }
+        i += 1;
+    }
+    match rest.first().copied() {
         Some("--list") => {
             for c in crate::codes::CODES {
-                println!("{}  {}", c.code, c.title);
+                println!("{}  {}", c.code, locale::title(c.code, lang));
             }
             0
         }
         Some(code) => match crate::codes::lookup(code) {
             Some(c) => {
-                println!("{}: {}\n\n{}", c.code, c.title, c.explanation);
+                println!("{}: {}\n\n{}", c.code, locale::title(c.code, lang), locale::explanation(c.code, lang).unwrap_or(c.explanation));
                 0
             }
             None => {

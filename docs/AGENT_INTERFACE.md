@@ -29,7 +29,7 @@ necessary, verify before declaring success.**
 | `sigra fmt [--check] PATH...` | Lays files out the one canonical way, so an edit's diff shows only what changed in meaning; `--check` changes nothing and exits 1 if a file would change |
 | `sigra repair [--apply] [--json] FILE` | The smallest verified change that makes the failing tests pass, or where the fault probably is when there is none |
 | `sigra review [--base REV] [--all] [--json \| --markdown \| --annotations]` | A review of a change: errors explained, new effects with their call paths, contract and test changes, failing tests marked as regressions or not, the likely fault and a verified fix; it never edits, commits or pushes |
-| `sigra explain CODE` | What an error code means, with examples (`--list` for all codes) |
+| `sigra explain CODE [--lang es]` | What an error code means, with examples (`--list` for all codes); in Spanish with `--lang es` or `SIGRA_LANG=es` |
 | `sigra inspect [--json] FILE [NAME]` | Functions and types with parameter modes, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | Everything the program can touch, and the foreign functions it trusts |
 | `sigra symbols [--json] FILE [QUERY]` | Every module, function, method, type, field, variant and constant, with location and extent |
@@ -77,6 +77,13 @@ An array of diagnostics. Each one has `severity` (`error` or `warning`), a stabl
 `label`, `related` spans, `notes`, `help`, and `fix` when the compiler is sure of the repair:
 `{"span", "replacement", "message"}`. Codes never change meaning; `sigra explain CODE` documents
 each one.
+
+The JSON is always in English. The terminal output is localized: with `SIGRA_LANG=es`, messages,
+labels, notes and help are in Spanish, and the code (`error[E0501]`) stays the same, so a person
+and an agent can talk about one diagnostic in two languages. A message without a translation
+keeps its English text under the Spanish title of its code. `sigra explain CODE --lang es` gives
+the explanation in Spanish. The system locale is not consulted, so scripts see the same output on
+every machine.
 
 ## `sigra symbols --json`
 

@@ -23,6 +23,7 @@ pub mod task;
 pub mod testing;
 pub mod ir;
 pub mod json;
+pub mod locale;
 pub mod optimizer;
 pub mod project;
 pub mod repair;

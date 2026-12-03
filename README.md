@@ -155,7 +155,7 @@ Unknown tables and keys are errors, with a suggestion for a misspelt one.
 | `sigra fmt [--check] PATH...` | Lay out source files the one canonical way (`--check` reports instead of writing) |
 | `sigra repair [--apply] FILE` | The smallest change that makes the failing tests pass, found by fault localization and verified by the tests; or where the fault probably is |
 | `sigra review [--all] [--base REV]` | Review a change: errors explained, new effects with their call paths, contract and test changes, regressions, the likely fault and a verified fix. Never edits or pushes; `--markdown` is a pull request comment, and [`integrations/github`](integrations/github/README.md) runs it on every pull request |
-| `sigra explain E0501` | Explain an error code (`--list` lists them all) |
+| `sigra explain E0501` | Explain an error code (`--list` lists them all; `--lang es` in Spanish) |
 | `sigra inspect [--json] FILE [NAME]` | Signatures, effects, contracts, callers and callees |
 | `sigra effects [--json] FILE` | The program's effect footprint, per function |
 | `sigra symbols [--json] FILE [QUERY]` | Every module, function, type, field and constant, with its location |

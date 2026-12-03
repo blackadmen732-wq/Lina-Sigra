@@ -215,12 +215,26 @@ fn snippet(out: &mut String, map: &SourceMap, span: Span, label: &str, marker: c
     }
 }
 
-/// Render a diagnostic for a terminal.
+/// Render a diagnostic for a terminal, in English.
 pub fn render(map: &SourceMap, d: &Diagnostic) -> String {
+    render_in(map, d, crate::locale::Lang::En)
+}
+
+/// Render a diagnostic for a terminal in the given language. The code stays the same in every
+/// language.
+pub fn render_in(map: &SourceMap, d: &Diagnostic, lang: crate::locale::Lang) -> String {
+    let local;
+    let d = if lang == crate::locale::Lang::En {
+        d
+    } else {
+        local = crate::locale::localize(d, lang);
+        &local
+    };
+    let w = crate::locale::words(lang);
     let mut out = String::new();
     let kind = match d.severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
+        Severity::Error => w.error,
+        Severity::Warning => w.warning,
     };
     let _ = writeln!(out, "{}[{}]: {}", kind, d.code, d.message);
     let (path, line, col) = map.location(d.span);
@@ -239,13 +253,13 @@ pub fn render(map: &SourceMap, d: &Diagnostic) -> String {
         snippet(&mut out, map, *s, text, '-', gutter);
     }
     for n in &d.notes {
-        let _ = writeln!(out, "{:>gutter$} = note: {}", "", n);
+        let _ = writeln!(out, "{:>gutter$} = {}: {}", "", w.note, n);
     }
     if let Some(h) = &d.help {
-        let _ = writeln!(out, "{:>gutter$} = help: {}", "", h);
+        let _ = writeln!(out, "{:>gutter$} = {}: {}", "", w.help, h);
     }
     if let Some(fx) = &d.fix {
-        let _ = writeln!(out, "{:>gutter$} = fix: {}: `{}`", "", fx.message, fx.replacement);
+        let _ = writeln!(out, "{:>gutter$} = {}: {}: `{}`", "", w.fix, fx.message, fx.replacement);
     }
     out
 }
