@@ -602,8 +602,9 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            ExprKind::Call { callee, args } if matches!(self.body.res.get(&e.id), Some(Res::PtrCall)) => {
-                // a call through a C function pointer reads the pointer
+            ExprKind::Call { callee, args } if matches!(self.body.res.get(&e.id), Some(Res::PtrCall) | Some(Res::ValueCall)) => {
+                // a call through a C function pointer or a function value reads it; the
+                // arguments are borrowed
                 self.expr(callee, Use::Borrow);
                 self.call(e, args)
             }

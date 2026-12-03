@@ -1,0 +1,183 @@
+=== a function value is passed, stored and called
+struct Op { name: String, f: fn(Int, Int) -> Int }
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn mul(a: Int, b: Int) -> Int {
+    a * b
+}
+
+fn pick(n: Int) -> fn(Int, Int) -> Int {
+    if n == 0 { add } else { mul }
+}
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int {
+    f(f(x))
+}
+
+fn inc(x: Int) -> Int {
+    x + 1
+}
+
+fn main() uses console {
+    let ops = [Op { name: "add", f: add }, Op { name: "mul", f: mul }]
+    for op in ops {
+        println(f"{op.name} {(op.f)(6, 7)}")
+    }
+    let fs: List<fn(Int, Int) -> Int> = [add, mul, pick(0)]
+    var total = 0
+    for f in fs {
+        total += f(2, 3)
+    }
+    println(total)
+    println(twice(inc, 5))
+    println(pick(1) == mul)
+    println(pick(1) == add)
+    println(add)
+}
+--- stdout
+add 13
+mul 42
+16
+7
+true
+false
+fn
+
+=== a function value taking and returning strings and structs
+struct P { name: String, age: Int }
+
+fn greet(p: P) -> String {
+    f"hi {p.name}"
+}
+
+fn older(a: P, b: P) -> Bool {
+    a.age > b.age
+}
+
+fn sort_all<T>(mut xs: List<T>, before: fn(T, T) -> Bool) {
+    xs.sort_by(before)
+}
+
+fn main() uses console {
+    var ps = [P { name: "a", age: 3 }, P { name: "b", age: 9 }, P { name: "c", age: 5 }]
+    sort_all(mut ps, older)
+    let g = greet
+    for p in ps {
+        println(g(p))
+    }
+}
+--- stdout
+hi b
+hi c
+hi a
+
+=== contracts are checked through a function value
+fn half(n: Int) -> Int
+    requires n % 2 == 0
+{
+    n / 2
+}
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int {
+    f(f(x))
+}
+
+fn main() uses console {
+    println(twice(half, 8))
+    println(twice(half, 6))
+}
+--- panic precondition failed
+
+=== a function with effects cannot be a value
+fn loud(a: Int, b: Int) -> Bool uses console {
+    println("compare")
+    a < b
+}
+
+fn main() uses console {
+    var xs = [2, 1]
+    xs.sort_by(loud)
+}
+--- error E0417
+
+=== a generic function cannot be a value
+fn less<T: Ord>(a: T, b: T) -> Bool {
+    a < b
+}
+
+fn main() {
+    var xs = [2, 1]
+    xs.sort_by(less)
+}
+--- error E0417
+
+=== a method cannot be a value
+struct S { x: Int }
+
+impl S {
+    fn get(self) -> Int {
+        self.x
+    }
+}
+
+fn main() {
+    let f = S.get
+}
+--- error E0417
+
+=== a function with a mut parameter cannot be a value
+fn bump(mut a: Int) -> Int {
+    a += 1
+    a
+}
+
+fn main() {
+    let f = bump
+}
+--- error E0417
+
+=== a built-in function cannot be a value
+fn main() uses console {
+    let f = println
+}
+--- error E0417
+
+=== sort_by needs the element type in both parameters
+fn shorter(a: String, b: String) -> Bool {
+    a.len() < b.len()
+}
+
+fn main() {
+    var xs = [1, 2]
+    xs.sort_by(shorter)
+}
+--- error E0401
+
+=== a function value is called with the right number of arguments
+fn inc(x: Int) -> Int {
+    x + 1
+}
+
+fn main() uses console {
+    let f = inc
+    println(f(1, 2))
+}
+--- error E0402
+
+=== a function type in a signature
+fn apply(f: fn(String) -> Int, s: String) -> Int {
+    f(s)
+}
+
+fn size(s: String) -> Int {
+    s.len()
+}
+
+fn main() uses console {
+    println(apply(size, "four"))
+}
+--- stdout
+4

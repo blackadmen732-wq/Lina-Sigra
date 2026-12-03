@@ -42,6 +42,8 @@ pub struct Emitter<'a> {
     decls: BTreeSet<String>,
     /// Sigra functions handed to C as callbacks: each gets a C entry point.
     thunks: BTreeSet<FuncId>,
+    /// element types whose `sort_by` adapter has been emitted
+    sort_thunks: HashSet<TyId>,
     /// Constant arrays made so far (list literals).
     arrays: usize,
     /// Record which functions run (`emit_coverage`).
@@ -186,7 +188,7 @@ pub fn emit_coverage(p: &IrProgram) -> String {
 }
 
 fn emit_with(p: &IrProgram, coverage: bool) -> String {
-    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), arrays: 0, coverage };
+    let mut e = Emitter { p, globals: String::new(), funcs: String::new(), strings: HashMap::new(), glue_todo: Vec::new(), glue_done: HashSet::new(), decls: BTreeSet::new(), thunks: BTreeSet::new(), sort_thunks: HashSet::new(), arrays: 0, coverage };
     if coverage {
         let _ = writeln!(e.globals, "@sg_cov = internal global [{} x i8] zeroinitializer", p.funcs.len().max(1));
         e.decls.insert("declare void @sg_cov_init(ptr, i64)".into());
@@ -258,7 +260,7 @@ impl<'a> Emitter<'a> {
             TyKind::Str => "%Str".into(),
             TyKind::List(_) => "%List".into(),
             TyKind::Map(..) | TyKind::Set(_) => "%Map".into(),
-            TyKind::Ptr(_) | TyKind::CFn(..) => "ptr".into(),
+            TyKind::Ptr(_) | TyKind::CFn(..) | TyKind::Fn(..) => "ptr".into(),
             TyKind::Struct(_) | TyKind::Enum(_) => format!("%T{}", t),
         }
     }
@@ -479,7 +481,7 @@ impl<'a> Emitter<'a> {
             TyKind::Bool | TyKind::Unit => (1, 1),
             TyKind::Str | TyKind::List(_) => (24, 8),
             TyKind::Map(..) | TyKind::Set(_) => (48, 8),
-            TyKind::Ptr(_) | TyKind::CFn(..) => (8, 8),
+            TyKind::Ptr(_) | TyKind::CFn(..) | TyKind::Fn(..) => (8, 8),
             TyKind::Struct(fs) => {
                 let boxed = self.ty(t).boxed.first().cloned().unwrap_or_default();
                 self.struct_layout(fs.iter().enumerate().map(|(i, (_, ft))| if boxed.get(i).copied().unwrap_or(false) { (8, 8) } else { self.size_align(*ft) }))
@@ -613,6 +615,39 @@ impl<'a> Emitter<'a> {
         }
         let text = c.finish();
         self.funcs.push_str(&text);
+    }
+
+    /// The `fn(T, T) -> Bool` type, for an element type `T` (`sort_by`'s argument).
+    fn fn_type_of(&self, el: TyId) -> TyId {
+        self.p.types.iter().position(|t| matches!(&t.kind, TyKind::Fn(ps, r) if ps.len() == 2 && ps[0] == el && ps[1] == el && matches!(self.ty(*r).kind, TyKind::Bool))).expect("sort_by's function type is interned") as TyId
+    }
+
+    /// `i32 adapter(ptr f, ptr a, ptr b)`: calls the Sigra function `f` on two elements stored at
+    /// `a` and `b`, passing them as a Sigra function takes them, and returns 1 if `f` said true.
+    /// The runtime's merge sort calls it.
+    fn sort_by_thunk(&mut self, el: TyId) -> String {
+        let name = format!("@sg_sortby_{}", el);
+        if !self.sort_thunks.insert(el) {
+            return name;
+        }
+        let mut c = FnCx::bare(self);
+        c.header = format!("define internal i32 {}(ptr %f, ptr %a, ptr %b) {{", name);
+        let args = if c.e.ty(el).needs_drop {
+            "ptr %a, ptr %b".to_string()
+        } else {
+            let lt = c.e.lty(el);
+            let (x, y) = (c.tmp(), c.tmp());
+            c.line(format!("{} = load {}, ptr %a", x, lt));
+            c.line(format!("{} = load {}, ptr %b", y, lt));
+            format!("{0} {1}, {0} {2}", lt, x, y)
+        };
+        let (r, z) = (c.tmp(), c.tmp());
+        c.line(format!("{} = call i1 %f({})", r, args));
+        c.line(format!("{} = zext i1 {} to i32", z, r));
+        c.line(format!("ret i32 {}", z));
+        let text = c.finish();
+        self.funcs.push_str(&text);
+        name
     }
 
     /// The C entry point of a Sigra function handed to C as a callback: a function with the
@@ -1281,6 +1316,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 format!("@{}.c", self.e.p.funcs[*id as usize].symbol)
             }
             Const::ExternFn(sym) => format!("@{}", sym),
+            Const::Func(id) => format!("@{}", self.e.p.funcs[*id as usize].symbol),
         }
     }
 
@@ -1547,9 +1583,31 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call {} @{}({})", r, rt, callee.symbol, parts.join(", ")));
                 r
             }
+            Rvalue::Extern(Callee::Value(o, ft), args, _, _) => {
+                // Sigra's own convention, as for a direct call: a borrowed Copy value is passed by
+                // value, anything else by pointer
+                let TyKind::Fn(ps, r) = self.e.ty(*ft).kind.clone() else { unreachable!("a function type") };
+                let fp = self.operand(o, *ft);
+                let mut parts = Vec::new();
+                for (a, pt) in args.iter().zip(ps.iter()) {
+                    if self.e.ty(*pt).needs_drop {
+                        let ptr = self.arg_ptr(a, *pt);
+                        parts.push(format!("ptr {}", ptr));
+                    } else {
+                        let v = self.arg_val(a, *pt);
+                        let lt = self.e.lty(*pt);
+                        parts.push(format!("{} {}", lt, v));
+                    }
+                }
+                let rt = self.e.lty(r);
+                let res = self.tmp();
+                self.line(format!("{} = call {} {}({})", res, rt, fp, parts.join(", ")));
+                res
+            }
             Rvalue::Extern(callee, args, ret, loc) => {
                 let (x, target, sym) = match callee {
                     Callee::Symbol(sym) => (self.e.p.externs.iter().find(|x| x.symbol == *sym).cloned().expect("extern"), format!("@{}", sym), sym.clone()),
+                    Callee::Value(..) => unreachable!("handled above"),
                     Callee::Pointer(o, ft) => {
                         let TyKind::CFn(ps, r) = self.e.ty(*ft).kind.clone() else { unreachable!("a C function pointer type") };
                         let fp = self.operand(o, *ft);
@@ -2424,6 +2482,19 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 }
                 self.option(dest, &ok, &r, T_INT)
             }
+            B::ListSortBy => {
+                // the runtime's stable merge sort, asking `before(right, left)` through a small
+                // function that passes two elements the way a Sigra function takes them
+                let el = tys[0];
+                let l = self.arg_ptr(&args[0], T_UNIT);
+                let fty = self.e.fn_type_of(el);
+                let fp = self.arg_val(&args[1], fty);
+                let thunk = self.e.sort_by_thunk(el);
+                let sz = self.e.size(el).max(1);
+                self.e.declare("declare void @sg_list_sort_by(ptr, i64, ptr, ptr)".into());
+                self.line(format!("call void @sg_list_sort_by(ptr {}, i64 {}, ptr {}, ptr {})", l, sz, thunk, fp));
+                "0".into()
+            }
             B::ListSum => {
                 let l = self.arg_ptr(&args[0], T_UNIT);
                 let r = self.tmp();
@@ -2895,7 +2966,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = trunc i8 {} to i1", r, x));
                 r
             }
-            TyKind::Ptr(_) | TyKind::CFn(..) => {
+            TyKind::Ptr(_) | TyKind::CFn(..) | TyKind::Fn(..) => {
                 let (x, y, r) = (self.tmp(), self.tmp(), self.tmp());
                 self.line(format!("{} = load ptr, ptr {}", x, a));
                 self.line(format!("{} = load ptr, ptr {}", y, b));
@@ -3043,7 +3114,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = call i64 @sg_list_hash(ptr {}, i64 {}, ptr {})", r, v, sz, h));
                 r
             }
-            TyKind::Ptr(_) | TyKind::CFn(..) => {
+            TyKind::Ptr(_) | TyKind::CFn(..) | TyKind::Fn(..) => {
                 let (x, r) = (self.tmp(), self.tmp());
                 self.line(format!("{} = load ptr, ptr {}", x, v));
                 self.line(format!("{} = ptrtoint ptr {} to i64", r, x));
@@ -3146,6 +3217,11 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = load ptr, ptr {}", x, v));
                 self.e.declare("declare void @sg_show_ptr(ptr, ptr)".into());
                 self.line(format!("call void @sg_show_ptr(ptr %buf, ptr {})", x));
+            }
+            TyKind::Fn(..) => {
+                // the same text in every run: an address would change from run to run
+                self.e.declare("declare void @sg_show_fnvalue(ptr)".into());
+                self.line("call void @sg_show_fnvalue(ptr %buf)".to_string());
             }
             TyKind::CFn(..) => {
                 let x = self.tmp();

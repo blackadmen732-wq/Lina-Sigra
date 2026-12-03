@@ -767,3 +767,35 @@ fn main() {
     let xs: List<String> = List.filled(2, 5)
 }
 --- error E0401
+
+=== sort_by with a named function
+struct Student { name: String, score: Int }
+
+fn higher_score(a: Student, b: Student) -> Bool {
+    a.score > b.score
+}
+
+fn shorter(a: String, b: String) -> Bool {
+    a.len() < b.len()
+}
+
+fn main() uses console {
+    var s = [Student { name: "ann", score: 70 }, Student { name: "bob", score: 95 }, Student { name: "cid", score: 70 }, Student { name: "dee", score: 95 }]
+    s.sort_by(higher_score)
+    for x in s {
+        println(f"{x.name} {x.score}")
+    }
+    var words = ["ccc", "a", "bb", "dd", "e"]
+    words.sort_by(shorter)
+    println(words)
+    var none: List<String> = []
+    none.sort_by(shorter)
+    println(none.len())
+}
+--- stdout
+bob 95
+dee 95
+ann 70
+cid 70
+["a", "e", "bb", "dd", "ccc"]
+0

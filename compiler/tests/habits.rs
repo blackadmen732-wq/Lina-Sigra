@@ -95,6 +95,8 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("shapes", "circle 1\nrect 2 3\n", "9.14\n"),
         ("count_chars", "ab1 2!\n", "letters=2 digits=2 others=2\n"),
         ("maxline", "ab\nabcd\nx\n", "abcd\n"),
+        // round 6: sorting records by a field, written as the closure error's help says
+        ("grades", "ann,95\nbob,70\ncid,88\ndee,95\n", "ann 95 A\ndee 95 A\ncid 88 B\nbob 70 C\naverage 87\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

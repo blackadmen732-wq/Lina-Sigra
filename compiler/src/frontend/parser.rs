@@ -605,6 +605,21 @@ impl<'a> Parser<'a> {
             self.err(Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("values are borrowed or moved by the rules in the specification (§8); write the type itself").fix(amp, "", "remove the reference"));
         }
         let lo = self.span();
+        if self.at(&Tok::Fn) && self.peek_at(1) == &Tok::LParen {
+            // `fn(A, B) -> R`: a Sigra function value
+            self.bump();
+            self.bump();
+            let mut params = Vec::new();
+            while !self.at(&Tok::RParen) {
+                params.push(self.type_expr()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(&Tok::RParen)?;
+            let ret = if self.eat(&Tok::Arrow) { Some(Box::new(self.type_expr()?)) } else { None };
+            return Ok(TypeExpr::Fn { params, ret, span: self.from(lo) });
+        }
         if self.eat(&Tok::Extern) {
             // `extern "C" fn(A, B) -> R`: a C function pointer
             match self.peek().clone() {
@@ -1251,7 +1266,7 @@ impl<'a> Parser<'a> {
                 Ok(self.mk(ExprKind::List(items), self.from(lo)))
             }
             Tok::Pipe | Tok::OrOr => {
-                self.err(Diagnostic::error("E0202", lo, "Sigra has no closures").label("an anonymous function").help("name the function with `fn` at the top level and call it; a loop does what `map`, `filter` and `sort_by` do"));
+                self.err(Diagnostic::error("E0202", lo, "Sigra has no closures").label("an anonymous function").help("write a named function and pass it: `fn before(a: T, b: T) -> Bool { ... }`, then `xs.sort_by(before)`; a function value cannot capture local variables (§3.7)"));
                 Err(())
             }
             Tok::Else => {

@@ -293,15 +293,17 @@ fn main() {
 }
 --- error E0417
 
-=== a function is not a value outside a callback
+=== outside a callback, a function is a Sigra value
 fn twice(x: Int) -> Int {
     2 * x
 }
 
-fn main() {
+fn main() uses console {
     let f = twice
+    println(f(21))
 }
---- error E0314
+--- stdout
+42
 
 === calling a function pointer needs unsafe
 fn twice(x: Int) -> Int {

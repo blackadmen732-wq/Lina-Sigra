@@ -111,6 +111,7 @@ fn normalize(t: &Ty) -> Ty {
         Ty::Set(e) => Ty::set(normalize(e)),
         Ty::Ptr(e) => Ty::ptr(normalize(e)),
         Ty::CFn(ps, r) => Ty::CFn(ps.iter().map(normalize).collect(), Box::new(normalize(r))),
+        Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(normalize).collect(), Box::new(normalize(r))),
         Ty::Adt(id, args) => Ty::Adt(*id, args.iter().map(normalize).collect()),
         other => other.clone(),
     }
@@ -159,6 +160,10 @@ impl<'a> Lowerer<'a> {
             Ty::CFn(ps, r) => {
                 let ps = ps.iter().map(|p| self.intern(p)).collect();
                 TyKind::CFn(ps, self.intern(r))
+            }
+            Ty::Fn(ps, r) => {
+                let ps = ps.iter().map(|p| self.intern(p)).collect();
+                TyKind::Fn(ps, self.intern(r))
             }
             Ty::Adt(aid, args) => {
                 let adt = self.prog.adt(*aid).clone();
@@ -897,6 +902,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             return Operand::Const(const_of(self.prog.consts[*c as usize].value.as_ref()));
         }
         if let Some(Res::FnRef(f)) = self.body.res.get(&e.id).cloned() {
+            if let Ty::Fn(..) = self.body.ty(e.id) {
+                return Operand::Const(Const::Func(self.l.instance(f, Vec::new())));
+            }
             return Operand::Const(self.fn_address(f));
         }
         let rv = self.rvalue(e);
@@ -1111,7 +1119,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Try(inner) => self.try_op(e, inner),
             ExprKind::Name(_) | ExprKind::Field { .. } => match self.body.res.get(&e.id).cloned() {
                 Some(Res::Const(c)) => Rvalue::Use(Operand::Const(const_of(self.prog.consts[c as usize].value.as_ref()))),
-                Some(Res::FnRef(f)) => Rvalue::Use(Operand::Const(self.fn_address(f))),
+                Some(Res::FnRef(_)) => Rvalue::Use(self.operand(e)),
                 Some(Res::Variant { variant, .. }) => {
                     let t = self.ety(e);
                     Rvalue::Variant(t, variant, vec![])
@@ -1239,6 +1247,18 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let ft = self.l.intern(&ft);
                 let ret = self.l.intern(&r);
                 Rvalue::Extern(Callee::Pointer(fp, ft), a, ret, loc)
+            }
+            Some(Res::ValueCall) => {
+                // a call through a function value: the callee is the expression
+                let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a value call is a call expression") };
+                let ft = self.body.ty(callee.id).clone().subst(&self.targs);
+                let Ty::Fn(ps, r) = &ft else { unreachable!("the callee is a function value") };
+                let (ps, r) = (ps.clone(), (**r).clone());
+                let fp = self.operand(callee);
+                let a = args.iter().zip(ps.iter()).map(|(a, pt)| self.arg_for(&a.expr, ParamMode::Borrow, pt)).collect();
+                let ft = self.l.intern(&ft);
+                let ret = self.l.intern(&r);
+                Rvalue::Extern(Callee::Value(fp, ft), a, ret, loc)
             }
             Some(Res::Variant { variant, .. }) => {
                 let t = self.ety(e);

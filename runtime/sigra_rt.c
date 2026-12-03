@@ -755,6 +755,11 @@ void sg_show_ptr(sg_str *buf, const void *p) {
 }
 
 // A C function pointer (`extern "C" fn(...)`) prints as its address.
+// A Sigra function value prints as `fn`, the same in every run.
+void sg_show_fnvalue(sg_str *buf) {
+    sg_str_append_raw(buf, "fn", 2);
+}
+
 void sg_show_fnptr(sg_str *buf, const void *f) {
     char tmp[48];
     int n = f ? snprintf(tmp, sizeof tmp, "fn(%p)", f) : snprintf(tmp, sizeof tmp, "fn(null)");
@@ -1354,6 +1359,37 @@ void sg_list_sort(sg_list *l, int64_t esize, sg_cmp_fn cmp) {
             int64_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi) {
                 if (cmp(a + j * esize, a + i * esize) < 0) memcpy(b + (k++) * esize, a + (j++) * esize, (size_t)esize);
+                else memcpy(b + (k++) * esize, a + (i++) * esize, (size_t)esize);
+            }
+            if (i < mid) memcpy(b + k * esize, a + i * esize, (size_t)((mid - i) * esize)), k += mid - i;
+            if (j < hi) memcpy(b + k * esize, a + j * esize, (size_t)((hi - j) * esize));
+        }
+        uint8_t *t = a;
+        a = b;
+        b = t;
+    }
+    if (a != l->ptr) {
+        memcpy(l->ptr, a, (size_t)(n * esize));
+        free(a);
+    } else {
+        free(b);
+    }
+}
+
+// `xs.sort_by(before)`: the same stable merge sort, asking the Sigra function `before` through an
+// adapter the compiler writes for the element type. An element moves ahead of an earlier one only
+// when `before(later, earlier)` is true, so elements it does not order keep their order.
+void sg_list_sort_by(sg_list *l, int64_t esize, int32_t (*adapter)(void *, const void *, const void *), void *before) {
+    int64_t n = l->len;
+    if (n < 2) return;
+    uint8_t *a = l->ptr, *b = sg_alloc(n * esize);
+    for (int64_t width = 1; width < n; width *= 2) {
+        for (int64_t lo = 0; lo < n; lo += 2 * width) {
+            int64_t mid = lo + width < n ? lo + width : n;
+            int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int64_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (adapter(before, a + j * esize, a + i * esize)) memcpy(b + (k++) * esize, a + (j++) * esize, (size_t)esize);
                 else memcpy(b + (k++) * esize, a + (i++) * esize, (size_t)esize);
             }
             if (i < mid) memcpy(b + k * esize, a + i * esize, (size_t)((mid - i) * esize)), k += mid - i;

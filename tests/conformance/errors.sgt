@@ -321,10 +321,10 @@ fn f() -> Int {
 fn main() {}
 --- error E0313
 
-=== functions are not values
-fn f() {}
+=== types are not values
+struct S { x: Int }
 fn main() {
-    let g = f
+    let g = S
 }
 --- error E0314
 

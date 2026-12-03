@@ -140,7 +140,7 @@ fn subst_rv(rv: &mut Rvalue, consts: &HashMap<LocalIx, Const>) -> bool {
             }
         }
         Rvalue::Call(_, args) | Rvalue::Op(_, args, _) | Rvalue::Extern(Callee::Symbol(_), args, _, _) => c |= subst_args(args, consts),
-        Rvalue::Extern(Callee::Pointer(o, _), args, _, _) => {
+        Rvalue::Extern(Callee::Pointer(o, _), args, _, _) | Rvalue::Extern(Callee::Value(o, _), args, _, _) => {
             c |= subst_op(o, consts);
             c |= subst_args(args, consts);
         }

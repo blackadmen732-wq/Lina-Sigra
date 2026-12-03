@@ -947,6 +947,11 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
     let (path, args, span) = match te {
         TypeExpr::Unit(_) => return Ty::Unit,
         TypeExpr::Path { path, args, span } => (path, args, *span),
+        TypeExpr::Fn { params, ret, .. } => {
+            let ps = params.iter().map(|p| resolve_type(prog, diags, p, m, generics, self_ty)).collect();
+            let r = ret.as_ref().map_or(Ty::Unit, |rt| resolve_type(prog, diags, rt, m, generics, self_ty));
+            return Ty::Fn(ps, Box::new(r));
+        }
         TypeExpr::CFn { params, ret, .. } => {
             // a C function pointer: C data in, C data (or nothing) out
             let mut ps = Vec::new();

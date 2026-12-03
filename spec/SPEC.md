@@ -203,6 +203,7 @@ every module. It defines `Option<T>` and `Result<T, E>` and their methods (§11.
 | `List<T>` | a growable sequence of `T` |
 | `Map<K, V>` | keys of type `K` with one value of type `V` each, in insertion order *(0.4, §11.7)* |
 | `Ptr<T>` | a raw C pointer to C data, for the Sigra Bridge *(0.4, §13)* |
+| `fn(A, B) -> R` | a Sigra function as a value *(0.4, §3.7)* |
 | `extern "C" fn(A, B) -> R` | a C function pointer, for callbacks *(0.4, §13.2)* |
 | `Set<T>` | distinct values of type `T`, in insertion order *(0.4, §11.7)* |
 | `Option<T>` | `Some(T)` or `None` (prelude enum) |
@@ -225,7 +226,7 @@ semantics are unchanged. An enum needs at least one variant.
 
 ### 3.3 Copy and move types
 
-A type is **Copy** if it is a number type, `Bool`, `()`, or a struct or enum whose fields are all
+A type is **Copy** if it is a number type, `Bool`, `()`, a function type, or a struct or enum whose fields are all
 Copy, and it is not recursive. `String`, `List<T>`, `Map<K, V>`, `Set<T>` and every type containing
 one are **move** types.
 Copy values are duplicated when used by value; move values are moved (§8).
@@ -290,6 +291,36 @@ default number types.
 - **Foreign functions** take and return every number type with its C type (§13).
 
 ---
+
+### 3.7 Functions as values *(0.4)*
+
+`fn(A, B) -> R` is the type of a function taken as a value (`fn(A)` returns nothing). Naming a
+function without calling it gives such a value: `xs.sort_by(by_score)`, `let f: fn(Int) -> Int =
+double`. A value can be passed, returned, stored in a variable, a field, a list or a map, compared
+with `==` (the same function), and printed (as `fn`). It is Copy. Calling it is `f(x, y)`, or
+`(value.field)(x, y)` for one held in a field; its contracts are checked as in a direct call.
+
+A function can be a value when it is a plain top-level function: not a method, a generic
+function, a built-in or a foreign function, with plain (borrowed) parameters, and **without
+effects** (E0417). The last rule keeps the effect system whole: a value can be called anywhere,
+including in functions whose `uses` list does not cover what the function behind it does. Where
+C expects an `extern "C" fn(...)`, a function becomes a callback instead (§13.2).
+
+```sigra
+struct Student { name: String, score: Int }
+
+fn higher_score(a: Student, b: Student) -> Bool {
+    a.score > b.score
+}
+
+fn main() uses console {
+    var students = [Student { name: "ann", score: 70 }, Student { name: "bob", score: 95 }]
+    students.sort_by(higher_score)
+    println(students[0].name)    // bob
+}
+```
+
+Sigra has no closures (anonymous functions); a function value cannot capture local variables.
 
 ## 4. Declarations (Normative)
 
@@ -773,7 +804,9 @@ buffer geometrically, so building text with `push` and `+=` takes linear time.
 `contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sum()` (`List<Int>` or
 `List<Float>` only; `0` for an empty list; an `Int` sum panics on overflow like `+`) *(0.4)*, `sort()` (`T: Ord`;
 stable: equal elements keep their order; floats ascend by `<`, so `0.0` and `-0.0` are equal, and
-every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only), `extend(own other)` (moves every element of
+every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only),
+`sort_by(before: fn(T, T) -> Bool)` (`mut self`; a stable sort in which `a` goes ahead of `b`
+when `before(a, b)` is true; elements it does not order keep their order; §3.7) *(0.4)*, `extend(own other)` (moves every element of
 `other` to the end) *(0.4)*. Methods that change the list take
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).
@@ -1021,8 +1054,8 @@ as it would call a C function with the same prototype; C structs cross as descri
 parameter types and result must be the pointer's, in the same order (E0401). It must be a plain
 function, not a method, a generic function or a built-in, and its parameters must be plain: C
 passes every argument by value, so `mut` and `own` parameters cannot be filled (E0417). A function
-declared in an `extern "C"` block can be handed over the same way. Elsewhere a function is not a
-value (E0314).
+declared in an `extern "C"` block can be handed over the same way. Elsewhere a function named
+without a call is a Sigra function value (§3.7).
 
 ```sigra
 extern "C" {

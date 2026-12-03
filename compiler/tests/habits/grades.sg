@@ -1,0 +1,31 @@
+struct Student {
+    name: String,
+    score: Int,
+}
+
+fn grade(score: Int) -> String {
+    if score >= 90 { return "A" }
+    if score >= 80 { return "B" }
+    if score >= 70 { return "C" }
+    "F"
+}
+
+fn higher_score(a: Student, b: Student) -> Bool {
+    a.score > b.score
+}
+
+fn main() uses console {
+    var students: List<Student> = []
+    while let Some(line) = read_line() {
+        let parts = line.split(",")
+        students.push(Student { name: parts[0].trim(), score: parts[1].trim().parse_int().unwrap() })
+    }
+    students.sort_by(higher_score)
+    var total = 0
+    for s in students {
+        println(f"{s.name} {s.score} {grade(s.score)}")
+        total += s.score
+    }
+    let avg = total / students.len()
+    println(f"average {avg}")
+}

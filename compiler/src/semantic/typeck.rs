@@ -197,6 +197,7 @@ impl<'a> FnChecker<'a> {
             Ty::Set(e) => Ty::set(self.resolve(&e)),
             Ty::Ptr(e) => Ty::ptr(self.resolve(&e)),
             Ty::CFn(ps, r) => Ty::CFn(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(&r))),
+            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(&r))),
             Ty::Adt(id, args) => Ty::Adt(id, args.iter().map(|a| self.resolve(a)).collect()),
             other => other,
         }
@@ -207,7 +208,7 @@ impl<'a> FnChecker<'a> {
             Ty::Var(w) => w == v,
             Ty::List(e) | Ty::Set(e) | Ty::Ptr(e) => self.occurs(v, &e),
             Ty::Map(k, x) => self.occurs(v, &k) || self.occurs(v, &x),
-            Ty::CFn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            Ty::CFn(ps, r) | Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
             Ty::Adt(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }
@@ -240,7 +241,7 @@ impl<'a> FnChecker<'a> {
                 k && self.unify(v1, v2)
             }
             (Ty::Adt(i, xs), Ty::Adt(j, ys)) => i == j && xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| self.unify(x, y)),
-            (Ty::CFn(p1, r1), Ty::CFn(p2, r2)) => p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(x, y)| self.unify(x, y)) && self.unify(r1, r2),
+            (Ty::CFn(p1, r1), Ty::CFn(p2, r2)) | (Ty::Fn(p1, r1), Ty::Fn(p2, r2)) => p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(x, y)| self.unify(x, y)) && self.unify(r1, r2),
             (x, y) => x == y,
         }
     }
@@ -1115,12 +1116,7 @@ impl<'a> FnChecker<'a> {
                 if let Some(Ty::CFn(ps, r)) = expected.map(|t| self.shallow(t)) {
                     return self.callback(e, f, &ps, &r);
                 }
-                let name = self.prog.func(f).name.clone();
-                self.err(
-                    Diagnostic::error("E0314", e.span, format!("`{}` is a function, not a value", name))
-                        .help(format!("call it: `{}(...)`; a function is a value only where C expects a callback, an `extern \"C\" fn(...)`", name)),
-                );
-                Ty::Error
+                self.function_value(e, f)
             }
             PathRes::Module(_) | PathRes::Adt(_) | PathRes::Builtin(_) => {
                 self.err(Diagnostic::error("E0314", e.span, "this is a module or a type, not a value"));
@@ -1319,6 +1315,10 @@ impl<'a> FnChecker<'a> {
                         let t = self.check_expr(callee, None);
                         return self.call_pointer(e, &t, args, callee.span);
                     }
+                    if let Ty::Fn(..) = self.shallow(&t) {
+                        let t = self.check_expr(callee, None);
+                        return self.call_value(e, &t, args);
+                    }
                     self.err(Diagnostic::error("E0405", callee.span, format!("`{}` is a variable, not a function", n.name)));
                     self.check_args_loosely(args);
                     return Ty::Error;
@@ -1344,6 +1344,9 @@ impl<'a> FnChecker<'a> {
                 let t = self.check_expr(callee, None);
                 if let Ty::CFn(..) = self.shallow(&t) {
                     return self.call_pointer(e, &t, args, callee.span);
+                }
+                if let Ty::Fn(..) = self.shallow(&t) {
+                    return self.call_value(e, &t, args);
                 }
                 self.err(Diagnostic::error("E0405", callee.span, "this expression cannot be called"));
                 self.check_args_loosely(args);
@@ -1580,6 +1583,55 @@ impl<'a> FnChecker<'a> {
         self.body.call_sites.push((f, e.span));
         self.body.res.insert(e.id, Res::FnRef(f));
         want
+    }
+
+    /// A function named as a value: `xs.sort_by(by_score)`, `let f: fn(Int) -> Int = double`.
+    /// It must be a plain function (not a method, a generic function, a built-in or a foreign
+    /// one) with plain parameters, and it must perform no effects: a value can be called anywhere,
+    /// so effects behind it would escape the `uses` lists that the effect system relies on.
+    fn function_value(&mut self, e: &Expr, f: FnId) -> Ty {
+        let fd = self.prog.func(f).clone();
+        let problem = match &fd.kind {
+            FnKind::Builtin(_) => Some(format!("`{}` is built in and cannot be a value; write a function that calls it", fd.name)),
+            FnKind::Extern(..) => Some(format!("`{}` is a foreign function and cannot be a Sigra value; write a function that calls it", fd.name)),
+            _ if fd.self_mode.is_some() => Some(format!("`{}` is a method and cannot be a value; write a function that calls it", fd.name)),
+            _ if !fd.generics.is_empty() => Some(format!("`{}` is generic, so it is not one function; write one for the types you need", fd.name)),
+            _ if !fd.effects.is_empty() => Some(format!("`{}` performs `{}`, and a function value may not perform effects; it could be called where they are not declared", fd.name, fd.effects.join("`, `"))),
+            _ => fd.params.iter().find(|p| p.mode != ParamMode::Borrow).map(|p| {
+                let m = if p.mode == ParamMode::Mut { "mut" } else { "own" };
+                format!("parameter `{}` of `{}` is `{}`; a function value's parameters are plain (borrowed)", p.name, fd.name, m)
+            }),
+        };
+        let t = Ty::Fn(fd.params.iter().map(|p| p.ty.clone()).collect(), Box::new(fd.ret.clone()));
+        if let Some(msg) = problem {
+            self.err(Diagnostic::error("E0417", e.span, msg).help("a function is a value when it is a plain, non-generic function without effects (§3.7)"));
+            return Ty::Error;
+        }
+        self.body.calls.push(f);
+        self.body.call_sites.push((f, e.span));
+        self.body.res.insert(e.id, Res::FnRef(f));
+        t
+    }
+
+    /// A call through a Sigra function value. Its effects are none (see `function_value`), and its
+    /// parameters are borrowed, so it is checked like a call of a plain function.
+    fn call_value(&mut self, e: &Expr, t: &Ty, args: &[Arg]) -> Ty {
+        let Ty::Fn(ps, r) = self.shallow(t) else { return Ty::Error };
+        if args.len() != ps.len() {
+            let n = ps.len();
+            self.err(Diagnostic::error("E0402", e.span, format!("this function takes {} argument{}, but {} were given", n, if n == 1 { "" } else { "s" }, args.len())));
+            self.check_args_loosely(args);
+        } else {
+            for (arg, pt) in args.iter().zip(ps.iter()) {
+                if arg.is_mut {
+                    let mspan = Span::new(arg.span.file, arg.span.lo, arg.span.lo + 4);
+                    self.err(Diagnostic::error("E0505", arg.span, "a function value borrows its arguments; `mut` is not allowed").fix(mspan, "", "remove `mut`"));
+                }
+                self.check_expr(&arg.expr, Some(pt));
+            }
+        }
+        self.body.res.insert(e.id, Res::ValueCall);
+        *r
     }
 
     /// A call through a C function pointer. The compiler cannot see the code it reaches, so the
@@ -2123,6 +2175,7 @@ fn erase_vars(t: Ty) -> Ty {
         Ty::Set(e) => Ty::set(erase_vars(*e)),
         Ty::Ptr(e) => Ty::ptr(erase_vars(*e)),
         Ty::CFn(ps, r) => Ty::CFn(ps.into_iter().map(erase_vars).collect(), Box::new(erase_vars(*r))),
+        Ty::Fn(ps, r) => Ty::Fn(ps.into_iter().map(erase_vars).collect(), Box::new(erase_vars(*r))),
         Ty::Adt(id, args) => Ty::Adt(id, args.into_iter().map(erase_vars).collect()),
         other => other,
     }

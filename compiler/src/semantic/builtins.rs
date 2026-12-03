@@ -93,6 +93,7 @@ pub enum Builtin {
     /// not empty. Used by a consuming `for` loop.
     ListTakeLast,
     ListSum,
+    ListSortBy,
     ListSort,
     ListSwap,
     ListJoin,
@@ -402,6 +403,7 @@ pub fn register(prog: &mut Program) {
     def(prog, "swap", l, lt(), 1, Some(Mut), vec![("i", Borrow, Ty::Int), ("j", Borrow, Ty::Int)], Ty::Unit, &[], B::ListSwap);
     def(prog, "join", l, lt(), 1, Some(Borrow), vec![("separator", Borrow, Ty::Str)], Ty::Str, &[], B::ListJoin);
     def(prog, "sum", l, lt(), 1, Some(Borrow), vec![], t(), &[], B::ListSum);
+    def(prog, "sort_by", l, lt(), 1, Some(Mut), vec![("before", Borrow, Ty::Fn(vec![t(), t()], Box::new(Ty::Bool)))], Ty::Unit, &[], B::ListSortBy);
     def(prog, "new", l, lt(), 1, None, vec![], Ty::list(t()), &[], B::ListNew);
     def(prog, "filled", l, vec![g("T", Bounds::CLONE)], 1, None, vec![("count", Borrow, Ty::Int), ("value", Borrow, t())], Ty::list(t()), &[], B::ListFilled);
     def(prog, "with_capacity", l, lt(), 1, None, vec![("capacity", Borrow, Ty::Int)], Ty::list(t()), &[], B::ListWithCapacity);

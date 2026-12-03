@@ -188,12 +188,14 @@ pub enum TypeExpr {
     Unit(Span),
     /// `extern "C" fn(A, B) -> R`: a C function pointer (Sigra Bridge callbacks).
     CFn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, span: Span },
+    /// `fn(A, B) -> R`: a Sigra function value.
+    Fn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, span: Span },
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Path { span, .. } | TypeExpr::Unit(span) | TypeExpr::CFn { span, .. } => *span,
+            TypeExpr::Path { span, .. } | TypeExpr::Unit(span) | TypeExpr::CFn { span, .. } | TypeExpr::Fn { span, .. } => *span,
         }
     }
 }
