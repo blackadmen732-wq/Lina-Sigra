@@ -898,11 +898,18 @@ impl<'a> Checker<'a> {
                         });
                     }
                     ForIter::Each(it) => {
-                        self.expr(it, Use::Borrow);
+                        // a `for` over a list that nothing else can see (the result of a call or a
+                        // list literal) consumes it: each element is moved into the loop variable,
+                        // which owns it. The lowering reads this decision from `Body::consuming`.
+                        let temporary = matches!(it.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::List(_)) && self.place_of(it).is_none();
+                        self.expr(it, if temporary { Use::Consume } else { Use::Borrow });
+                        if temporary {
+                            self.consuming.insert(it.id);
+                        }
                         let freeze = self.place_of(it).map(|p| p.root);
                         if let Some(v) = var {
                             let t = self.body.locals[v as usize].ty.clone();
-                            self.class[v as usize] = if self.is_copy(&t) { Class::Owned } else { Class::Shared };
+                            self.class[v as usize] = if temporary || self.is_copy(&t) { Class::Owned } else { Class::Shared };
                         }
                         self.looped(s.span, freeze.map(|r| (r, it.span)), |_| true, |c| {
                             if let Some(v) = var {

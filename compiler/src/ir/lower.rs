@@ -642,6 +642,37 @@ impl<'l, 'a> FnLower<'l, 'a> {
                         self.loops.pop();
                         self.emit(Stmt::Loop { label: lbl, body: bstmts, latch });
                     }
+                    ForIter::Each(it) if self.body.consuming.contains(&it.id) && self.list_elem(it).map_or(false, |e| self.needs_drop(e)) => {
+                        // a consuming `for` over a temporary list: reverse it once, then take the
+                        // last element each time. The list holds exactly the elements not yet
+                        // visited, so a `break` or `return` drops only those, and an element moved
+                        // out of the loop variable is not dropped twice.
+                        let elem = self.list_elem(it).unwrap();
+                        let lp = self.place_or_temp(it);
+                        let loc = self.loc(s.span);
+                        let unit = self.local("unit", T_UNIT, false);
+                        self.emit(Stmt::Assign(Place::local(unit), Rvalue::Op(Op::Builtin(Builtin::ListReverse, vec![elem]), vec![Arg::Mut(lp.clone())], loc)));
+                        let lbl = self.label();
+                        let depth = self.scopes.len();
+                        self.loops.push((lbl, depth));
+                        let bstmts = self.block_of(|s| {
+                            let len = s.local("len", T_INT, false);
+                            s.emit(Stmt::Assign(Place::local(len), Rvalue::Op(Op::Builtin(Builtin::ListLen, vec![elem]), vec![Arg::Ref(lp.clone())], loc)));
+                            let c = s.bool_tmp(Rvalue::Bin(BinOp::Lt, T_INT, Operand::Const(Const::Int(0)), Operand::Copy(Place::local(len)), loc));
+                            s.emit(Stmt::If(c, vec![], vec![Stmt::Break(lbl)]));
+                            s.scope_enter();
+                            let name = s.body.locals[lid as usize].name.clone();
+                            let v = s.owned(&name, elem);
+                            s.emit(Stmt::Assign(Place::local(v), Rvalue::Op(Op::Builtin(Builtin::ListTakeLast, vec![elem]), vec![Arg::Mut(lp.clone())], loc)));
+                            s.flush();
+                            s.set_init(v);
+                            s.map.insert(lid, v);
+                            s.block_stmts(body);
+                            s.scope_exit();
+                        });
+                        self.loops.pop();
+                        self.emit(Stmt::Loop { label: lbl, body: bstmts, latch: vec![] });
+                    }
                     ForIter::Each(it) => {
                         let lp = self.place_or_temp(it);
                         let lt = self.ety(it);
@@ -908,6 +939,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
 
     /// A place holding the value of `e`, borrowing it if it is a place, otherwise computing it
     /// into a temporary dropped at the end of the enclosing statement.
+    /// The element type of a list-typed expression.
+    fn list_elem(&mut self, e: &Expr) -> Option<TyId> {
+        let t = self.ety(e);
+        match self.kind(t) {
+            TyKind::List(el) => Some(el),
+            _ => None,
+        }
+    }
+
     fn place_or_temp(&mut self, e: &Expr) -> Place {
         if let Some(p) = self.try_place(e) {
             return p;

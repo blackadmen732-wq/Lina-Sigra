@@ -388,7 +388,7 @@ which they run does not matter.
 | `while c { }` | loop while `c` is `true` |
 | `while let p = e { }` | loop while `e` matches `p` |
 | `for x in a..b { }` | `x` takes `a, a+1, ..., b-1`; `a..=b` includes `b`; an empty or reversed range runs zero times |
-| `for x in list { }` | `x` borrows each element in order (a copy for Copy elements) |
+| `for x in list { }` | `x` borrows each element in order (a copy for Copy elements); over a temporary list, `x` owns each element (O4) |
 | `break` / `continue` | leave / restart the innermost loop (E0411 outside a loop) |
 
 Every variable is initialised where it is declared. Variables may be shadowed by a later `let`.
@@ -574,6 +574,10 @@ next iteration is E0508.
 **O4. Borrows.** A plain parameter borrows its argument read-only for the duration of the call;
 `for x in list` borrows each element; a borrowing match borrows parts of its value. A borrow
 cannot be stored or returned: it lives exactly as long as the call, loop body or match arm.
+*(0.4)* A `for` over a temporary list, the result of a call, a method call or a list literal
+(`for w in line.split_whitespace()`), consumes it instead: nothing else can see the list, so the
+loop variable owns each element and may move it. Elements not visited when the loop ends early
+(`break`, `return`) are dropped.
 Moving out of a borrow is E0502: a borrowed parameter, a borrowing loop variable or match
 binding, or any list element (`xs[i]`); use `.clone()`, `pop()` or `remove(i)`.
 

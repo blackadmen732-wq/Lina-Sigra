@@ -89,6 +89,9 @@ pub enum Builtin {
     ListContains,
     ListIndexOf,
     ListReverse,
+    /// Internal (no name in the language): remove and return the last element of a list that is
+    /// not empty. Used by a consuming `for` loop.
+    ListTakeLast,
     ListSort,
     ListSwap,
     ListJoin,

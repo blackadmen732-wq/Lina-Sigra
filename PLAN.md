@@ -166,11 +166,11 @@ benchmark's own solutions showed, labelled as such.
 | Round | Weak point found | Change | Measured |
 | --- | --- | --- | --- |
 | 1 (2026-12-03) | Writing the ten Sigra reference solutions: `'('` was a lexer error whose hint (double quotes) led to a type error, since `byte(i)` is an `Int`; there was no `split_whitespace`, and the suggested fix for it was `split`, which takes a separator, so applying the fix caused the next error; `'text'` (Python's quotes) gave two errors and no fix | Character literals (`'a'`, `'\n'`: an ASCII byte as an `Int`, §1.6, E0107 for the rest, with a fix to double quotes for text); `String.split_whitespace()`; a misspelt method is fixed only to one taking the same number of arguments | Each of the three habits went from one or two errors with no working fix to compiling, or to one error whose fix compiles (`tests/habits.rs`). The Sigra reference solutions shrank from 5,672 to 5,468 bytes, with no byte codes like `40` for `(` left in them |
+| 2 (2026-12-03) | `for word in line.split_whitespace() { best = word }` was E0502 (moving out of a loop variable that borrows), although the list is a temporary nothing else can see; the fix (`.clone()`) worked, but cost a repair round and a copy | A `for` over a temporary list (a call, method call or list literal) consumes it and the loop variable owns each element (§8 O4). It is lowered as one reverse, then taking the last element each time, so `break` and `return` drop exactly the elements not yet visited | The pattern compiles with no change; a loop over a variable still borrows (E0502), both in the conformance suite. valgrind finds no leak or double free with `break`, `continue`, `return` and nested lists (`tests/habits.rs`). Over 2,000,000 words, median of 5 runs: 166 ms against 170 ms with `.clone()`, the same peak memory: no measurable cost |
 
-Next candidate: `for word in line.split_whitespace() { best = word }` is E0502 (moving out of a
-loop variable that borrows), although the list is a temporary that nothing else can see. A `for`
-over a temporary could consume it, as a `match` on a temporary already does (O11). Today the
-diagnostic's fix (`.clone()`) is right, so this costs one repair round rather than a dead end.
+Next candidate: no test checks memory. Ownership promises that nothing leaks and nothing is freed
+twice, but only the round-2 test runs a program under valgrind. Running every valid conformance
+program under valgrind would check the promise across the whole language.
 
 Tools in this track study open projects (SWE-agent, AutoCodeRover, Agentless, Semgrep,
 OpenReviewer and open-weight code models) through their published papers, code and licenses.

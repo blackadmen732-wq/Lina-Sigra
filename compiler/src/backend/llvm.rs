@@ -2396,6 +2396,18 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 }
                 self.option(dest, &ok, &r, T_INT)
             }
+            B::ListTakeLast => {
+                let el = tys[0];
+                let l = self.arg_ptr(&args[0], T_UNIT);
+                let (data, lp, len) = self.list_parts(&l);
+                let (n, a, v) = (self.tmp(), self.tmp(), self.tmp());
+                let elt = self.e.lty(el);
+                self.line(format!("{} = sub i64 {}, 1", n, len));
+                self.line(format!("store i64 {}, ptr {}", n, lp));
+                self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, data, n));
+                self.line(format!("{} = load {}, ptr {}", v, elt, a));
+                v
+            }
             B::ListReverse => {
                 let el = tys[0];
                 let l = self.arg_ptr(&args[0], T_UNIT);

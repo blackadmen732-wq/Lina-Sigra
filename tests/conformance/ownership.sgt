@@ -118,6 +118,74 @@ fn main() {
 }
 --- error E0502
 
+=== a for loop over a temporary list owns its elements
+fn take(own s: String) -> Int {
+    s.len()
+}
+
+fn words() -> List<String> {
+    ["one", "three", "five"]
+}
+
+fn first_long(min: Int) -> Option<String> {
+    for w in words() {
+        if w.len() >= min {
+            return Some(w)
+        }
+    }
+    None
+}
+
+fn main() uses console {
+    var best = ""
+    for w in "the quick brown fox".split_whitespace() {
+        if w.len() > best.len() {
+            best = w
+        }
+    }
+    println(best)
+    var total = 0
+    for w in words() {
+        total += take(w)
+    }
+    println(total)
+    var kept: List<String> = []
+    for w in ["x", "y", "z"] {
+        if w == "y" {
+            continue
+        }
+        if w == "q" {
+            break
+        }
+        kept.push(w)
+    }
+    println(kept)
+    println(first_long(4))
+    for row in [["p", "q"], ["r"]] {
+        for s in row {
+            print(s)
+        }
+    }
+    println("")
+}
+--- stdout
+quick
+12
+["x", "z"]
+Some("three")
+pqr
+
+=== the loop variable still borrows when the list is a variable
+fn main() uses console {
+    let names = "a b".split_whitespace()
+    var best = ""
+    for n in names {
+        best = n
+    }
+    println(best)
+}
+--- error E0502
+
 === cannot assign to a let binding
 fn main() {
     let n = 1
