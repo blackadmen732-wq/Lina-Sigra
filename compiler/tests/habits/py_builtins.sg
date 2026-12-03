@@ -1,0 +1,12 @@
+fn main() uses console {
+    var total = 0
+    var count = 0
+    while let Some(line) = read_line() {
+        if len(line) == 0 {
+            continue
+        }
+        total += int(line)
+        count += 1
+    }
+    println(f"{total} {count}")
+}

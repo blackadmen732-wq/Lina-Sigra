@@ -787,7 +787,9 @@ A `String` is a sequence of bytes. String literals are UTF-8; methods work on by
 separator splits into single bytes), `split_whitespace() -> List<String>` (the words: the runs
 of bytes between ASCII spaces, tabs, line breaks, `\v` and `\f`, never an empty string) *(0.4)*,
 `lines() -> List<String>` (splits on `\n`, drops a trailing `\r`, no final empty line), `trim()`,
-`to_upper()`, `to_lower()`, `repeat(n)`,
+`to_upper()`, `to_lower()`, `repeat(n)`, `replace(from, to)` (a copy in which every
+non-overlapping `from`, left to right, is replaced by `to`; an empty `from` matches before each byte
+and at the end) *(0.4)*,
 `parse_int() -> Option<Int>` (an optional sign, then digits, with a single `_` allowed between
 two digits; no spaces; `None` on overflow), `parse_float() -> Option<Float>` (an optional sign,
 then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `.5`, `1.` or

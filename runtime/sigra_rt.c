@@ -479,6 +479,34 @@ void sg_str_repeat(sg_str *out, const sg_str *s, int64_t times, const char *file
     *out = r;
 }
 
+// `s.replace(from, to)`: every non-overlapping `from`, left to right, becomes `to`. An empty
+// `from` matches before each byte and at the end, as in Rust and Python.
+void sg_str_replace(sg_str *out, const sg_str *s, const sg_str *from, const sg_str *to) {
+    sg_str r = {NULL, 0, 0};
+    int64_t i = 0;
+    if (from->len == 0) {
+        for (; i < s->len; i++) {
+            sg_str_append(&r, to);
+            sg_str_append_raw(&r, (const char *)s->ptr + i, 1);
+        }
+        sg_str_append(&r, to);
+        *out = r;
+        return;
+    }
+    while (i < s->len) {
+        if (i + from->len <= s->len && memcmp(s->ptr + i, from->ptr, (size_t)from->len) == 0) {
+            sg_str_append(&r, to);
+            i += from->len;
+        } else {
+            int64_t j = i + 1;
+            while (j < s->len && s->ptr[j] != from->ptr[0]) j++;
+            sg_str_append_raw(&r, (const char *)s->ptr + i, j - i);
+            i = j;
+        }
+    }
+    *out = r;
+}
+
 void sg_str_from_byte(sg_str *out, int64_t b, const char *file, int32_t line, int32_t col) {
     if (b < 0 || b > 255) panicf(file, line, col, "byte value %lld is out of range 0..=255", (long long)b, 0);
     uint8_t c = (uint8_t)b;

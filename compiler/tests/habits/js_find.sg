@@ -1,0 +1,9 @@
+fn main() uses console {
+    const names = ["b", "a"]
+    let n = names.length
+    for i in 0..n {
+        if names[i] === "a" {
+            console.log("found")
+        }
+    }
+}

@@ -897,3 +897,24 @@ fn main() uses console {
     println(ps.min().is_some())
 }
 --- error E0409
+
+=== replace in a string
+fn main() uses console {
+    println("banana".replace("an", "AN"))
+    println("aaaa".replace("aa", "b"))
+    println("abc".replace("", "-"))
+    println("".replace("", "x"))
+    println("abc".replace("z", "y"))
+    println("x.y.z".replace(".", ""))
+    let s = "keep"
+    let t = s.replace("e", "o")
+    println(f"{s} {t}")
+}
+--- stdout
+bANANa
+bb
+-a-b-c-
+x
+abc
+xyz
+keep koop

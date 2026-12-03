@@ -2388,6 +2388,12 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = load {}, ptr {}", v, lt, slot));
                 self.option(dest, &ok, &v, vt)
             }
+            B::StrReplace => {
+                let s = self.arg_ptr(&args[0], T_STR);
+                let from = self.arg_ptr(&args[1], T_STR);
+                let to = self.arg_ptr(&args[2], T_STR);
+                self.out_str(|o| format!("call void @sg_str_replace(ptr {}, ptr {}, ptr {}, ptr {})", o, s, from, to))
+            }
             B::StrRepeat => {
                 let s = self.arg_ptr(&args[0], T_STR);
                 let n = self.arg_val(&args[1], T_INT);
@@ -3443,6 +3449,7 @@ declare void @sg_str_to_lower(ptr, ptr)
 declare i8 @sg_str_parse_int(ptr, ptr)
 declare i8 @sg_str_parse_float(ptr, ptr)
 declare void @sg_str_repeat(ptr, ptr, i64, ptr, i32, i32)
+declare void @sg_str_replace(ptr, ptr, ptr, ptr)
 declare void @sg_str_from_byte(ptr, i64, ptr, i32, i32)
 declare void @sg_show_int(ptr, i64)
 declare void @sg_show_float(ptr, double, i32)

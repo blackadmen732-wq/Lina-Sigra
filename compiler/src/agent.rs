@@ -287,7 +287,11 @@ pub fn apply_fixes(prog: &Program, diags: &Diags) -> (BTreeMap<String, String>, 
     }
     let mut out = BTreeMap::new();
     let mut applied = Vec::new();
-    for (file, mut fixes) in by_file {
+    for (file, fixes) in by_file {
+        // a fix inside the span of a larger one is dropped: the larger one rewrites that text
+        // (a C-style `for` header and the semicolons in it); the next run finds what remains
+        let inside = |s: &Span, o: &Span| o.lo <= s.lo && s.hi <= o.hi && (o.lo, o.hi) != (s.lo, s.hi);
+        let mut fixes: Vec<_> = fixes.iter().filter(|(s, _, _)| !fixes.iter().any(|(o, _, _)| inside(s, o))).cloned().collect();
         fixes.sort_by_key(|(s, _, _)| (std::cmp::Reverse(s.lo), std::cmp::Reverse(s.hi)));
         let sf = prog.sources.file(crate::diag::FileId(file));
         let mut text = sf.text.clone();

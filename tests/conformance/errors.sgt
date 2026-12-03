@@ -844,3 +844,70 @@ fn main() uses console {
     println("{:?}", P { x: 1 })
 }
 --- error E0402
+
+=== Python's len function
+fn main() uses console {
+    println(len([1, 2]))
+}
+--- error E0301
+
+=== a C-style for loop
+fn main() uses console {
+    for (int i = 0; i < 3; i++) {
+        println(i)
+    }
+}
+--- error E0201 E0101
+
+=== Go's short declaration
+fn main() uses console {
+    x := 5
+    println(x)
+}
+--- error E0201
+
+=== a Go variable type without a colon
+fn main() uses console {
+    var y Int = 2
+    println(y)
+}
+--- error E0201
+
+=== JavaScript's const in a function
+fn main() uses console {
+    const x = 2
+    println(x)
+}
+--- error E0201
+
+=== JavaScript's strict equality
+fn main() uses console {
+    println(1 === 1)
+}
+--- error E0101
+
+=== Go's fmt.Println
+fn main() uses console {
+    fmt.Println(1)
+}
+--- error E0301
+
+=== Python's join on the separator
+fn main() uses console {
+    println(", ".join(["a", "b"]))
+}
+--- error E0305
+
+=== C++'s front on a list
+fn main() uses console {
+    let v = [1, 2]
+    println(v.front())
+}
+--- error E0305
+
+=== JavaScript's length field
+fn main() uses console {
+    let v = [1, 2]
+    println(v.length)
+}
+--- error E0304

@@ -902,6 +902,29 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
+        if (c0, c1) == (b':', b'=') {
+            // Go's `x := 5`
+            let line_start = self.text[..lo].rfind('\n').map_or(0, |p| p + 1);
+            let name = self.text[line_start..lo].trim();
+            let mut d = self.error("E0201", lo, lo + 2, "Sigra declares variables with `let` or `var`").help("`let x = 5` names a value that never changes, `var x = 5` a variable");
+            if !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
+                let from = line_start + (self.text[line_start..lo].len() - self.text[line_start..lo].trim_start().len());
+                d = d.fix(self.span(from, lo + 2), format!("var {} =", name), "declare it with `var`");
+            }
+            self.diags.push(d);
+            self.pos += 2;
+            self.push(Tok::Assign, lo);
+            return;
+        }
+        if (c0, c1, c2) == (b'=', b'=', b'=') || (c0, c1, c2) == (b'!', b'=', b'=') {
+            // JavaScript's strict equality
+            let op = if c0 == b'=' { "==" } else { "!=" };
+            let d = self.error("E0101", lo, lo + 3, format!("Sigra writes this comparison `{}`", op)).help("`==` compares values of the same type; there is no loose equality to avoid").fix(self.span(lo, lo + 3), op, format!("write `{}`", op));
+            self.diags.push(d);
+            self.pos += 3;
+            self.push(if c0 == b'=' { Tok::EqEq } else { Tok::NotEq }, lo);
+            return;
+        }
         if c0 == b'#' && c1 == b'[' {
             // a Rust attribute line: `#[derive(Debug, Clone, PartialEq)]`, `#[allow(...)]`
             let eol = self.src[lo..self.end].iter().position(|&c| c == b'\n').map_or(self.end, |n| lo + n);
@@ -990,7 +1013,12 @@ impl<'a> Lexer<'a> {
                 let ch = self.text[self.pos..].chars().next().unwrap_or('?');
                 self.pos += ch.len_utf8().max(1);
                 let mut d = self.error("E0101", lo, self.pos, format!("unexpected character `{}`", ch.escape_default()));
-                if ch == ';' {
+                let line_start = self.text[..lo].rfind('\n').map_or(0, |p| p + 1);
+                let c_for = (ch == ';' && !self.text[line_start..lo].contains(';')).then(|| c_style_for(&self.text[line_start..])).flatten();
+                if let Some((from, to, text)) = c_for {
+                    // `for (int i = 0; i < n; i++) {` as a range loop
+                    d = self.error("E0201", line_start + from, line_start + to, "Sigra has no C-style `for` loops").help("a counting loop is `for i in a..b` (`a..=b` to include `b`)").fix(self.span(line_start + from, line_start + to), text, "write a range loop");
+                } else if ch == ';' {
                     d = d.help("Sigra statements end at the end of a line; remove the `;`").fix(self.span(lo, self.pos), "", "remove the semicolon");
                 } else if !ch.is_ascii() {
                     d = d.help("identifiers are ASCII; put other text inside a string literal");
@@ -1079,4 +1107,38 @@ mod tests {
         let codes: Vec<_> = d.iter().map(|d| d.code).collect();
         assert_eq!(codes, vec!["E0103", "E0104", "E0104"]);
     }
+}
+
+/// A C, C++, Java, JavaScript or Go counting loop header on `line`, `for (int i = 0; i < n; i++) {`
+/// or `for i := 0; i <= n; i += 1 {`, as `for i in 0..n {` (`..=` for `<=`). Returns the byte
+/// range of the header in `line` (from `for` to the `{`) and the new text. Only loops that count
+/// up by one, with the variable compared on the left.
+pub fn c_style_for(line: &str) -> Option<(usize, usize, String)> {
+    let from = line.len() - line.trim_start().len();
+    let rest = line[from..].strip_prefix("for")?;
+    let brace = rest.find('{')?;
+    let mut head = rest[..brace].trim();
+    if head.starts_with('(') && head.ends_with(')') {
+        head = head[1..head.len() - 1].trim();
+    }
+    let parts: Vec<&str> = head.split(';').map(|p| p.trim()).collect();
+    let [init, cond, step] = parts.as_slice() else { return None };
+    // init: `[var|let|int|auto|size_t|long|let mut] i = a` or `i := a`
+    let (lhs, start) = init.split_once(":=").or_else(|| init.split_once('='))?;
+    let var = lhs.split_whitespace().last()?.trim_start_matches("mut ");
+    let ident = |s: &str| !s.is_empty() && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) && !s.starts_with(|c: char| c.is_ascii_digit());
+    if !ident(var) {
+        return None;
+    }
+    let start = start.trim();
+    let (op, end) = ["<=", "<"].iter().find_map(|op| cond.strip_prefix(var)?.trim_start().strip_prefix(op).map(|e| (*op, e.trim())))?;
+    let step = step.replace(' ', "");
+    if ![format!("{}++", var), format!("++{}", var), format!("{}+=1", var), format!("{0}={0}+1", var)].contains(&step) {
+        return None;
+    }
+    if start.is_empty() || end.is_empty() || start.contains(['{', '}', '"']) || end.contains(['{', '}', '"']) {
+        return None;
+    }
+    let range = if op == "<=" { "..=" } else { ".." };
+    Some((from, from + 3 + brace + 1, format!("for {} in {}{}{} {{", var, start, range, end)))
 }

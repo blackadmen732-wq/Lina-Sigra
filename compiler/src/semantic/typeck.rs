@@ -1299,7 +1299,8 @@ impl<'a> FnChecker<'a> {
                 let shown = self.prog.display(&other, &self.generics);
                 let mut d = Diagnostic::error("E0304", name.span, format!("`{}` has no field `{}`", shown, name.name));
                 if matches!(name.name.as_str(), "len" | "length" | "size" | "count") && matches!(other, Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Str) {
-                    d = d.help("use the method: `.len()`");
+                    // JavaScript's `xs.length`, Go's `len` written as a field
+                    d = d.help("use the method: `.len()`").fix(name.span, "len()", "call `len()`");
                 }
                 self.err(d);
                 Ty::Error
@@ -1332,13 +1333,20 @@ impl<'a> FnChecker<'a> {
                         let mut cands: Vec<String> = self.prog.module(self.module).items.iter().filter(|(_, r)| matches!(r, ItemRef::Fn(_))).map(|(k, _)| k.clone()).collect();
                         cands.extend(self.prog.builtin_fns.keys().cloned());
                         let mut d = Diagnostic::error("E0301", n.span, format!("unknown function `{}`", n.name)).label("not found in this scope");
+                        // Python's built-in functions, rewritten as the method for the argument's type
+                        let tys: Vec<Ty> = args.iter().map(|a| self.check_expr(&a.expr, None)).collect();
+                        let tys: Vec<Ty> = tys.iter().map(|t| self.shallow(t)).collect();
+                        if let Some(text) = self.python_builtin(&n.name, args, &tys) {
+                            d = d.help("Sigra uses methods for this").fix(e.span, text.clone(), format!("write `{}`", text));
+                            self.err(d);
+                            return Ty::Error;
+                        }
                         if let Some(s) = suggest_name(&n.name, cands.iter().map(|s| s.as_str())) {
                             d = d.help(format!("did you mean `{}`?", s)).fix(n.span, s, "use the similar name");
                         } else if matches!(n.name.as_str(), "len" | "str" | "int" | "float" | "range" | "sum" | "map" | "filter") {
                             d = d.help("Sigra uses methods for this: `xs.len()`, `x.to_string()`, `s.parse_int()`, `n.to_float()`; ranges are written `0..n`");
                         }
                         self.err(d);
-                        self.check_args_loosely(args);
                         return Ty::Error;
                     }
                 }
@@ -1393,6 +1401,34 @@ impl<'a> FnChecker<'a> {
                 Ty::Error
             }
         }
+    }
+
+    /// `len(x)`, `str(x)`, `int(s)`, `float(n)`, `abs(x)`, `min(a, b)` and `max(a, b)` as the Sigra
+    /// method call for the argument types, or None when there is no such method.
+    fn python_builtin(&self, name: &str, args: &[Arg], tys: &[Ty]) -> Option<String> {
+        let recv = |i: usize| -> String {
+            let t = self.prog.sources.text(args[i].expr.span).to_string();
+            match args[i].expr.kind {
+                ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Index { .. } | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::SelfValue => t,
+                _ => format!("({})", t),
+            }
+        };
+        let number = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Prim(_));
+        if args.iter().any(|a| a.is_mut || self.prog.sources.text(a.expr.span).contains('\n')) {
+            return None;
+        }
+        Some(match (name, tys) {
+            ("len", [Ty::List(_) | Ty::Map(..) | Ty::Set(_) | Ty::Str]) => format!("{}.len()", recv(0)),
+            ("str", [t]) if !matches!(t, Ty::Error) => format!("{}.to_string()", recv(0)),
+            ("int", [Ty::Str]) => format!("{}.trim().parse_int().unwrap()", recv(0)),
+            ("int", [t]) if number(t) => format!("{}.to_int()", recv(0)),
+            ("float", [Ty::Str]) => format!("{}.trim().parse_float().unwrap()", recv(0)),
+            ("float", [t]) if number(t) => format!("{}.to_float()", recv(0)),
+            ("abs", [Ty::Int | Ty::Float]) => format!("{}.abs()", recv(0)),
+            ("min" | "max", [a, b]) if number(a) && a == b => format!("{}.{}({})", recv(0), name, self.prog.sources.text(args[1].expr.span)),
+            ("min" | "max", [Ty::List(_)]) => format!("{}.{}().unwrap()", recv(0), name),
+            _ => return None,
+        })
     }
 
     fn check_args_loosely(&mut self, args: &[Arg]) {
@@ -1719,6 +1755,16 @@ impl<'a> FnChecker<'a> {
     }
 
     fn check_method_call(&mut self, e: &Expr, receiver: &Expr, method: &Ident, args: &[Arg], expected: Option<&Ty>) -> Ty {
+        // Go's `fmt.Println(x)`, JavaScript's `console.log(x)`
+        if let ExprKind::Name(n) = &receiver.kind {
+            let print = matches!((n.name.as_str(), method.name.as_str()), ("fmt", "Println") | ("console", "log") | ("console", "error"));
+            if print && self.lookup(&n.name).is_none() && self.resolve_name(&n.name).is_none() {
+                let callee = Span::new(e.span.file, receiver.span.lo, method.span.hi);
+                self.err(Diagnostic::error("E0301", receiver.span, format!("unknown name `{}`", n.name)).label("not found in this scope").help("print a line with `println(x)` (the function needs `uses console`)").fix(callee, "println", "use `println`"));
+                self.check_args_loosely(args);
+                return Ty::Error;
+            }
+        }
         // `module.f(..)`, `Type.f(..)`, `Enum.Variant(..)`
         if let Some(r) = self.resolve_path(receiver) {
             self.body.res.insert(receiver.id, Res::Path);
@@ -1762,6 +1808,17 @@ impl<'a> FnChecker<'a> {
                             // Rust's `xs.iter().sum()`, `for x in xs.iter()`
                             let call = Span::new(e.span.file, receiver.span.hi, e.span.hi);
                             d = d.help("Sigra has no iterators: a `for` loop and the list's own methods (`len`, `contains`, `sum`, ...) take the list itself").fix(call, "", format!("remove `.{}()`", method.name));
+                        } else if method.name == "join" && args.len() == 1 && matches!(rs, Ty::Str) {
+                            // Python's `", ".join(words)`: the list joins, the string separates
+                            let sep = self.prog.sources.text(receiver.span).to_string();
+                            let list = self.prog.sources.text(args[0].expr.span).to_string();
+                            let text = format!("{}.join({})", list, sep);
+                            d = d.help("a list joins its strings: `words.join(\", \")`").fix(e.span, text, "call `join` on the list");
+                        } else if matches!(method.name.as_str(), "front" | "back") && args.is_empty() && matches!(rs, Ty::List(_)) && matches!(receiver.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::SelfValue) {
+                            // C++'s `v.front()` / `v.back()`
+                            let r = self.prog.sources.text(receiver.span).to_string();
+                            let text = if method.name == "front" { format!("{}[0]", r) } else { format!("{0}[{0}.len() - 1]", r) };
+                            d = d.help("index the list: `v[0]`, `v[v.len() - 1]` (both panic on an empty list)").fix(e.span, text.clone(), format!("write `{}`", text));
                         } else if method.name == "parse" && args.is_empty() && matches!(rs, Ty::Str) {
                             // Rust's `s.parse()`, its type taken from the context
                             d = d.help("Sigra names the result type: `s.parse_int()` gives an `Option<Int>`, `s.parse_float()` an `Option<Float>`").fix(method.span, "parse_int", "use `parse_int`");
@@ -2226,6 +2283,8 @@ fn method_synonym(name: &str) -> Option<&'static str> {
         "startswith" | "startsWith" | "has_prefix" => "starts_with",
         "endswith" | "endsWith" | "has_suffix" => "ends_with",
         "includes" | "has" => "contains",
+        "push_back" | "emplace_back" | "append" | "add" => "push",
+        "pop_back" => "pop",
         "to_owned" | "copy" | "deepcopy" => "clone",
         "indexOf" | "position" => "index_of",
         "splitlines" => "lines",

@@ -114,6 +114,15 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("loops", "", "3 -2\n"),
         ("map_set", "", "30\n1\n"),
         ("classify", "-3\n0\n5\n", "neg\nzero\npos\n"),
+        // round 10: Python's `len(x)`, `int(s)`, `str(n)`, `" ".join(xs)`, `s.replace`; JavaScript's
+        // `const`, `.length`, `===`, `console.log`; Go's `:=`, `var y Int`, `fmt.Println`; C-style
+        // `for` loops; C++'s `push_back`, `emplace_back`, `size`, `front`, `back`
+        ("py_builtins", "3\n\n4\n", "7 2\n"),
+        ("js_find", "", "found\n"),
+        ("go_sum", "", "12\n"),
+        ("cpp_vector", "", "1\n2\n3\n1\n3\n"),
+        ("py_strings", "a b\n", "o b\n2\n"),
+        ("find_index", "", "1\nmissing\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

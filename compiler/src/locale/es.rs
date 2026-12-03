@@ -82,6 +82,11 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0101", "Sigra has no `::<T>` type arguments on calls", "Sigra no tiene argumentos de tipo `::<T>` en las llamadas"),
     ("E0101", "Sigra has no macros", "Sigra no tiene macros"),
     ("E0101", "Sigra has no attributes", "Sigra no tiene atributos"),
+    ("E0101", "Sigra writes this comparison `{}`", "Sigra escribe esta comparación `{}`"),
+    ("E0201", "Sigra has no C-style `for` loops", "Sigra no tiene bucles `for` al estilo de C"),
+    ("E0201", "Sigra declares variables with `let` or `var`", "Sigra declara las variables con `let` o `var`"),
+    ("E0201", "a variable's type follows a `:`", "el tipo de una variable va después de `:`"),
+    ("E0201", "a variable that never changes is declared with `let`", "una variable que nunca cambia se declara con `let`"),
     ("E0203", "Sigra has no lifetimes", "Sigra no tiene tiempos de vida"),
     ("E0202", "Sigra has no dereference `*`", "Sigra no tiene desreferencia `*`"),
     ("E0201", "Sigra has no `as` casts", "Sigra no tiene conversiones con `as`"),
@@ -339,6 +344,23 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 10
+    ("a counting loop is `for i in a..b` (`a..=b` to include `b`)", "un bucle que cuenta es `for i in a..b` (`a..=b` para incluir `b`)"),
+    ("write a range loop", "escribe un bucle sobre un rango"),
+    ("`let x = 5` names a value that never changes, `var x = 5` a variable", "`let x = 5` nombra un valor que nunca cambia y `var x = 5` una variable"),
+    ("declare it with `var`", "decláralo con `var`"),
+    ("`==` compares values of the same type; there is no loose equality to avoid", "`==` compara valores del mismo tipo; no hay una igualdad laxa que evitar"),
+    ("`const` declares a constant at the top level of a file; inside a function, `let` names a value and `var` a variable", "`const` declara una constante en el nivel superior de un archivo; dentro de una función, `let` nombra un valor y `var` una variable"),
+    ("write `var y: Int = 2`", "escribe `var y: Int = 2`"),
+    ("add the `:`", "añade el `:`"),
+    ("print a line with `println(x)` (the function needs `uses console`)", "imprime una línea con `println(x)` (la función necesita `uses console`)"),
+    ("Sigra uses methods for this", "Sigra usa métodos para esto"),
+    ("call `len()`", "llama a `len()`"),
+    ("a list joins its strings: `words.join(\", \")`", "una lista une sus cadenas: `words.join(\", \")`"),
+    ("call `join` on the list", "llama a `join` sobre la lista"),
+    ("index the list: `v[0]`, `v[v.len() - 1]` (both panic on an empty list)", "indexa la lista: `v[0]`, `v[v.len() - 1]` (los dos fallan con una lista vacía)"),
+    ("use `println`", "usa `println`"),
+    ("write `let`", "escribe `let`"),
     // round 9
     ("an endless loop is `while true { ... }`, left with `break`", "un bucle sin fin es `while true { ... }`, del que se sale con `break`"),
     ("write `while true`", "escribe `while true`"),

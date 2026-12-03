@@ -873,7 +873,19 @@ impl<'a> Parser<'a> {
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let lo = self.span();
+        let js_const = self.at(&Tok::Const) && matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Assign | Tok::Colon);
         let kind = match self.peek() {
+            Tok::Const if js_const => {
+                // JavaScript's `const x = ...` in a function body is Sigra's `let`
+                let kw = self.bump().span;
+                self.err(Diagnostic::error("E0201", kw, "a variable that never changes is declared with `let`").help("`const` declares a constant at the top level of a file; inside a function, `let` names a value and `var` a variable").fix(kw, "let", "write `let`"));
+                let name = self.ident()?;
+                let ty = if self.eat(&Tok::Colon) { Some(self.type_expr()?) } else { None };
+                self.expect(&Tok::Assign)?;
+                let init = self.expr()?;
+                let id = self.new_id();
+                StmtKind::Let { id, name, mutable: false, ty, init }
+            }
             Tok::Fn | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Import | Tok::Const | Tok::Extern | Tok::Pub => {
                 let found = describe(self.peek());
                 self.err(
@@ -894,7 +906,17 @@ impl<'a> Parser<'a> {
                     mutable = true;
                 }
                 let name = self.ident()?;
-                let ty = if self.eat(&Tok::Colon) { Some(self.type_expr()?) } else { None };
+                let go_type = matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Assign | Tok::Lt);
+                let ty = if self.eat(&Tok::Colon) {
+                    Some(self.type_expr()?)
+                } else if go_type {
+                    // Go's `var y int = 2`: the type follows the name without a colon
+                    let at = Span::new(self.file, name.span.hi, self.span().lo);
+                    self.err(Diagnostic::error("E0201", self.span(), "a variable's type follows a `:`").help("write `var y: Int = 2`").fix(at, ": ", "add the `:`"));
+                    Some(self.type_expr()?)
+                } else {
+                    None
+                };
                 if !self.at(&Tok::Assign) {
                     let d = Diagnostic::error("E0201", self.span(), format!("`{}` needs an initial value", name.name))
                         .label("expected `=`")

@@ -95,6 +95,7 @@ pub enum Builtin {
     ListSum,
     ListSortBy,
     ListMap,
+    StrReplace,
     ListMin,
     ListMax,
     ListFilter,
@@ -382,6 +383,8 @@ pub fn register(prog: &mut Program) {
     let of = opt(prog, Ty::Float);
     def(prog, "parse_float", s, vec![], 0, Some(Borrow), vec![], of, &[], B::StrParseFloat);
     def(prog, "repeat", s, vec![], 0, Some(Borrow), vec![("times", Borrow, Ty::Int)], Ty::Str, &[], B::StrRepeat);
+    // replace(from, to): a copy with every non-overlapping `from`, left to right, replaced by `to`
+    def(prog, "replace", s, vec![], 0, Some(Borrow), vec![("from", Borrow, Ty::Str), ("to", Borrow, Ty::Str)], Ty::Str, &[], B::StrReplace);
     def(prog, "push", s, vec![], 0, Some(Mut), vec![("text", Borrow, Ty::Str)], Ty::Unit, &[], B::StrPush);
     def(prog, "new", s, vec![], 0, None, vec![], Ty::Str, &[], B::StrNew);
     def(prog, "from_byte", s, vec![], 0, None, vec![("byte", Borrow, Ty::Int)], Ty::Str, &[], B::StrFromByte);
