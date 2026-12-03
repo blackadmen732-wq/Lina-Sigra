@@ -40,6 +40,7 @@ necessary, verify before declaring success.**
 | `sigra test [options] FILE` | Runs the tests, each in its own process: which pass, which fail and why |
 | `sigra gate [options] FILE` | What a change did, compared with a git revision or an older copy, and whether to accept it |
 | `sigra task init / check / show` | The stop protocol: what "done" means for a task, and whether to continue or stop |
+| `sigra lsp` | The same facts for an editor, over the Language Server Protocol: diagnostics as the text changes (saved or not), hover with signatures and effects, go to definition, the outline of a file, formatting and completion |
 
 ## Common rules
 

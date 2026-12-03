@@ -109,6 +109,7 @@ usage:
       --allow-test-changes, --test-allow E, --no-api-changes, --no-new-warnings,
       --max-files N, --max-lines N, --max-functions N   as for `gate`
   sigra explain CODE | --list [--lang es] explain a diagnostic code (e.g. E0501)
+  sigra lsp                               a language server for editors (LSP over stdin/stdout)
   sigra --version";
 
 pub fn main(args: Vec<String>) -> i32 {
@@ -123,6 +124,7 @@ pub fn main(args: Vec<String>) -> i32 {
         }
         Some("check") => cmd_check(&args[1..]),
         Some("explain") => cmd_explain(&args[1..]),
+        Some("lsp") => cmd_lsp(&args[1..]),
         Some("effects") => cmd_effects(&args[1..]),
         Some("inspect") => cmd_inspect(&args[1..]),
         Some("symbols") => cmd_symbols(&args[1..]),
@@ -1532,6 +1534,25 @@ fn cmd_run(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn cmd_lsp(args: &[String]) -> i32 {
+    if let Some(a) = args.iter().find(|a| a.as_str() != "--stdio") {
+        eprintln!("sigra lsp: unknown option `{}` (the server talks over standard input and output)", a);
+        return 2;
+    }
+    // analysis recurses deeply on deeply nested code: give it the stack the compiler gets
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let mut output = std::io::stdout();
+            crate::lsp::serve(&mut input, &mut output)
+        })
+        .ok()
+        .and_then(|h| h.join().ok())
+        .unwrap_or(1)
 }
 
 fn cmd_explain(args: &[String]) -> i32 {

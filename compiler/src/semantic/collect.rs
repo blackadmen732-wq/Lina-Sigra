@@ -59,6 +59,9 @@ pub struct Collector<'a> {
     by_path: HashMap<PathBuf, ModId>,
     /// The function of each `test` item, by (module, item index).
     test_ids: HashMap<(ModId, usize), FnId>,
+    /// Whether the entry file must have `main` (or tests). False for a file opened in an editor,
+    /// which may be a module.
+    pub require_main: bool,
 }
 
 fn suggest<'s>(name: &str, candidates: impl Iterator<Item = &'s str>) -> Option<String> {
@@ -127,7 +130,7 @@ impl<'a> Collector<'a> {
             main: None,
             bodies: HashMap::new(),
         };
-        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new(), test_ids: HashMap::new() }
+        Collector { prog, diags, loader, next_id: 0, by_path: HashMap::new(), test_ids: HashMap::new(), require_main: true }
     }
 
     fn err(&mut self, d: Diagnostic) {
@@ -903,7 +906,7 @@ impl<'a> Collector<'a> {
             _ => {
                 // a file with tests and no `main` is a test suite: `sigra test` runs it
                 let has_tests = self.prog.fns.iter().any(|f| f.is_test && f.module == entry);
-                if !has_tests {
+                if !has_tests && self.require_main {
                     let file = self.prog.modules[entry as usize].file;
                     let span = Span::new(file, 0, 0);
                     self.err(Diagnostic::error("E0312", span, "this program has no `main` function").help("add `fn main() uses console { println(\"hello\") }`"));

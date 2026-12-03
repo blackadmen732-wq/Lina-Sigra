@@ -118,6 +118,13 @@ impl Json {
         }
     }
 
+    /// The value on one line, with no line break at the end.
+    pub fn to_compact(&self) -> String {
+        let mut s = String::new();
+        self.compact(&mut s);
+        s
+    }
+
     /// The value as indented JSON text, ending with a line break.
     pub fn to_pretty(&self) -> String {
         let mut s = String::new();
@@ -132,7 +139,17 @@ impl Json {
 impl Json {
     /// Parse a complete JSON document.
     pub fn parse(text: &str) -> Result<Json, String> {
-        let mut r = Reader { s: text.as_bytes(), i: 0 };
+        Json::read(text, false)
+    }
+
+    /// Parse JSON from another program (an editor): numbers with a fraction or an exponent are
+    /// accepted and read as `null`, since nothing Sigra reads from them needs one.
+    pub fn parse_lenient(text: &str) -> Result<Json, String> {
+        Json::read(text, true)
+    }
+
+    fn read(text: &str, lenient: bool) -> Result<Json, String> {
+        let mut r = Reader { s: text.as_bytes(), i: 0, lenient };
         let v = r.value(0)?;
         r.ws();
         if r.i != r.s.len() {
@@ -181,6 +198,7 @@ impl Json {
 struct Reader<'a> {
     s: &'a [u8],
     i: usize,
+    lenient: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -273,7 +291,14 @@ impl<'a> Reader<'a> {
                     self.i += 1;
                 }
                 if matches!(self.s.get(self.i), Some(b'.' | b'e' | b'E')) {
-                    return Err(self.error("only whole numbers are supported"));
+                    if !self.lenient {
+                        return Err(self.error("only whole numbers are supported"));
+                    }
+                    // a number with a fraction or an exponent reads as null
+                    while self.i < self.s.len() && matches!(self.s[self.i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                        self.i += 1;
+                    }
+                    return Ok(Json::Null);
                 }
                 let text = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("");
                 if text == "-" || (text.len() > 1 && text.trim_start_matches('-').starts_with('0') && text.trim_start_matches('-').len() > 1) {

@@ -22,7 +22,14 @@ pub use types::Program;
 /// `diags` holds the errors (and `Some(program)` is still returned when sources were loaded,
 /// so tools can render the diagnostics against them).
 pub fn analyze(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags) -> Result<Program, String> {
+    analyze_as(entry, loader, diags, true)
+}
+
+/// `analyze`, where the entry file may be a module: with `require_main` false, a file without
+/// `main` is not an error (an editor checks every file this way).
+pub fn analyze_as(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags, require_main: bool) -> Result<Program, String> {
     let mut c = Collector::new(diags, loader);
+    c.require_main = require_main;
     c.load(entry)?;
     if !c.diags.has_errors() {
         c.declare();
@@ -49,7 +56,13 @@ pub fn analyze(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags) -
 ///
 /// Returns the program and whether every stage completed without errors.
 pub fn analyze_tolerant(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags) -> Result<(Program, bool), String> {
+    analyze_tolerant_as(entry, loader, diags, true)
+}
+
+/// `analyze_tolerant`, where the entry file may be a module (see `analyze_as`).
+pub fn analyze_tolerant_as(entry: &Path, loader: &mut dyn SourceLoader, diags: &mut Diags, require_main: bool) -> Result<(Program, bool), String> {
     let mut c = Collector::new(diags, loader);
+    c.require_main = require_main;
     c.load(entry)?;
     let mut failed = c.diags.has_errors();
     let kept = c.diags.list.len();
