@@ -380,6 +380,28 @@ other
 [10, 39, 92, 34, 0]
 ok
 
+=== sum of a list
+fn main() uses console {
+    println([3, -1, 10].sum())
+    let empty: List<Int> = []
+    println(empty.sum())
+    println([0.5, 0.25].sum())
+    var xs: List<Int> = []
+    xs.push(7)
+    println(xs.sum() + 1)
+}
+--- stdout
+12
+0
+0.75
+8
+
+=== sum overflows like addition
+fn main() uses console {
+    println([9223372036854775807, 1].sum())
+}
+--- panic integer overflow
+
 === split_whitespace
 fn main() uses console {
     let words = "  one two\t\tthree \n four  ".split_whitespace()

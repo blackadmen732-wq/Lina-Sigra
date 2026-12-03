@@ -766,7 +766,8 @@ buffer geometrically, so building text with `push` and `+=` takes linear time.
 
 `len()`, `is_empty()`, `push(own x)`, `pop() -> Option<T>`, `insert(i, own x)` (panics unless
 `0 <= i <= len()`), `remove(i) -> T` (panics out of range), `clear()`, `reverse()`, `swap(i, j)`,
-`contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sort()` (`T: Ord`;
+`contains(x) -> Bool` (`T: Eq`), `index_of(x) -> Option<Int>` (`T: Eq`), `sum()` (`List<Int>` or
+`List<Float>` only; `0` for an empty list; an `Int` sum panics on overflow like `+`) *(0.4)*, `sort()` (`T: Ord`;
 stable: equal elements keep their order; floats ascend by `<`, so `0.0` and `-0.0` are equal, and
 every `NaN` goes after all numbers), `join(sep) -> String` (`List<String>` only), `extend(own other)` (moves every element of
 `other` to the end) *(0.4)*. Methods that change the list take
@@ -1085,8 +1086,19 @@ spans, notes, a help line and a **machine-applicable fix** (a span and its repla
 Codes are never reused or renumbered. `sigra explain CODE` prints the explanation;
 `sigra check --json` prints diagnostics as JSON objects with the fields `severity`, `code`,
 `title`, `message`, `span`, `label`, `related`, `notes`, `help` and `fix`; `sigra fix` applies the
-fixes. A lexical error suppresses further syntax errors on the same line. The compiler reports
-every independent error it finds, and never crashes on invalid input.
+fixes. A lexical error suppresses further syntax errors on the same line, unless it has a fix: the
+compiler then reads the line as the fix would leave it, so the line's other errors are reported in
+the same check. The compiler reports every independent error it finds, and never crashes on
+invalid input.
+
+Code written from the habits of other languages gets a fix where the Sigra form is certain
+*(0.4)*: `;` at the end of a statement (removed), `::` in a path (`.`), text in single quotes
+(double quotes), `let mut` (`var`), `&T` in a type (`T`) and `&mut T` on a parameter
+(`mut name: T`), `&x` as an argument (`x`), `.iter()` and its kin on a list (removed),
+`.chars()` (`.split("")`), `.length()`, `.size()`, `.count()` (`.len()`), `.append(x)` and
+`.add(x)` (`.push(x)`), a plain string such as `"{x}"` (an f-string, W0108), and a value used
+after it was moved, where the move is the bare name (`.clone()` at the move). A `for` loop over
+several names, `for (k, v) in m`, is an error whose help shows the Sigra loop.
 
 | Code | Title |
 | --- | --- |
@@ -1149,6 +1161,7 @@ every independent error it finds, and never crashes on invalid input.
 | E0610 | unsafe operation outside an `unsafe` block |
 | E0701 | program too large |
 | E0702 | backend failure |
+| W0108 | a plain string with `{name}` in it, printed as it is: an f-string was probably meant (warning) *(0.4)* |
 | W0610 | unnecessary `unsafe` block (warning) |
 | W0801 | unused function (warning) |
 

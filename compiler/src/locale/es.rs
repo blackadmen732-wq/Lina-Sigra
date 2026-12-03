@@ -69,6 +69,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     ("E0610", "operación insegura fuera de un bloque `unsafe`", "Leer o escribir memoria a través de un puntero crudo (`p.read()`, `p.write(v)`, `p.read_at(i)`, `p.write_at(i, v)`, `p.read_string()`), y llamar a una función externa que recibe un `Ptr`, puede romper la seguridad de memoria si el puntero es incorrecto, así que el compilador no lo puede comprobar. Ese código va en un bloque `unsafe`, que hace visible la confianza y declara los efectos de lo que ocurre dentro:\n\n    unsafe uses fs.read {\n        let c = fgetc(file)\n    }\n\nObtener un puntero de C, copiarlo, compararlo, `p.is_null()` y `p.offset(n)` son seguros."),
     ("E0701", "programa demasiado grande", "El programa supera un límite fijo del compilador (profundidad de anidamiento o tamaño del código fuente)."),
     ("E0702", "fallo del backend", "La cadena de herramientas nativa (clang y LLVM) falló o no se encontró. Instala clang, o indica al compilador dónde está con la variable de entorno `SIGRA_CC`. Si clang informa de un error en el código generado, es un error del compilador: por favor, infórmalo."),
+    ("W0108", "llaves en una cadena simple", "Una cadena simple como `\"{name} scored {points}\"` se imprime tal como está escrita, con las llaves. Solo una f-string sustituye `{name}` por su valor: `f\"{name} scored {points}\"`.\n\nEl aviso aparece cuando cada llave de la cadena encierra algo que parece un nombre, así que añadir la `f` es el arreglo. Para imprimir llaves desde una f-string, duplícalas: `f\"{{literal}}\"`."),
     ("W0610", "bloque `unsafe` innecesario", "El bloque no contiene ninguna operación que necesite `unsafe`, así que la palabra clave solo oculta que el código se comprueba como cualquier otro. Quita `unsafe`."),
     ("W0801", "función sin usar", "Una función privada nunca se llama desde `main` ni desde ninguna función pública, ni se da a C como callback desde una de ellas, así que nunca se puede ejecutar. El compilador lo demuestra a partir del grafo de llamadas; es un aviso, no un error.\n\nQuita la función, o márcala `pub` si otros módulos deben poder llamarla."),
 ];
@@ -77,6 +78,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
 pub const MESSAGES: &[(&str, &str, &str)] = &[
     // lexical
     ("E0101", "unexpected character `{}`", "carácter inesperado `{}`"),
+    ("E0101", "unexpected `::`", "`::` inesperado"),
     ("E0102", "unterminated f-string", "f-string sin cerrar"),
     ("E0102", "unterminated string literal", "literal de cadena sin cerrar"),
     ("E0103", "a string cannot end with `\\`", "una cadena no puede terminar en `\\`"),
@@ -101,6 +103,8 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0201", "`panics` needs the text that the panic message must contain", "`panics` necesita el texto que debe contener el mensaje de pánico"),
     ("E0201", "`{}` needs an initial value", "`{}` necesita un valor inicial"),
     ("E0201", "a pattern cannot start with `.`", "un patrón no puede empezar con `.`"),
+    ("E0201", "a `for` loop binds one name", "un bucle `for` liga un solo nombre"),
+    ("E0201", "Sigra declares a variable that changes with `var`", "Sigra declara con `var` una variable que cambia"),
     ("E0201", "a test needs a name that says what it checks", "una prueba necesita un nombre que diga qué comprueba"),
     ("E0201", "comparison operators cannot be chained: `{}` after `{}`", "los operadores de comparación no se pueden encadenar: `{}` después de `{}`"),
     ("E0201", "enum `{}` has no variants", "el enum `{}` no tiene variantes"),
@@ -115,7 +119,9 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0201", "tuples are not supported in Sigra 0.3", "Sigra 0.3 no admite tuplas"),
     ("E0201", "unsupported ABI \"{}\"", "ABI no admitida: \"{}\""),
     ("E0202", "expected an expression, found {}", "se esperaba una expresión, pero se encontró {}"),
+    ("E0202", "Sigra has no `&` operator", "Sigra no tiene el operador `&`"),
     ("E0203", "expected a type, found {}", "se esperaba un tipo, pero se encontró {}"),
+    ("E0203", "Sigra has no reference types", "Sigra no tiene tipos referencia"),
     ("E0203", "parameter `{}` needs a type", "el parámetro `{}` necesita un tipo"),
     ("E0203", "tuple types are not supported in Sigra 0.3", "Sigra 0.3 no admite tipos tupla"),
     ("E0204", "expected an item (fn, struct, enum, impl, import, const), found {}", "se esperaba un elemento (fn, struct, enum, impl, import, const), pero se encontró {}"),
@@ -189,6 +195,7 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0314", "this is a module or a type, not a value", "esto es un módulo o un tipo, no un valor"),
     // types
     ("E0401", "`join` needs a `List<String>`, but the elements are `{}`", "`join` necesita una `List<String>`, pero los elementos son `{}`"),
+    ("E0401", "`sum` needs a `List<Int>` or a `List<Float>`, but the elements are `{}`", "`sum` necesita una `List<Int>` o una `List<Float>`, pero los elementos son `{}`"),
     ("E0401", "`read_string` reads C characters, so it needs a `Ptr<Int8>` or `Ptr<UInt8>`, not a `Ptr<{}>`", "`read_string` lee caracteres de C, así que necesita un `Ptr<Int8>` o un `Ptr<UInt8>`, no un `Ptr<{}>`"),
     ("E0401", "`{}` is an opaque C type, known only by name: use it behind a pointer, `Ptr<{}>`", "`{}` es un tipo opaco de C, conocido solo por su nombre: úsalo detrás de un puntero, `Ptr<{}>`"),
     ("E0401", "`{}` is an opaque C type: its size is unknown, so it cannot be read, written or stepped over", "`{}` es un tipo opaco de C: su tamaño es desconocido, así que no se puede leer, escribir ni saltar"),
@@ -308,12 +315,41 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0610", "{} needs an `unsafe` block", "{} necesita un bloque `unsafe`"),
     // structure
     ("E0701", "expressions are nested too deeply", "las expresiones están anidadas a demasiada profundidad"),
+    ("W0108", "this string has `{...}` but is not an f-string", "esta cadena tiene `{...}` pero no es una f-string"),
     ("W0610", "this `unsafe` block does nothing unsafe", "este bloque `unsafe` no hace nada inseguro"),
     ("W0801", "function `{}` is never used", "la función `{}` nunca se usa"),
 ];
 
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
+    // habits from other languages (round 4)
+    ("Sigra writes paths with `.`: `Map.new()`, `Shape.Circle`, `std.time`", "Sigra escribe las rutas con `.`: `Map.new()`, `Shape.Circle`, `std.time`"),
+    ("use `.`", "usa `.`"),
+    ("not needed", "no hace falta"),
+    ("a parameter that the function changes is declared `mut name: T`; the caller passes the variable as it is", "un parámetro que la función cambia se declara `mut name: T`; quien llama pasa la variable tal cual"),
+    ("write `mut` before the parameter", "escribe `mut` antes del parámetro"),
+    ("parameters are borrowed unless they say `own`, so `T` already passes a reference", "los parámetros se toman prestados salvo que digan `own`, así que `T` ya pasa una referencia"),
+    ("remove the `&`", "quita el `&`"),
+    ("values are borrowed or moved by the rules in the specification (§8); write the type itself", "los valores se prestan o se mueven según las reglas de la especificación (§8); escribe el tipo en sí"),
+    ("remove the reference", "quita la referencia"),
+    ("arguments are borrowed or moved as the parameter says, so pass the value itself: `f(x)`", "los argumentos se prestan o se mueven según diga el parámetro, así que pasa el valor en sí: `f(x)`"),
+    ("remove it", "quítalo"),
+    ("`let mut`", "`let mut`"),
+    ("`let` names a value that never changes; `var` one that can be assigned again", "`let` nombra un valor que nunca cambia; `var`, uno que se puede asignar de nuevo"),
+    ("write `var`", "escribe `var`"),
+    ("a pattern of several names", "un patrón de varios nombres"),
+    ("Sigra has no tuples: to walk a map, `for k in m.keys()` and read `m[k]`; to know the position, `for i in 0..xs.len()` and read `xs[i]`", "Sigra no tiene tuplas: para recorrer un mapa, `for k in m.keys()` y lee `m[k]`; para saber la posición, `for i in 0..xs.len()` y lee `xs[i]`"),
+    ("add the values in a `for` loop", "suma los valores en un bucle `for`"),
+    ("Sigra has no iterators: a `for` loop and the list's own methods (`len`, `contains`, `sum`, ...) take the list itself", "Sigra no tiene iteradores: un bucle `for` y los métodos de la lista (`len`, `contains`, `sum`, ...) toman la lista en sí"),
+    ("remove `.{}()`", "quita `.{}()`"),
+    ("a `String` is a sequence of bytes: `s.split(\"\")` gives its one-byte pieces as strings, and `s.byte(i)` the byte at `i` as an `Int`", "un `String` es una secuencia de bytes: `s.split(\"\")` da sus trozos de un byte como cadenas, y `s.byte(i)` el byte en `i` como `Int`"),
+    ("split it into one-byte strings", "divídela en cadenas de un byte"),
+    ("use `len`", "usa `len`"),
+    ("use `push`", "usa `push`"),
+    ("clone `{}` where it is moved", "clona `{}` donde se mueve"),
+    ("printed as it is, braces included", "se imprime tal cual, con las llaves"),
+    ("only `f\"...\"` replaces `{name}` with a value", "solo `f\"...\"` sustituye `{name}` por un valor"),
+    ("make it an f-string", "conviértela en f-string"),
     // labels
     ("`{}` is changed here", "`{}` se cambia aquí"),
     ("`{}` is not a valid suffix", "`{}` no es un sufijo válido"),

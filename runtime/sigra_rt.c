@@ -1530,6 +1530,21 @@ SG_DEFINE_RADIX_SORT(sg_sort_u64, uint64_t, uint64_t, SG_KEY_SAME, sg_msort_u64)
 SG_DEFINE_RADIX_SORT(sg_sort_f32, float, uint32_t, sg_f32_key, sg_msort_f32)
 SG_DEFINE_RADIX_SORT(sg_sort_f64, double, uint64_t, sg_f64_key, sg_msort_f64)
 
+int64_t sg_list_sum_int(const sg_list *l, const char *file, int32_t line, int32_t col) {
+    const int64_t *xs = (const int64_t *)l->ptr;
+    int64_t s = 0;
+    for (int64_t i = 0; i < l->len; i++)
+        if (__builtin_add_overflow(s, xs[i], &s)) panicf(file, line, col, "integer overflow in List.sum", 0, 0);
+    return s;
+}
+
+double sg_list_sum_float(const sg_list *l) {
+    const double *xs = (const double *)l->ptr;
+    double s = 0.0;
+    for (int64_t i = 0; i < l->len; i++) s += xs[i];
+    return s;
+}
+
 void sg_list_join(sg_str *out, const sg_list *l, const sg_str *sep) {
     sg_str r = {NULL, 0, 0};
     const sg_str *items = (const sg_str *)l->ptr;

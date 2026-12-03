@@ -71,3 +71,48 @@ fn a_for_loop_over_a_temporary_owns_its_elements() {
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+/// Six small programs in `tests/habits/`, written the way they come out from habit in Rust or
+/// Python (`Map::new()`, `&String`, `let mut`, `;`, `.iter().sum()`, `"{x}"` without the `f`,
+/// `.chars()`, `contains_key`, a key moved and then used). Each must reach a program that builds
+/// and prints the right output with `sigra fix` alone. Before round 4 of the improvement log, two
+/// of the six did; the other four stopped at an error without a fix, or compiled and printed
+/// `{k}` literally.
+#[test]
+fn habit_programs_build_and_run_with_sigra_fix_alone() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/habits");
+    let cases = [
+        ("wordfreq", "b a\nA c\n", "a 2\nb 1\nc 1\n"),
+        ("sortnums", "5\n x\n-2\n10\n", "min=-2 max=10 sum=13\n"),
+        ("reverse", "a b c\nhello world\n", "c b a\nworld hello\n"),
+        ("fizz", "5\n", "1\n2\nFizz\n4\nBuzz\n"),
+        ("point", "0,0\n3,4\n1,1\n", "2\n"),
+        ("anagram", "listen\nsilent\nabc\ncab\nzz\n", "listen silent\nabc cab\nzz\n"),
+    ];
+    for (name, input, want) in cases {
+        let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());
+        let mut runs = 0;
+        while sigra(&["check"], &f).0 != 0 {
+            let (_, out, err) = sigra(&["fix"], &f);
+            assert!(out.contains("fixed") || err.contains("fixed"), "{}: stuck without a fix:\n{}", name, sigra(&["check"], &f).2);
+            runs += 1;
+            assert!(runs <= 4, "{}: still failing after {} runs of sigra fix", name, runs);
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sigra")).arg("run").arg(&f).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", name);
+    }
+}
+
+#[test]
+fn a_semicolon_does_not_hide_the_other_errors_on_its_line() {
+    let f = scratch("semi", "fn main() uses console {\n    let mut n = 1;\n    n += 1;\n    println(n);\n}\n");
+    let (_, _, err) = sigra(&["check"], &f);
+    assert!(err.contains("error[E0201]: Sigra declares a variable that changes with `var`"), "{}", err);
+    assert_eq!(err.matches("= fix:").count(), err.matches("error[").count(), "{}", err);
+    sigra(&["fix"], &f);
+    let (code, out, err) = sigra(&["run"], &f);
+    assert_eq!((code, out.as_str()), (0, "2\n"), "{}", err);
+}

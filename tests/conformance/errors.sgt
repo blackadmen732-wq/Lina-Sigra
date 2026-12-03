@@ -46,6 +46,61 @@ fn main() {
 }
 --- error E0107
 
+=== a Rust path with `::`
+fn main() {
+    let m: Map<String, Int> = Map::new()
+}
+--- error E0101
+
+=== a reference type on a parameter
+fn f(s: &String) -> Int {
+    s.len()
+}
+fn main() uses console {
+    println(f("abc"))
+}
+--- error E0203
+
+=== the `&` operator
+fn f(s: String) -> Int {
+    s.len()
+}
+fn main() uses console {
+    let s = "abc"
+    println(f(&s))
+}
+--- error E0202
+
+=== let mut
+fn main() uses console {
+    let mut n = 1
+    n += 1
+    println(n)
+}
+--- error E0201
+
+=== a for loop over pairs
+fn main() uses console {
+    let m: Map<String, Int> = Map.new()
+    for (k, v) in m {
+        println(k)
+    }
+}
+--- error E0201
+
+=== iter on a list
+fn main() uses console {
+    let xs = [1, 2]
+    println(xs.iter().sum())
+}
+--- error E0305
+
+=== sum of a list of strings
+fn main() uses console {
+    println(["a"].sum())
+}
+--- error E0401
+
 === integer literal too large
 fn main() {
     let x = 99999999999999999999999999999999999999999

@@ -42,14 +42,16 @@ pub fn parse_module(text: &str, file: FileId, next_id: &mut u32) -> (Module, Vec
     let mut p = Parser { toks, pos: 0, text, file, next_id, diags: Vec::new(), depth: 0, braces: 0, tests: 0, lifted: Vec::new(), angles: Vec::new() };
     let module = p.module();
     // A lexical error usually makes the rest of its line unparsable; report only the lexical
-    // error for that line.
+    // error for that line. Errors with a fix (a `;`, `::`, text in single quotes) are recovered
+    // exactly as the fix would read, so the parser's errors on their lines are real and are kept:
+    // an agent then sees every error in one check, not one more after each repair.
     let line_of = |at: u32| -> (usize, usize) {
         let at = (at as usize).min(text.len());
         let start = text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
         let end = text[at..].find('\n').map(|i| at + i).unwrap_or(text.len());
         (start, end)
     };
-    let bad_lines: Vec<(usize, usize)> = diags.iter().map(|d| line_of(d.span.lo)).collect();
+    let bad_lines: Vec<(usize, usize)> = diags.iter().filter(|d| d.fix.is_none()).map(|d| line_of(d.span.lo)).collect();
     for d in p.diags {
         let (a, _) = line_of(d.span.lo);
         if !bad_lines.iter().any(|(s, _)| *s == a) {
@@ -138,6 +140,16 @@ impl<'a> Parser<'a> {
     fn from(&self, lo: Span) -> Span {
         let hi = self.prev_span();
         Span::new(self.file, lo.lo, hi.hi.max(lo.lo))
+    }
+    /// Skips a Rust or C++ reference (`&`, `&mut`) before a type or a value, reporting it with a
+    /// fix that removes it. Returns the span of what was skipped and whether it said `mut`.
+    fn skip_reference(&mut self) -> Option<(Span, bool)> {
+        if !self.at(&Tok::Amp) {
+            return None;
+        }
+        let lo = self.bump().span.lo;
+        let is_mut = self.eat(&Tok::Mut);
+        Some((Span::new(self.file, lo, self.span().lo), is_mut))
     }
     fn bump(&mut self) -> Token {
         let t = self.toks[self.pos].clone();
@@ -573,11 +585,25 @@ impl<'a> Parser<'a> {
             return Err(());
         }
         self.bump();
+        let mut mode = mode;
+        if let Some((amp, is_mut)) = self.skip_reference() {
+            let d = if is_mut && mode == ParamMode::Borrow {
+                mode = ParamMode::Mut;
+                let whole = Span::new(self.file, name.span.lo, amp.hi);
+                Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("a parameter that the function changes is declared `mut name: T`; the caller passes the variable as it is").fix(whole, format!("mut {}: ", name.name), "write `mut` before the parameter")
+            } else {
+                Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("parameters are borrowed unless they say `own`, so `T` already passes a reference").fix(amp, "", "remove the `&`")
+            };
+            self.err(d);
+        }
         let ty = self.type_expr()?;
         Ok(Param { id, mode, name, ty: Some(ty), span: self.from(lo) })
     }
 
     fn type_expr(&mut self) -> PResult<TypeExpr> {
+        if let Some((amp, _)) = self.skip_reference() {
+            self.err(Diagnostic::error("E0203", amp, "Sigra has no reference types").label("not needed").help("values are borrowed or moved by the rules in the specification (§8); write the type itself").fix(amp, "", "remove the reference"));
+        }
         let lo = self.span();
         if self.eat(&Tok::Extern) {
             // `extern "C" fn(A, B) -> R`: a C function pointer
@@ -831,7 +857,15 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             Tok::Let | Tok::Var => {
-                let mutable = matches!(self.bump().tok, Tok::Var);
+                let kw = self.bump();
+                let mut mutable = matches!(kw.tok, Tok::Var);
+                if !mutable && self.at(&Tok::Mut) {
+                    // Rust's `let mut x`
+                    let m = self.bump().span;
+                    let whole = Span::new(self.file, kw.span.lo, m.hi);
+                    self.err(Diagnostic::error("E0201", whole, "Sigra declares a variable that changes with `var`").label("`let mut`").help("`let` names a value that never changes; `var` one that can be assigned again").fix(whole, "var", "write `var`"));
+                    mutable = true;
+                }
                 let name = self.ident()?;
                 let ty = if self.eat(&Tok::Colon) { Some(self.type_expr()?) } else { None };
                 if !self.at(&Tok::Assign) {
@@ -878,6 +912,11 @@ impl<'a> Parser<'a> {
             }
             Tok::For => {
                 self.bump();
+                if self.at(&Tok::LParen) || (matches!(self.peek(), Tok::Ident(_)) && self.peek_at(1) == &Tok::Comma) {
+                    // `for (k, v) in m`, `for i, x in enumerate(xs)`
+                    self.err(Diagnostic::error("E0201", self.span(), "a `for` loop binds one name").label("a pattern of several names").help("Sigra has no tuples: to walk a map, `for k in m.keys()` and read `m[k]`; to know the position, `for i in 0..xs.len()` and read `xs[i]`"));
+                    return Err(());
+                }
                 let var = self.ident()?;
                 self.expect(&Tok::In)?;
                 let first = self.expr_ns()?;
@@ -984,6 +1023,11 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Ok(self.mk(ExprKind::Unary { op: UnOp::Neg, expr: Box::new(inner) }, span))
+            }
+            Tok::Amp => {
+                let (amp, _) = self.skip_reference().unwrap();
+                self.err(Diagnostic::error("E0202", amp, "Sigra has no `&` operator").label("not needed").help("arguments are borrowed or moved as the parameter says, so pass the value itself: `f(x)`").fix(amp, "", "remove it"));
+                self.unary(structs)
             }
             Tok::Bang => {
                 self.bump();

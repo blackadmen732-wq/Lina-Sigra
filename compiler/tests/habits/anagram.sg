@@ -1,0 +1,21 @@
+fn key(w: String) -> String {
+    var chars = w.chars()
+    chars.sort()
+    chars.join("")
+}
+
+fn main() uses console {
+    var groups: Map<String, List<String>> = Map::new()
+    while let Some(line) = read_line() {
+        let w = line.trim()
+        if w.is_empty() { continue }
+        let k = key(w)
+        if !groups.contains_key(k) {
+            groups.insert(k, [])
+        }
+        groups[k].push(w)
+    }
+    for k in groups.keys() {
+        println(groups[k].join(" "))
+    }
+}

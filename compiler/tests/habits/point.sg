@@ -1,0 +1,27 @@
+struct Point { x: Int, y: Int }
+
+impl Point {
+    fn dist2(self, other: Point) -> Int {
+        let dx = self.x - other.x
+        let dy = self.y - other.y
+        dx * dx + dy * dy
+    }
+}
+
+fn main() uses console {
+    var pts: List<Point> = []
+    while let Some(line) = read_line() {
+        let parts = line.split(",")
+        let x = parts[0].trim().parse_int().unwrap()
+        let y = parts[1].trim().parse_int().unwrap()
+        pts.push(Point { x: x, y: y })
+    }
+    var best = -1
+    for i in 0..pts.len() {
+        for j in i+1..pts.len() {
+            let d = pts[i].dist2(pts[j])
+            if best < 0 || d < best { best = d }
+        }
+    }
+    println(best)
+}

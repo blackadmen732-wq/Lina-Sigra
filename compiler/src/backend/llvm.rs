@@ -2424,6 +2424,16 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 }
                 self.option(dest, &ok, &r, T_INT)
             }
+            B::ListSum => {
+                let l = self.arg_ptr(&args[0], T_UNIT);
+                let r = self.tmp();
+                if self.e.lty(tys[0]) == "double" {
+                    self.line(format!("{} = call double @sg_list_sum_float(ptr {})", r, l));
+                } else {
+                    self.line(format!("{} = call i64 @sg_list_sum_int(ptr {}, {})", r, l, la));
+                }
+                r
+            }
             B::ListTakeLast => {
                 let el = tys[0];
                 let l = self.arg_ptr(&args[0], T_UNIT);
@@ -3268,6 +3278,8 @@ declare void @sg_list_reverse(ptr, i64)
 declare void @sg_list_sort(ptr, i64, ptr)
 declare void @sg_list_swap(ptr, i64, i64, i64, ptr, i32, i32)
 declare void @sg_list_join(ptr, ptr, ptr)
+declare i64 @sg_list_sum_int(ptr, ptr, i32, i32)
+declare double @sg_list_sum_float(ptr)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)

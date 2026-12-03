@@ -1,0 +1,12 @@
+fn main() uses console {
+    var nums: List<Int> = []
+    while let Some(line) = read_line() {
+        match line.trim().parse_int() {
+            Some(n) => nums.push(n),
+            None => {}
+        }
+    }
+    nums.sort()
+    let total = nums.iter().sum()
+    println("min={nums[0]} max={nums[nums.len() - 1]} sum={total}")
+}

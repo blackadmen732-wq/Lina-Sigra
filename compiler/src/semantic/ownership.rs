@@ -338,6 +338,12 @@ impl<'a> Checker<'a> {
                 .note(format!("`{}` has type `{}`, which is moved, not copied", name, ty))
                 .help(format!("if you need it in both places, clone it where it is moved: `{}.clone()`", name))
         };
+        // where the move is the bare name, cloning there is a fix that keeps the program's meaning
+        let d = if (moved_at.hi - moved_at.lo) as usize == name.len() && moved_at.hi <= span.lo {
+            d.fix(Span::new(moved_at.file, moved_at.hi, moved_at.hi), ".clone()", format!("clone `{}` where it is moved", name))
+        } else {
+            d
+        };
         self.err(d);
         // report once per variable
         self.state.locals[p.root as usize] = St::Init;

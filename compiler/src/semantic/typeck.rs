@@ -1504,6 +1504,13 @@ impl<'a> FnChecker<'a> {
                 self.err(Diagnostic::error("E0401", span, format!("`join` needs a `List<String>`, but the elements are `{}`", shown)).help("convert the elements first, e.g. with `.to_string()`"));
             }
         }
+        if fd.kind == FnKind::Builtin(Builtin::ListSum) {
+            let el = targs[0].clone();
+            if !matches!(self.resolve(&el), Ty::Int | Ty::Float) && !self.unify(&el, &Ty::Int) {
+                let shown = self.show(&el);
+                self.err(Diagnostic::error("E0401", span, format!("`sum` needs a `List<Int>` or a `List<Float>`, but the elements are `{}`", shown)).help("add the values in a `for` loop"));
+            }
+        }
         (fd.ret.subst(&targs), targs)
     }
 
@@ -1629,14 +1636,23 @@ impl<'a> FnChecker<'a> {
                             },
                             _ => false,
                         };
+                        let iterator = matches!(method.name.as_str(), "iter" | "into_iter" | "iter_mut" | "copied" | "cloned") && args.is_empty();
                         if pointer_field {
                             d = d.help(format!("`{0}` is a field holding a C function pointer; call it with `(value.{0})(...)` inside `unsafe`", method.name));
+                        } else if iterator && matches!(rs, Ty::List(_)) {
+                            // Rust's `xs.iter().sum()`, `for x in xs.iter()`
+                            let call = Span::new(e.span.file, receiver.span.hi, e.span.hi);
+                            d = d.help("Sigra has no iterators: a `for` loop and the list's own methods (`len`, `contains`, `sum`, ...) take the list itself").fix(call, "", format!("remove `.{}()`", method.name));
+                        } else if method.name == "chars" && args.is_empty() && matches!(rs, Ty::Str) {
+                            // a String is bytes; its one-character pieces are `split("")`
+                            let call = Span::new(e.span.file, method.span.lo, e.span.hi);
+                            d = d.help("a `String` is a sequence of bytes: `s.split(\"\")` gives its one-byte pieces as strings, and `s.byte(i)` the byte at `i` as an `Int`").fix(call, "split(\"\")", "split it into one-byte strings");
                         } else if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
                             d = d.help(format!("did you mean `{}`?", s)).fix(method.span, s, "use the similar method");
-                        } else if method.name == "length" || method.name == "size" {
-                            d = d.help("use `.len()`");
-                        } else if method.name == "append" || method.name == "add" {
-                            d = d.help("use `.push(x)`");
+                        } else if (method.name == "length" || method.name == "size" || method.name == "count") && args.is_empty() && cands.iter().any(|c| c == "len") {
+                            d = d.help("use `.len()`").fix(method.span, "len", "use `len`");
+                        } else if (method.name == "append" || method.name == "add") && args.len() == 1 && cands.iter().any(|c| c == "push") {
+                            d = d.help("use `.push(x)`").fix(method.span, "push", "use `push`");
                         }
                         self.err(d);
                     }

@@ -1,0 +1,14 @@
+fn main() uses console {
+    var counts: Map<String, Int> = Map::new()
+    while let Some(line) = read_line() {
+        for w in line.to_lower().split_whitespace() {
+            let n = counts.get(w).unwrap_or(0)
+            counts.insert(w, n + 1)
+        }
+    }
+    var keys = counts.keys()
+    keys.sort()
+    for k in keys {
+        println("{k} {counts[k]}")
+    }
+}

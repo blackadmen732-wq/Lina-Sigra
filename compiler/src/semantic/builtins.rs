@@ -92,6 +92,7 @@ pub enum Builtin {
     /// Internal (no name in the language): remove and return the last element of a list that is
     /// not empty. Used by a consuming `for` loop.
     ListTakeLast,
+    ListSum,
     ListSort,
     ListSwap,
     ListJoin,
@@ -400,6 +401,7 @@ pub fn register(prog: &mut Program) {
     def(prog, "sort", l, vec![g("T", Bounds::ORD)], 1, Some(Mut), vec![], Ty::Unit, &[], B::ListSort);
     def(prog, "swap", l, lt(), 1, Some(Mut), vec![("i", Borrow, Ty::Int), ("j", Borrow, Ty::Int)], Ty::Unit, &[], B::ListSwap);
     def(prog, "join", l, lt(), 1, Some(Borrow), vec![("separator", Borrow, Ty::Str)], Ty::Str, &[], B::ListJoin);
+    def(prog, "sum", l, lt(), 1, Some(Borrow), vec![], t(), &[], B::ListSum);
     def(prog, "new", l, lt(), 1, None, vec![], Ty::list(t()), &[], B::ListNew);
     def(prog, "filled", l, vec![g("T", Bounds::CLONE)], 1, None, vec![("count", Borrow, Ty::Int), ("value", Borrow, t())], Ty::list(t()), &[], B::ListFilled);
     def(prog, "with_capacity", l, lt(), 1, None, vec![("capacity", Borrow, Ty::Int)], Ty::list(t()), &[], B::ListWithCapacity);

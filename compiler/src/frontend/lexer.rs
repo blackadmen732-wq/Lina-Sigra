@@ -362,6 +362,7 @@ impl<'a> Lexer<'a> {
                 b'"' => {
                     let lo = self.pos;
                     let s = self.string();
+                    self.missing_f(lo);
                     self.push(Tok::Str(s), lo);
                 }
                 b'\'' => self.char_literal(),
@@ -664,6 +665,40 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Warns about a plain string that reads like a format string, `"{name} has {count}"`: the
+    /// braces are printed as they are. Only when every brace is part of such a `{...}` group, so
+    /// that adding the `f` is exactly the fix.
+    fn missing_f(&mut self, lo: usize) {
+        let raw = &self.text[lo + 1..self.pos.saturating_sub(1).max(lo + 1)];
+        let (mut groups, mut i, b) = (0, 0, raw.as_bytes());
+        while i < b.len() {
+            match b[i] {
+                b'{' => {
+                    let Some(n) = raw[i + 1..].find('}') else { return };
+                    let inner = &raw[i + 1..i + 1 + n];
+                    let first = inner.bytes().next().unwrap_or(b' ');
+                    // an expression, then optionally `:?` or `:.2`; not `{a: 1}` or prose
+                    let (expr, spec) = inner.split_once(':').unwrap_or((inner, ""));
+                    let spec_ok = spec.is_empty() || spec == "?" || (spec.len() > 1 && spec.starts_with('.') && spec[1..].bytes().all(|c| c.is_ascii_digit()));
+                    let expr_ok = expr.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.[]() +-*/%".contains(&c));
+                    if !(first == b'_' || first.is_ascii_alphabetic()) || !spec_ok || !expr_ok {
+                        return;
+                    }
+                    groups += 1;
+                    i += n + 2;
+                }
+                b'}' => return,
+                b'\\' => i += 2,
+                _ => i += 1,
+            }
+        }
+        if groups > 0 {
+            let at = self.span(lo, lo);
+            let d = Diagnostic::warning("W0108", self.span(lo, self.pos), "this string has `{...}` but is not an f-string").label("printed as it is, braces included").help("only `f\"...\"` replaces `{name}` with a value").fix(at, "f", "make it an f-string");
+            self.diags.push(d);
+        }
+    }
+
     /// Reads a plain string literal; `self.pos` is at the opening quote.
     fn string(&mut self) -> String {
         let lo = self.pos;
@@ -817,6 +852,14 @@ impl<'a> Lexer<'a> {
     fn punct(&mut self) {
         let lo = self.pos;
         let (c0, c1, c2) = (self.peek(0), self.peek(1), self.peek(2));
+        if (c0, c1) == (b':', b':') {
+            // Rust and C++ paths: `Map::new()`, `Shape::Circle`, `std::time`
+            let d = self.error("E0101", lo, lo + 2, "unexpected `::`").help("Sigra writes paths with `.`: `Map.new()`, `Shape.Circle`, `std.time`").fix(self.span(lo, lo + 2), ".", "use `.`");
+            self.diags.push(d);
+            self.pos += 2;
+            self.push(Tok::Dot, lo);
+            return;
+        }
         let (tok, len) = match (c0, c1, c2) {
             (b'.', b'.', b'=') => (Tok::DotDotEq, 3),
             (b'.', b'.', _) => (Tok::DotDot, 2),
