@@ -1,0 +1,88 @@
+{
+  "name": "sigra",
+  "displayName": "Sigra",
+  "description": "Lina Sigra for Visual Studio Code: highlighting, and the compiler's diagnostics, hover, go to definition, outline, formatting and completion through `sigra lsp`.",
+  "version": "0.3.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "publisher": "lina-sigra",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/blackadmen732-wq/lina-sigra"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:sigra"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "sigra",
+        "aliases": [
+          "Sigra",
+          "sigra"
+        ],
+        "extensions": [
+          ".sg"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sigra",
+        "scopeName": "source.sigra",
+        "path": "./syntaxes/sigra.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Sigra",
+      "properties": {
+        "sigra.path": {
+          "type": "string",
+          "default": "sigra",
+          "description": "The Sigra compiler to run as the language server: a command on the PATH, or a full path."
+        },
+        "sigra.language": {
+          "type": "string",
+          "enum": [
+            "",
+            "en",
+            "es"
+          ],
+          "enumDescriptions": [
+            "The compiler's default (SIGRA_LANG, or English)",
+            "English",
+            "Spanish"
+          ],
+          "default": "",
+          "description": "The language of diagnostics. Error codes are the same in every language."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "sigra.restartServer",
+        "title": "Sigra: Restart the language server"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "scripts": {
+    "test": "node test/grammar.test.js && node test/client.test.js"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.2.0"
+  }
+}

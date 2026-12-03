@@ -1,0 +1,168 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Sigra",
+  "scopeName": "source.sigra",
+  "fileTypes": ["sg"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#test" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.sigra", "match": "//.*$" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.sigra",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "test": {
+      "comment": "test \"name\" [panics \"text\"] { ... }",
+      "match": "^\\s*(test)\\s+(\"(?:[^\"\\\\]|\\\\.)*\")(?:\\s+(panics)\\s+(\"(?:[^\"\\\\]|\\\\.)*\"))?",
+      "captures": {
+        "1": { "name": "keyword.declaration.test.sigra" },
+        "2": { "name": "entity.name.function.test.sigra" },
+        "3": { "name": "keyword.other.panics.sigra" },
+        "4": { "name": "string.quoted.double.sigra" }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.interpolated.sigra",
+          "begin": "\\bf\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.sigra", "match": "\\{\\{|\\}\\}" },
+            { "include": "#escapes" },
+            {
+              "name": "meta.interpolation.sigra",
+              "begin": "\\{",
+              "end": "(?::(?:\\?|\\.\\d+))?\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.sigra" } },
+              "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.sigra" } },
+              "patterns": [
+                { "include": "#numbers" },
+                { "include": "#keywords" },
+                { "include": "#types" },
+                { "include": "#calls" },
+                { "include": "#operators" }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.sigra",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "include": "#escapes" }]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        { "name": "constant.character.escape.unicode.sigra", "match": "\\\\u\\{[0-9A-Fa-f]{1,6}\\}" },
+        { "name": "constant.character.escape.sigra", "match": "\\\\[nrt0\\\\\"']" },
+        { "name": "invalid.illegal.escape.sigra", "match": "\\\\." }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.sigra", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.octal.sigra", "match": "\\b0o[0-7_]+\\b" },
+        { "name": "constant.numeric.binary.sigra", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.float.sigra", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?\\b" },
+        { "name": "constant.numeric.integer.sigra", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.sigra" },
+            "2": { "name": "entity.name.function.sigra" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.sigra" },
+            "2": { "name": "entity.name.type.sigra" }
+          }
+        },
+        {
+          "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.constant.sigra" },
+            "2": { "name": "variable.other.constant.sigra" }
+          }
+        },
+        {
+          "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.sigra" },
+            "2": { "name": "entity.name.namespace.sigra" }
+          }
+        },
+        {
+          "comment": "uses console, fs.read: the effects a function may perform",
+          "match": "\\b(uses)\\s+((?:[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*)(?:\\s*,\\s*[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*)*)",
+          "captures": {
+            "1": { "name": "keyword.other.uses.sigra" },
+            "2": { "name": "support.constant.effect.sigra" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.sigra", "match": "\\b(if|else|while|for|in|break|continue|return|match)\\b" },
+        { "name": "keyword.declaration.sigra", "match": "\\b(fn|let|var|struct|enum|impl|import|const|extern|test)\\b" },
+        { "name": "storage.modifier.sigra", "match": "\\b(pub|own|mut|unsafe)\\b" },
+        { "name": "keyword.other.contract.sigra", "match": "\\b(requires|ensures|uses|panics)\\b" },
+        { "name": "keyword.operator.cast.sigra", "match": "\\bas\\b" },
+        { "name": "constant.language.boolean.sigra", "match": "\\b(true|false)\\b" },
+        { "name": "variable.language.self.sigra", "match": "\\bself\\b" },
+        { "name": "entity.name.type.self.sigra", "match": "\\bSelf\\b" },
+        { "name": "variable.language.result.sigra", "match": "\\bresult\\b" },
+        { "name": "invalid.reserved.sigra", "match": "\\b(agent|async|await|defer|dyn|loop|move|ref|region|scope|spawn|static|super|trait|type|where|yield)\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        { "name": "support.type.primitive.sigra", "match": "\\b(Int|Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Float|Float32|Bool|String)\\b" },
+        { "name": "support.type.sigra", "match": "\\b(List|Map|Set|Option|Result|Ptr)\\b" },
+        { "name": "support.constant.variant.sigra", "match": "\\b(Some|None|Ok|Err)\\b" },
+        { "name": "entity.name.type.sigra", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        { "name": "entity.name.function.call.sigra", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.sigra", "match": "->|=>" },
+        { "name": "keyword.operator.range.sigra", "match": "\\.\\." },
+        { "name": "keyword.operator.comparison.sigra", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.logical.sigra", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.assignment.sigra", "match": "(?:\\+|-|\\*|/|%|&|\\||\\^|<<|>>)?=" },
+        { "name": "keyword.operator.arithmetic.sigra", "match": "\\+|-|\\*|/|%|&|\\||\\^|<<|>>" },
+        { "name": "keyword.operator.question.sigra", "match": "\\?" }
+      ]
+    }
+  }
+}
