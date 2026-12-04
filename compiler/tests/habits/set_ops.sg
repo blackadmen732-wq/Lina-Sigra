@@ -1,0 +1,10 @@
+fn main() {
+    let mut a = Set.new();
+    let mut b = Set.new();
+    a.insert(1); a.insert(2); a.insert(3);
+    b.insert(2); b.insert(3); b.insert(4);
+    println!("{:?}", a.union(b).to_list());
+    println!("{:?}", a.intersection(b).to_list());
+    println!("{:?}", a.difference(b).to_list());
+    println!("{}", a.is_subset(b));
+}

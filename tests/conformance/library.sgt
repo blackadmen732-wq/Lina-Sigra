@@ -1029,3 +1029,92 @@ fn main() uses console {
     println([1, 2, 3].any(5))
 }
 --- error E0401
+
+=== string methods written in the prelude
+fn main() uses console {
+    println("a/b/c.txt".rfind("."))
+    println("abcabc".rfind("bc"))
+    println("abc".rfind(""))
+    println("ab".rfind("abc"))
+    println("a/b".index_of("/"))
+    println("xyz".char_at(1))
+    println("hello".reversed())
+    println("".reversed().len())
+    println("aaaa".count("aa"))
+    println("banana".count("a"))
+    println("apple".compare("banana"))
+    println("b".compare("a"))
+    println("a".compare("a"))
+}
+--- stdout
+Some(5)
+Some(4)
+Some(3)
+None
+Some(1)
+y
+olleh
+0
+2
+3
+-1
+1
+0
+
+=== char_at out of range panics
+fn main() uses console {
+    println("ab".char_at(2))
+}
+--- panic index 2 is out of range for a string of length 2
+
+=== clamp and signum
+fn main() uses console {
+    println(15.clamp(0, 10))
+    println((-3).clamp(0, 10))
+    println(-3.clamp(0, 10))
+    println(5.clamp(5, 5))
+    println(2.5.clamp(0.0, 1.0))
+    println((0.0 / 0.0).clamp(0.0, 1.0).is_nan())
+    println((-4).signum())
+    println(0.signum())
+}
+--- stdout
+10
+0
+-3
+5
+1.0
+true
+-1
+0
+
+=== clamp with crossed bounds panics
+fn main() uses console {
+    println(3.clamp(4, 1))
+}
+--- panic clamp bounds 4 > 1
+
+=== set union, intersection, difference and is_subset
+fn main() uses console {
+    var a: Set<Int> = Set.new()
+    var b: Set<Int> = Set.new()
+    a.insert(1)
+    a.insert(2)
+    a.insert(3)
+    b.insert(2)
+    b.insert(3)
+    b.insert(4)
+    println(a.union(b).to_list())
+    println(a.intersection(b).to_list())
+    println(a.difference(b).to_list())
+    println(a.is_subset(b))
+    println(a.intersection(b).is_subset(b))
+    println(a.len())
+}
+--- stdout
+[1, 2, 3, 4]
+[2, 3]
+[1]
+false
+true
+3

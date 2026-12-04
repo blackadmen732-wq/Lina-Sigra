@@ -1,0 +1,7 @@
+fn main() {
+    let path = "a/b/c.txt";
+    let dot = path.rfind(".").unwrap();
+    let slash = path.index_of("/").unwrap();
+    println!("{} {}", dot, slash);
+    println!("{}", path.char_at(0));
+}

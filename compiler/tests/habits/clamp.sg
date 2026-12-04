@@ -1,0 +1,7 @@
+fn main() {
+    let x: i64 = 15;
+    let y = x.clamp(0, 10);
+    let f = 2.5;
+    println!("{} {}", y, f.clamp(0.0, 1.0));
+    println!("{}", (-4).signum());
+}

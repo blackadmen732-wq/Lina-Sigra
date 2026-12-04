@@ -1,0 +1,14 @@
+fn main() {
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for w in ["a", "b", "a"] {
+        if counts.contains_key(w) {
+            counts.insert(w.to_string(), counts[w] + 1);
+        } else {
+            counts.insert(w.to_string(), 1);
+        }
+    }
+    seen.add(3);
+    seen.add(3);
+    println!("{} {}", seen.len(), counts.get_or("a", 0));
+}

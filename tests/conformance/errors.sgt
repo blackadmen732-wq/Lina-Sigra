@@ -953,3 +953,18 @@ fn main() uses console {
     println(s)
 }
 --- error E0101
+
+=== two statements on one line with a semicolon
+fn main() uses console {
+    var x = 1; x += 1
+    println(x)
+}
+--- error E0101 E0201
+
+=== contains_key is contains
+fn main() uses console {
+    var m: Map<String, Int> = Map.new()
+    m.insert("a", 1)
+    println(m.contains_key("a"))
+}
+--- error E0305

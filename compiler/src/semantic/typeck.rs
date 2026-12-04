@@ -278,6 +278,10 @@ impl<'a> FnChecker<'a> {
                         d = d.fix(span, format!("{}.to_string()", operand), "convert it with `.to_string()`");
                     }
                 }
+                (Ty::List(el), Ty::Str) if matches!(self.shallow(el), Ty::Str) && one_line => {
+                    // Rust's `.collect::<String>()` of pieces
+                    d = d.help("a list of strings becomes one string with `.join(sep)`").fix(span, format!("{}.join(\"\")", operand), "join the pieces with `.join(\"\")`");
+                }
                 (Ty::Adt(o, args), _) if *o == self.prog.option && !matches!(es, Ty::Adt(..)) && args.len() == 1 && self.shallow(&args[0]) == es && one_line => {
                     // `let n: Int = s.parse_int()`
                     d = d.help("this is an `Option`; take the value out with `match`, `if let`, `.unwrap_or(..)` or `?`; `.unwrap()` stops the program on `None`").fix(span, format!("{}.unwrap()", operand), "take the value with `.unwrap()`");
@@ -1867,7 +1871,7 @@ impl<'a> FnChecker<'a> {
                             // a String is bytes; its one-character pieces are `split("")`
                             let call = Span::new(e.span.file, method.span.lo, e.span.hi);
                             d = d.help("a `String` is a sequence of bytes: `s.split(\"\")` gives its one-byte pieces as strings, and `s.byte(i)` the byte at `i` as an `Int`").fix(call, "split(\"\")", "split it into one-byte strings");
-                        } else if let Some(s) = method_synonym(&method.name).filter(|s| cands.iter().any(|c| c == s)) {
+                        } else if let Some(s) = method_synonym(&method.name).iter().copied().find(|s| cands.iter().any(|c| c == s)) {
                             // the same method under the name another language gives it
                             d = d.help(format!("Sigra calls it `{}`", s)).fix(method.span, s, format!("use `{}`", s));
                         } else if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
@@ -2338,22 +2342,29 @@ fn is_num_lit(e: &Expr) -> bool {
 /// The Sigra name of a method that other languages call `name`: Python's `strip` and `upper`,
 /// JavaScript's `toUpperCase`, Rust's `to_uppercase` and `to_owned`. The caller checks that the
 /// receiver has the method.
-fn method_synonym(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "strip" | "trim_whitespace" => "trim",
-        "upper" | "to_uppercase" | "toUpperCase" | "uppercase" | "upcase" => "to_upper",
-        "lower" | "to_lowercase" | "toLowerCase" | "lowercase" | "downcase" => "to_lower",
-        "startswith" | "startsWith" | "has_prefix" => "starts_with",
-        "endswith" | "endsWith" | "has_suffix" => "ends_with",
-        "includes" | "has" => "contains",
-        "push_back" | "emplace_back" | "append" | "add" => "push",
-        "pop_back" => "pop",
-        "to_owned" | "copy" | "deepcopy" => "clone",
-        "indexOf" | "position" => "index_of",
-        "splitlines" => "lines",
-        "isEmpty" | "empty" => "is_empty",
-        _ => return None,
-    })
+fn method_synonym(name: &str) -> &'static [&'static str] {
+    match name {
+        "strip" | "trim_whitespace" => &["trim"],
+        "upper" | "to_uppercase" | "toUpperCase" | "uppercase" | "upcase" => &["to_upper"],
+        "lower" | "to_lowercase" | "toLowerCase" | "lowercase" | "downcase" => &["to_lower"],
+        "startswith" | "startsWith" | "has_prefix" => &["starts_with"],
+        "endswith" | "endsWith" | "has_suffix" => &["ends_with"],
+        "includes" | "has" => &["contains"],
+        "push_back" | "emplace_back" | "append" => &["push"],
+        "add" => &["push", "insert"],
+        "contains_key" | "containsKey" | "has_key" => &["contains"],
+        "rev" | "reverse" => &["reversed"],
+        "indexOf" => &["index_of", "find"],
+        "lastIndexOf" => &["rfind"],
+        "charAt" | "at" => &["char_at"],
+        "localeCompare" | "cmp" | "compareTo" => &["compare"],
+        "pop_back" => &["pop"],
+        "to_owned" | "copy" | "deepcopy" => &["clone"],
+        "position" => &["index_of"],
+        "splitlines" => &["lines"],
+        "isEmpty" | "empty" => &["is_empty"],
+        _ => &[],
+    }
 }
 
 /// Sigra's collection type for another language's name of it (the same names as the type-name

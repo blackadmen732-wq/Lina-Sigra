@@ -1020,7 +1020,17 @@ impl<'a> Lexer<'a> {
                     // `for (int i = 0; i < n; i++) {` as a range loop
                     d = self.error("E0201", line_start + from, line_start + to, "Sigra has no C-style `for` loops").help("a counting loop is `for i in a..b` (`a..=b` to include `b`)").fix(self.span(line_start + from, line_start + to), text, "write a range loop");
                 } else if ch == ';' {
-                    d = d.help("Sigra statements end at the end of a line; remove the `;`").fix(self.span(lo, self.pos), "", "remove the semicolon");
+                    // `a.insert(1); a.insert(2)`: another statement follows on the same line
+                    let line_end = self.text[self.pos..].find('\n').map_or(self.text.len(), |p| self.pos + p);
+                    let rest = &self.text[self.pos..line_end];
+                    let next = rest.trim_start();
+                    if !next.is_empty() && !next.starts_with('}') && !next.starts_with("//") {
+                        let indent: String = self.text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                        let to = self.pos + (rest.len() - next.len());
+                        d = d.help("Sigra statements end at the end of a line; put each statement on its own line").fix(self.span(lo, to), format!("\n{}", indent), "start a new line");
+                    } else {
+                        d = d.help("Sigra statements end at the end of a line; remove the `;`").fix(self.span(lo, self.pos), "", "remove the semicolon");
+                    }
                 } else if !ch.is_ascii() {
                     d = d.help("identifiers are ASCII; put other text inside a string literal");
                 }

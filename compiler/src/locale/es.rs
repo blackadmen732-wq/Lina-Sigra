@@ -346,6 +346,11 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 15
+    ("Sigra statements end at the end of a line; put each statement on its own line", "en Sigra las sentencias terminan al final de la línea; pon cada sentencia en su propia línea"),
+    ("start a new line", "empieza una línea nueva"),
+    ("a list of strings becomes one string with `.join(sep)`", "una lista de cadenas se convierte en una cadena con `.join(sep)`"),
+    ("join the pieces with `.join(\"\")`", "une las piezas con `.join(\"\")`"),
     // round 13
     ("convert it with `.to_string()`", "conviértelo con `.to_string()`"),
     ("take the value with `.unwrap()`", "toma el valor con `.unwrap()`"),

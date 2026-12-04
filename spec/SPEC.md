@@ -751,11 +751,12 @@ what is written is read back unchanged.
 ### 11.2 Int and Float
 
 `Int`: `abs()` (panics for the smallest Int), `pow(e)` (panics on overflow or negative `e`),
-`min(o)`, `max(o)`, `to_float()`.
+`min(o)`, `max(o)`, `to_float()`, `clamp(lo, hi)` (panics if `lo > hi`) and `signum()` (-1, 0 or
+1) *(0.4)*.
 
 `Float`: `abs() sqrt() floor() ceil() round() trunc() sin() cos() tan() atan() exp() ln() log10()`,
 `atan2(o)`, `pow(o)`, `min(o)`, `max(o)` (IEEE minNum/maxNum: a `NaN` operand is ignored),
-`is_nan()`, `to_int()` (truncates toward zero; panics for `NaN` or values outside the `Int` range).
+`is_nan()`, `clamp(lo, hi)` (panics unless `lo <= hi`; a `NaN` stays `NaN`) *(0.4)*, `to_int()` (truncates toward zero; panics for `NaN` or values outside the `Int` range).
 `round()` rounds halves away from zero.
 
 *(0.4)* The sized integers have `min(o)`, `max(o)` and `pow(e)` (panics on overflow of the type or
@@ -796,7 +797,12 @@ then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `
 `1e-3`, or `inf`, `infinity` or `nan` in any letter case; no spaces, `_` or hexadecimal; the
 result is the nearest Float, so magnitudes beyond the Float range give `inf` or `0.0`),
 `push(s)` (`mut self`, appends; also `s += t`), `push_byte(b)` (`mut self`; 0..=255, panics
-otherwise) *(0.4)*, `trim_start()` and `trim_end()` (`trim` on one side only) *(0.4)*.
+otherwise) *(0.4)*, `trim_start()` and `trim_end()` (`trim` on one side only), `char_at(i) -> String` (the byte at
+`i` as a one-byte string; panics out of range), `index_of(s)` (the same as `find`),
+`rfind(s) -> Option<Int>` (the last `s`; an empty `s` is found at `len()`), `count(s) -> Int`
+(non-overlapping, left to right; panics for an empty `s`), `reversed()` (the bytes in reverse
+order) and `compare(other) -> Int` (-1, 0 or 1 in byte order) *(0.4)*; these are written in Sigra
+in the prelude.
 Associated functions: `String.new()`, `String.from_byte(b)` (0..=255), `String.with_capacity(n)`
 (room for `n` bytes before it grows) *(0.4)*. A `String` is its own builder: appending grows its
 buffer geometrically, so building text with `push` and `+=` takes linear time.
@@ -829,7 +835,8 @@ List<T>` (copies of elements `a` to `b`, panics unless `0 <= a <= b <= len()`), 
 `skip(n)` (clamped to the list, never panic), `find(test) -> Option<T>` and `reversed()`; with
 `T: Eq`, `count(x) -> Int`, and with `T: Eq + Clone`, `dedup()` (`mut self`; removes consecutive
 repeats); with `T: Ord + Clone`, `sorted()` (a copy in `sort()` order). A type that does not meet
-a method's bound is E0409. The prelude can add methods only to `List<T>` and `String` this way;
+a method's bound is E0409. The prelude can add methods this way to `List<T>`, `String`, `Int`, `Float`, `Set<T>` and
+`Map<K, V>` only;
 a second method with the same name as a built-in one is E0303.
 
 ### 11.5 Every type *(continued in 11.7 for maps and sets)*
@@ -861,7 +868,9 @@ creates an empty map.
 
 `Set<T>`: `len()`, `is_empty()`, `contains(x) -> Bool`, `insert(own x) -> Bool` (`true` if `x`
 was not there), `remove(x) -> Bool` (`true` if it was), `clear()`, `to_list() -> List<T>` (copies,
-in insertion order). `Set.new()` creates an empty set.
+in insertion order), and, for `T: Clone`, `union(other)`, `intersection(other)` and
+`difference(other)` (new sets; the elements keep `self`'s order, then `other`'s for `union`) and
+`is_subset(other) -> Bool` *(0.4)*. `Set.new()` creates an empty set.
 
 Methods that change a map or set take `mut self`. A `for` loop does not iterate over a map or set
 directly (E0412); iterate over `m.keys()` or `s.to_list()`. Two maps are equal when they have

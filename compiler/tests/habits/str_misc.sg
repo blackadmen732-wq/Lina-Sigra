@@ -1,0 +1,6 @@
+fn main() {
+    let s = "hello";
+    println!("{}", s.reversed());
+    println!("{}", "apple".compare("banana"));
+    println!("{}", "banana".count("a"));
+}

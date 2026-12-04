@@ -262,6 +262,163 @@ impl String {
         }
         self.slice(0, j)
     }
+
+    // the byte at `i` as a one-byte string; panics out of range
+    pub fn char_at(self, i: Int) -> String {
+        if i < 0 || i >= self.len() {
+            panic(f"index {i} is out of range for a string of length {self.len()}")
+        }
+        self.slice(i, i + 1)
+    }
+
+    // the byte index of the first `s` (the same as `find`)
+    pub fn index_of(self, s: String) -> Option<Int> {
+        self.find(s)
+    }
+
+    // the byte index of the last `s`; an empty `s` is found at `len()`
+    pub fn rfind(self, s: String) -> Option<Int> {
+        var i = self.len() - s.len()
+        while i >= 0 {
+            if self.slice(i, i + s.len()) == s {
+                return Some(i)
+            }
+            i -= 1
+        }
+        None
+    }
+
+    // how many non-overlapping `s`, left to right; panics for an empty `s`
+    pub fn count(self, s: String) -> Int {
+        if s.is_empty() {
+            panic("cannot count empty strings")
+        }
+        var n = 0
+        var i = 0
+        while i + s.len() <= self.len() {
+            if self.slice(i, i + s.len()) == s {
+                n += 1
+                i += s.len()
+            } else {
+                i += 1
+            }
+        }
+        n
+    }
+
+    // a copy with the bytes in reverse order
+    pub fn reversed(self) -> String {
+        var out = String.with_capacity(self.len())
+        var i = self.len()
+        while i > 0 {
+            i -= 1
+            out.push_byte(self.byte(i))
+        }
+        out
+    }
+
+    // -1, 0 or 1 as `self` sorts before, equal to or after `other` (byte order)
+    pub fn compare(self, other: String) -> Int {
+        if self < other {
+            return -1
+        }
+        if self == other {
+            return 0
+        }
+        1
+    }
+}
+
+// Int and Float methods written in Sigra (§11.2).
+impl Int {
+    // `self` limited to `lo..=hi`; panics if `lo > hi`
+    pub fn clamp(self, lo: Int, hi: Int) -> Int {
+        if lo > hi {
+            panic(f"clamp bounds {lo} > {hi}")
+        }
+        if self < lo {
+            return lo
+        }
+        if self > hi {
+            return hi
+        }
+        self
+    }
+
+    // -1, 0 or 1 by the sign
+    pub fn signum(self) -> Int {
+        if self < 0 {
+            return -1
+        }
+        if self > 0 {
+            return 1
+        }
+        0
+    }
+}
+
+impl Float {
+    // `self` limited to `lo..=hi`; panics unless `lo <= hi`; a `NaN` stays `NaN`
+    pub fn clamp(self, lo: Float, hi: Float) -> Float {
+        if !(lo <= hi) {
+            panic(f"clamp bounds {lo} > {hi}")
+        }
+        if self < lo {
+            return lo
+        }
+        if self > hi {
+            return hi
+        }
+        self
+    }
+}
+
+// Set methods written in Sigra (§11.7).
+impl<T: Clone> Set<T> {
+    // the elements of either set: `self`'s first, then the rest of `other`'s
+    pub fn union(self, other: Set<T>) -> Set<T> {
+        var out = self.clone()
+        let xs = other.to_list()
+        for i in 0..xs.len() {
+            out.insert(xs[i].clone())
+        }
+        out
+    }
+
+    // the elements of `self` that are also in `other`, in `self`'s order
+    pub fn intersection(self, other: Set<T>) -> Set<T> {
+        var out: Set<T> = Set.new()
+        let xs = self.to_list()
+        for i in 0..xs.len() {
+            if other.contains(xs[i]) {
+                out.insert(xs[i].clone())
+            }
+        }
+        out
+    }
+
+    // the elements of `self` that are not in `other`, in `self`'s order
+    pub fn difference(self, other: Set<T>) -> Set<T> {
+        var out: Set<T> = Set.new()
+        let xs = self.to_list()
+        for i in 0..xs.len() {
+            if !other.contains(xs[i]) {
+                out.insert(xs[i].clone())
+            }
+        }
+        out
+    }
+
+    // true if every element of `self` is in `other`
+    pub fn is_subset(self, other: Set<T>) -> Bool {
+        let xs = self.to_list()
+        for i in 0..xs.len() {
+            if !other.contains(xs[i]) {
+                return false
+            }
+        }
+        true
+    }
 }
 
 fn is_space(b: Int) -> Bool {

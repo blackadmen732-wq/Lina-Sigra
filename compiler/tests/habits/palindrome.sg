@@ -1,0 +1,8 @@
+fn is_pal(s: &str) -> bool {
+    let r: String = s.chars().rev().collect();
+    r == s
+}
+
+fn main() {
+    println!("{} {}", is_pal("abba"), is_pal("abc"));
+}

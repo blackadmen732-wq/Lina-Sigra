@@ -150,6 +150,13 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("ty_some", "", "4\n"),
         // round 14: list methods from other languages (`dedup`, `first`, `any`, `retain`, ...) in the prelude
         ("list_tools", "", "[5, 3, 9, 1]\n[9, 5]\n5\nbig: 1\n2\n"),
+        // round 15: map, set, number and string methods under other languages' names; `a; b` on one line
+        ("seen_set", "", "1 2\n"),
+        ("set_ops", "", "[1, 2, 3, 4]\n[2, 3]\n[1]\nfalse\n"),
+        ("clamp", "", "10 1.0\n-1\n"),
+        ("str_find", "", "5 1\na\n"),
+        ("str_misc", "", "olleh\n-1\n3\n"),
+        ("palindrome", "", "true false\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

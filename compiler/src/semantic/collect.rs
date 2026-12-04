@@ -655,14 +655,16 @@ impl<'a> Collector<'a> {
             return;
         };
         // the prelude adds methods written in Sigra to `List<T>` and `String`
-        if self.prog.modules[m as usize].is_prelude && path.len() == 1 && matches!(path[0].name.as_str(), "List" | "String") {
+        if self.prog.modules[m as usize].is_prelude && path.len() == 1 && matches!(path[0].name.as_str(), "List" | "String" | "Int" | "Float" | "Set" | "Map") {
             let impl_generics = self.resolve_generics(m, &im.generics, &[]);
-            let (bt, self_ty) = if path[0].name == "List" {
-                (BuiltinTy::List, Ty::list(Ty::Param(0)))
-            } else {
-                (BuiltinTy::Str, Ty::Str)
+            let (bt, self_ty, want) = match path[0].name.as_str() {
+                "List" => (BuiltinTy::List, Ty::list(Ty::Param(0)), 1),
+                "Set" => (BuiltinTy::Set, Ty::set(Ty::Param(0)), 1),
+                "Map" => (BuiltinTy::Map, Ty::map(Ty::Param(0), Ty::Param(1)), 2),
+                "Int" => (BuiltinTy::Int, Ty::Int, 0),
+                "Float" => (BuiltinTy::Float, Ty::Float, 0),
+                _ => (BuiltinTy::Str, Ty::Str, 0),
             };
-            let want = if bt == BuiltinTy::List { 1 } else { 0 };
             if impl_generics.len() != want || args.len() != want {
                 self.err(Diagnostic::error("E0310", *span, "an impl block must cover the type with all its generic parameters"));
                 return;
