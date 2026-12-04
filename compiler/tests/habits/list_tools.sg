@@ -1,0 +1,17 @@
+fn is_big(n: &i64) -> bool {
+    *n > 4
+}
+
+fn main() {
+    let mut v: Vec<i64> = vec![5, 3, 3, 9, 1];
+    v.dedup();
+    println!("{:?}", v);
+    let top = v.sorted().reversed().take(2);
+    println!("{:?}", top);
+    println!("{}", v.first().unwrap());
+    if v.any(is_big) {
+        println!("big: {}", v.count(9));
+    }
+    v.retain(is_big);
+    println!("{}", v.len());
+}

@@ -918,3 +918,114 @@ x
 abc
 xyz
 keep koop
+
+=== list methods written in the prelude
+struct P { name: String }
+
+fn even(n: Int) -> Bool { n % 2 == 0 }
+fn long(s: String) -> Bool { s.len() > 2 }
+
+fn main() uses console {
+    let xs = [3, 1, 2, 2, 8]
+    println(xs.any(even))
+    println(xs.all(even))
+    println(xs.position(even))
+    println(xs.first())
+    println(xs.last())
+    println(xs.slice(1, 3))
+    println(xs.take(2))
+    println(xs.skip(3))
+    println(xs.take(99).len())
+    println(xs.find(even))
+    println(xs.reversed())
+    println(xs.count(2))
+    println(xs.sorted())
+    println(xs)
+    var ys = [1, 2, 3]
+    ys.truncate(1)
+    println(ys)
+    let none: List<String> = []
+    println(none.first().is_none())
+    println(none.all(long))
+    let words = ["ab", "abc", "x"]
+    println(words.find(long))
+    println(words.sorted())
+    println(words.reversed())
+    let ps = [P { name: "b" }, P { name: "a" }]
+    println(ps.first().unwrap().name)
+}
+--- stdout
+true
+false
+Some(2)
+Some(3)
+Some(8)
+[1, 2]
+[3, 1]
+[2, 8]
+5
+Some(2)
+[8, 2, 2, 1, 3]
+2
+[1, 2, 2, 3, 8]
+[3, 1, 2, 2, 8]
+[1]
+true
+true
+Some("abc")
+["ab", "abc", "x"]
+["x", "abc", "ab"]
+b
+
+=== retain and dedup change the list in place
+fn even(n: Int) -> Bool { n % 2 == 0 }
+fn long(s: String) -> Bool { s.len() > 2 }
+
+fn main() uses console {
+    var xs = [1, 1, 2, 4, 4, 1, 3]
+    xs.dedup()
+    println(xs)
+    xs.retain(even)
+    println(xs)
+    var ws = ["ab", "abc", "abc", "x", "long"]
+    ws.dedup()
+    ws.retain(long)
+    println(ws)
+}
+--- stdout
+[1, 2, 4, 1, 3]
+[2, 4]
+["abc", "long"]
+
+=== trim_start and trim_end
+fn main() uses console {
+    println(f"[{" \t pad \n".trim_start()}]")
+    println(f"[{"  pad  ".trim_end()}]")
+    println("".trim_start().len())
+}
+--- stdout
+[pad 
+]
+[  pad]
+0
+
+=== slice out of range panics
+fn main() uses console {
+    println([1, 2, 3].slice(2, 5))
+}
+--- panic slice 2..5 is out of range for a list of length 3
+
+=== sorted needs ordered elements
+struct P { name: String }
+
+fn main() uses console {
+    let ps = [P { name: "a" }]
+    println(ps.sorted().len())
+}
+--- error E0409
+
+=== any needs a function
+fn main() uses console {
+    println([1, 2, 3].any(5))
+}
+--- error E0401

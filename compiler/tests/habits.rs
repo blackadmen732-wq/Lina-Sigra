@@ -148,6 +148,8 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("ty_option", "4\n", "8\n"),
         ("ty_return", "", "2.0\n"),
         ("ty_some", "", "4\n"),
+        // round 14: list methods from other languages (`dedup`, `first`, `any`, `retain`, ...) in the prelude
+        ("list_tools", "", "[5, 3, 9, 1]\n[9, 5]\n5\nbig: 1\n2\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

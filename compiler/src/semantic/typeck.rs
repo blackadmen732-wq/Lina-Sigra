@@ -83,10 +83,11 @@ impl<'a> FnChecker<'a> {
             fid,
             module: f.module,
             generics: f.generics.clone(),
-            self_ty: match f.owner {
+            // methods use their receiver type; static functions in an `impl` still know `Self`
+            self_ty: f.self_ty().or_else(|| match f.owner {
                 Some(Owner::Adt(id)) => Some(Ty::Adt(id, (0..f.impl_generics as u32).map(Ty::Param).collect())),
                 _ => None,
-            },
+            }),
             ret: f.ret.clone(),
             effects: f.effects.clone(),
             in_contract: false,

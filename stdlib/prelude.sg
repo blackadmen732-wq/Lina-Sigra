@@ -88,3 +88,182 @@ impl<T, E> Result<T, E> {
         }
     }
 }
+
+// List methods written in Sigra (§11.4). The function-taking ones (`any`, `all`, `find`,
+// `position`) take a function value (§3.7).
+impl<T> List<T> {
+    // true if `test` is true for some element
+    pub fn any(self, test: fn(T) -> Bool) -> Bool {
+        for i in 0..self.len() {
+            if test(self[i]) {
+                return true
+            }
+        }
+        false
+    }
+
+    // true if `test` is true for every element (and for an empty list)
+    pub fn all(self, test: fn(T) -> Bool) -> Bool {
+        for i in 0..self.len() {
+            if !test(self[i]) {
+                return false
+            }
+        }
+        true
+    }
+
+    // the index of the first element for which `test` is true
+    pub fn position(self, test: fn(T) -> Bool) -> Option<Int> {
+        for i in 0..self.len() {
+            if test(self[i]) {
+                return Some(i)
+            }
+        }
+        None
+    }
+
+    // keeps the first `n` elements (all of them when `n >= len()`); panics if `n < 0`
+    pub fn truncate(mut self, n: Int) {
+        if n < 0 {
+            panic(f"cannot truncate a list to {n} elements")
+        }
+        while self.len() > n {
+            self.pop()
+        }
+    }
+}
+
+impl<T: Clone> List<T> {
+    // a copy of the first element, or None for an empty list
+    pub fn first(self) -> Option<T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(self[0].clone())
+    }
+
+    // a copy of the last element, or None for an empty list
+    pub fn last(self) -> Option<T> {
+        if self.is_empty() {
+            return None
+        }
+        Some(self[self.len() - 1].clone())
+    }
+
+    // copies of the elements from `start` up to, not including, `end`;
+    // panics unless 0 <= start <= end <= len()
+    pub fn slice(self, start: Int, end: Int) -> List<T> {
+        if start < 0 || start > end || end > self.len() {
+            panic(f"slice {start}..{end} is out of range for a list of length {self.len()}")
+        }
+        var out: List<T> = List.with_capacity(end - start)
+        for i in start..end {
+            out.push(self[i].clone())
+        }
+        out
+    }
+
+    // copies of the first `n` elements (fewer if the list is shorter)
+    pub fn take(self, n: Int) -> List<T> {
+        let end = if n < 0 { 0 } else if n > self.len() { self.len() } else { n }
+        self.slice(0, end)
+    }
+
+    // copies of the elements after the first `n`
+    pub fn skip(self, n: Int) -> List<T> {
+        let start = if n < 0 { 0 } else if n > self.len() { self.len() } else { n }
+        self.slice(start, self.len())
+    }
+
+    // a copy of the first element for which `test` is true
+    pub fn find(self, test: fn(T) -> Bool) -> Option<T> {
+        for i in 0..self.len() {
+            if test(self[i]) {
+                return Some(self[i].clone())
+            }
+        }
+        None
+    }
+
+    // a reversed copy
+    pub fn reversed(self) -> List<T> {
+        var out: List<T> = List.with_capacity(self.len())
+        var i = self.len()
+        while i > 0 {
+            i -= 1
+            out.push(self[i].clone())
+        }
+        out
+    }
+
+    // keeps only the elements for which `test` is true, in order
+    pub fn retain(mut self, test: fn(T) -> Bool) {
+        var kept: List<T> = List.with_capacity(self.len())
+        for i in 0..self.len() {
+            if test(self[i]) {
+                kept.push(self[i].clone())
+            }
+        }
+        self = kept
+    }
+}
+
+impl<T: Eq + Clone> List<T> {
+    // removes consecutive repeated elements: [1, 1, 2, 1] becomes [1, 2, 1]
+    pub fn dedup(mut self) {
+        var kept: List<T> = List.with_capacity(self.len())
+        for i in 0..self.len() {
+            if i == 0 || self[i] != self[i - 1] {
+                kept.push(self[i].clone())
+            }
+        }
+        self = kept
+    }
+}
+
+impl<T: Eq> List<T> {
+    // how many elements equal `value`
+    pub fn count(self, value: T) -> Int {
+        var n = 0
+        for i in 0..self.len() {
+            if self[i] == value {
+                n += 1
+            }
+        }
+        n
+    }
+}
+
+impl<T: Ord + Clone> List<T> {
+    // a sorted copy (the same order as `sort()`)
+    pub fn sorted(self) -> List<T> {
+        var out = self.clone()
+        out.sort()
+        out
+    }
+}
+
+// String methods written in Sigra (§11.3).
+impl String {
+    // a copy without the leading spaces, tabs, carriage returns and newlines
+    pub fn trim_start(self) -> String {
+        var i = 0
+        while i < self.len() && is_space(self.byte(i)) {
+            i += 1
+        }
+        self.slice(i, self.len())
+    }
+
+    // a copy without the trailing spaces, tabs, carriage returns and newlines
+    pub fn trim_end(self) -> String {
+        var j = self.len()
+        while j > 0 && is_space(self.byte(j - 1)) {
+            j -= 1
+        }
+        self.slice(0, j)
+    }
+}
+
+fn is_space(b: Int) -> Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}

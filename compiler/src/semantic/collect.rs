@@ -654,6 +654,32 @@ impl<'a> Collector<'a> {
             self.err(Diagnostic::error("E0302", im.target.span(), "an impl block must name a struct or enum"));
             return;
         };
+        // the prelude adds methods written in Sigra to `List<T>` and `String`
+        if self.prog.modules[m as usize].is_prelude && path.len() == 1 && matches!(path[0].name.as_str(), "List" | "String") {
+            let impl_generics = self.resolve_generics(m, &im.generics, &[]);
+            let (bt, self_ty) = if path[0].name == "List" {
+                (BuiltinTy::List, Ty::list(Ty::Param(0)))
+            } else {
+                (BuiltinTy::Str, Ty::Str)
+            };
+            let want = if bt == BuiltinTy::List { 1 } else { 0 };
+            if impl_generics.len() != want || args.len() != want {
+                self.err(Diagnostic::error("E0310", *span, "an impl block must cover the type with all its generic parameters"));
+                return;
+            }
+            for (j, f) in im.methods.iter().enumerate() {
+                let id = self.push_fn_placeholder(m, &f.name, f.is_pub, f.span, FnKind::User(DeclRef { module: m, item, sub: Some(j) }), Some(Owner::Builtin(bt)));
+                self.prog.fns[id as usize].name = format!("{}.{}", path[0].name, f.name.name);
+                self.resolve_fn(id, m, f, &impl_generics, Some(&self_ty), Some(Owner::Builtin(bt)));
+                let key = (bt, f.name.name.clone());
+                if self.prog.builtin_methods.contains_key(&key) {
+                    self.err(Diagnostic::error("E0303", f.name.span, format!("`{}` already has a method named `{}`", path[0].name, f.name.name)));
+                    continue;
+                }
+                self.prog.builtin_methods.insert(key, id);
+            }
+            return;
+        }
         let target = if path.len() == 1 { self.prog.modules[m as usize].items.get(&path[0].name).copied() } else { None };
         let adt_id = match target {
             Some(ItemRef::Adt(id)) => id,

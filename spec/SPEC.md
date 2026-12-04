@@ -796,7 +796,7 @@ then digits with an optional `.` fraction and `e`/`E` exponent, such as `2.5`, `
 `1e-3`, or `inf`, `infinity` or `nan` in any letter case; no spaces, `_` or hexadecimal; the
 result is the nearest Float, so magnitudes beyond the Float range give `inf` or `0.0`),
 `push(s)` (`mut self`, appends; also `s += t`), `push_byte(b)` (`mut self`; 0..=255, panics
-otherwise) *(0.4)*.
+otherwise) *(0.4)*, `trim_start()` and `trim_end()` (`trim` on one side only) *(0.4)*.
 Associated functions: `String.new()`, `String.from_byte(b)` (0..=255), `String.with_capacity(n)`
 (room for `n` bytes before it grows) *(0.4)*. A `String` is its own builder: appending grows its
 buffer geometrically, so building text with `push` and `+=` takes linear time.
@@ -819,6 +819,18 @@ is true, in order) *(0.4)*; neither changes the list. `extend(own other)` (moves
 `other` to the end) *(0.4)*. Methods that change the list take
 `mut self`. Associated functions: `List.new()`, `List.with_capacity(n)`, `List.filled(n, x)`
 (`T: Clone`; `n` copies of `x`).
+
+These list methods are written in Sigra in the prelude *(0.4)*: `any(test)` and `all(test)`
+(`test: fn(T) -> Bool`; `all` is true for an empty list), `position(test) -> Option<Int>` (the
+first index for which `test` is true), `truncate(n)` (`mut self`; keeps the first `n` elements;
+panics if `n < 0`), `retain(test)` (`mut self`; keeps the elements for which `test` is true, in
+order; `T: Clone`); with `T: Clone`, `first()` and `last() -> Option<T>` (copies), `slice(a, b) ->
+List<T>` (copies of elements `a` to `b`, panics unless `0 <= a <= b <= len()`), `take(n)` and
+`skip(n)` (clamped to the list, never panic), `find(test) -> Option<T>` and `reversed()`; with
+`T: Eq`, `count(x) -> Int`, and with `T: Eq + Clone`, `dedup()` (`mut self`; removes consecutive
+repeats); with `T: Ord + Clone`, `sorted()` (a copy in `sort()` order). A type that does not meet
+a method's bound is E0409. The prelude can add methods only to `List<T>` and `String` this way;
+a second method with the same name as a built-in one is E0303.
 
 ### 11.5 Every type *(continued in 11.7 for maps and sets)*
 
