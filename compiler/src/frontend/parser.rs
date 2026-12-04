@@ -1061,6 +1061,10 @@ impl<'a> Parser<'a> {
     fn expr_bp_inner(&mut self, min_bp: u8, structs: bool) -> PResult<Expr> {
         let mut lhs = self.unary(structs)?;
         loop {
+            if let Some(e) = self.binary_habit(&lhs, min_bp, structs)? {
+                lhs = e;
+                continue;
+            }
             let (op, bp) = match binop(self.peek()) {
                 Some(x) => x,
                 None => break,
@@ -1083,6 +1087,84 @@ impl<'a> Parser<'a> {
             lhs = self.mk(ExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) }, span);
         }
         Ok(lhs)
+    }
+
+    /// Operators other languages have and Sigra spells differently, after a left operand:
+    /// Python's `and`, `or`, `x in xs`, `x not in xs` and `**`, and C's `i++` / `i--`. Each is
+    /// reported with a fix and parsed as what the fix writes, so the rest of the line is checked.
+    fn binary_habit(&mut self, lhs: &Expr, min_bp: u8, structs: bool) -> PResult<Option<Expr>> {
+        let here = self.span();
+        let word = if let Tok::Ident(w) = self.peek() { w.clone() } else { String::new() };
+        if (word == "and" || word == "or") && Self::starts_expr(self.peek_at(1)) {
+            let (op, bp, sym) = if word == "and" { (BinOp::And, 2, "&&") } else { (BinOp::Or, 1, "||") };
+            if bp < min_bp {
+                return Ok(None);
+            }
+            self.err(Diagnostic::error("E0201", here, format!("Sigra writes `{}` as `{}`", word, sym)).fix(here, sym, format!("use `{}`", sym)));
+            self.bump();
+            let rhs = self.expr_bp(bp + 1, structs)?;
+            let span = lhs.span.to(rhs.span);
+            return Ok(Some(self.mk(ExprKind::Binary { op, lhs: Box::new(lhs.clone()), rhs: Box::new(rhs) }, span)));
+        }
+        let negated = word == "not" && matches!(self.peek_at(1), Tok::In);
+        if (self.at(&Tok::In) || negated) && 3 >= min_bp {
+            // `x in xs` is `xs.contains(x)`
+            self.bump();
+            if negated {
+                self.bump();
+            }
+            let rhs = self.expr_bp(4, structs)?;
+            let span = lhs.span.to(rhs.span);
+            let l = self.text[lhs.span.lo as usize..lhs.span.hi as usize].to_string();
+            let r = self.text[rhs.span.lo as usize..rhs.span.hi as usize].to_string();
+            let simple = matches!(rhs.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::MethodCall { .. } | ExprKind::Call { .. } | ExprKind::List(_) | ExprKind::Str(_) | ExprKind::SelfValue);
+            let r = if simple { r } else { format!("({})", r) };
+            let text = format!("{}{}.contains({})", if negated { "!" } else { "" }, r, l);
+            self.err(Diagnostic::error("E0201", here, "Sigra tests membership with `contains`").help("`xs.contains(x)` for a list, set, map key or substring").fix(span, text.clone(), format!("write `{}`", text)));
+            let method = Ident { name: "contains".into(), span: here };
+            let arg = Arg { is_mut: false, expr: lhs.clone(), span: lhs.span };
+            let call = self.mk(ExprKind::MethodCall { receiver: Box::new(rhs), method, args: vec![arg] }, span);
+            if negated {
+                return Ok(Some(self.mk(ExprKind::Unary { op: UnOp::Not, expr: Box::new(call) }, span)));
+            }
+            return Ok(Some(call));
+        }
+        let next = self.toks[(self.pos + 1).min(self.toks.len() - 1)].span;
+        let doubled = |a: &Tok, b: &Tok| next.lo == here.hi && std::mem::discriminant(a) == std::mem::discriminant(b);
+        if matches!(self.peek(), Tok::Star) && doubled(self.peek(), self.peek_at(1)) && 10 >= min_bp {
+            // `a ** b` is `a.pow(b)`
+            self.bump();
+            self.bump();
+            let rhs = self.expr_bp(10, structs)?;
+            let span = lhs.span.to(rhs.span);
+            let l = self.text[lhs.span.lo as usize..lhs.span.hi as usize].to_string();
+            let r = self.text[rhs.span.lo as usize..rhs.span.hi as usize].to_string();
+            let l = if matches!(lhs.kind, ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Field { .. } | ExprKind::MethodCall { .. } | ExprKind::Call { .. }) && !l.starts_with('-') || l.starts_with('(') && l.ends_with(')') { l } else { format!("({})", l) };
+            let text = format!("{}.pow({})", l, r);
+            self.err(Diagnostic::error("E0201", here.to(next), "Sigra has no `**` operator").help("raise to a power with `.pow(e)`").fix(span, text.clone(), format!("write `{}`", text)));
+            let method = Ident { name: "pow".into(), span: here };
+            let arg = Arg { is_mut: false, expr: rhs.clone(), span: rhs.span };
+            return Ok(Some(self.mk(ExprKind::MethodCall { receiver: Box::new(lhs.clone()), method, args: vec![arg] }, span)));
+        }
+        if matches!(self.peek(), Tok::Plus | Tok::Minus) && doubled(self.peek(), self.peek_at(1)) && {
+            // the lexer joins a line that ends in an operator to the next, so look at the text
+            let eol = self.text[next.hi as usize..].find('\n').map_or(self.text.len(), |p| next.hi as usize + p);
+            let rest = self.text[next.hi as usize..eol].trim();
+            rest.is_empty() || rest == ";" || rest == "}" || rest.starts_with("//")
+        } {
+            // `i++` / `i--` as a statement
+            let op = if matches!(self.peek(), Tok::Plus) { "+" } else { "-" };
+            let text = format!(" {}= 1", op);
+            self.err(Diagnostic::error("E0201", here.to(next), format!("Sigra has no `{0}{0}` operator", op)).help(format!("write `x {}= 1`", op)).fix(here.to(next), text, format!("write `{}= 1`", op)));
+            self.bump();
+            self.bump();
+            return Err(());
+        }
+        Ok(None)
+    }
+
+    fn starts_expr(t: &Tok) -> bool {
+        matches!(t, Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::FStr(_) | Tok::LParen | Tok::LBracket | Tok::Bang | Tok::Minus | Tok::True | Tok::False | Tok::SelfValue | Tok::SelfType | Tok::If | Tok::Match)
     }
 
     fn unary(&mut self, structs: bool) -> PResult<Expr> {
@@ -1125,6 +1207,18 @@ impl<'a> Parser<'a> {
                 self.unary(structs)
             }
             Tok::Bang => {
+                self.bump();
+                self.enter()?;
+                let inner = self.unary(structs);
+                self.leave();
+                let inner = inner?;
+                let span = lo.to(inner.span);
+                Ok(self.mk(ExprKind::Unary { op: UnOp::Not, expr: Box::new(inner) }, span))
+            }
+            Tok::Ident(w) if w == "not" && Self::starts_expr(self.peek_at(1)) && !matches!(self.peek_at(1), Tok::Minus | Tok::LBracket) => {
+                // Python's `not x`
+                let next = self.toks[self.pos + 1].span;
+                self.err(Diagnostic::error("E0201", lo, "Sigra writes `not` as `!`").fix(Span::new(self.file, lo.lo, next.lo), "!", "use `!`"));
                 self.bump();
                 self.enter()?;
                 let inner = self.unary(structs);
@@ -1192,6 +1286,21 @@ impl<'a> Parser<'a> {
                     self.expect(&Tok::RBracket)?;
                     let span = e.span.to(self.prev_span());
                     e = self.mk(ExprKind::Index { base: Box::new(e), index: Box::new(index) }, span);
+                }
+                Tok::Question if Self::starts_expr(self.peek_at(1)) && !matches!(self.peek_at(1), Tok::If | Tok::Match) => {
+                    // C's `cond ? a : b`
+                    let q = self.span();
+                    let line_start = self.text[..q.lo as usize].rfind('\n').map_or(0, |p| p + 1);
+                    let line_end = self.text[q.lo as usize..].find('\n').map_or(self.text.len(), |p| q.lo as usize + p);
+                    let mut d = Diagnostic::error("E0201", q, "Sigra has no `? :` operator").help("an `if` is an expression: `if c { a } else { b }`");
+                    if let Some((from, to, text)) = ternary(&self.text[line_start..line_end], q.lo as usize - line_start) {
+                        d = d.fix(Span::new(self.file, (line_start + from) as u32, (line_start + to) as u32), text, "write an `if` expression");
+                    }
+                    self.err(d);
+                    while !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                        self.bump();
+                    }
+                    return Err(());
                 }
                 Tok::Question => {
                     let q = self.bump().span;
@@ -1486,9 +1595,16 @@ impl<'a> Parser<'a> {
             while matches!(self.peek_at(i), Tok::Newline) {
                 i += 1;
             }
-            if matches!(self.peek_at(i), Tok::Else) {
+            if matches!(self.peek_at(i), Tok::Else) || matches!(self.peek_at(i), Tok::Ident(w) if w == "elif") {
                 self.skip_newlines();
             }
+        }
+        if matches!(self.peek(), Tok::Ident(w) if w == "elif") {
+            // Python's `elif`
+            let sp = self.span();
+            self.err(Diagnostic::error("E0201", sp, "Sigra writes `elif` as `else if`").fix(sp, "else if", "write `else if`"));
+            self.toks[self.pos].tok = Tok::If;
+            return Ok(Some(Box::new(self.if_expr()?)));
         }
         if !self.eat(&Tok::Else) {
             return Ok(None);
@@ -1787,7 +1903,8 @@ fn main() uses console, fs.read {
         assert_eq!(parse_codes("fn f() { 3 = x }"), vec!["E0205"]);
         assert_eq!(parse_codes("fn f() { let spawn = 1 }"), vec!["E0207"]);
         assert_eq!(parse_codes("struct point { x: Int }"), vec!["E0206"]);
-        assert_eq!(parse_codes("fn f() { x++ }"), vec!["E0202"]);
+        assert_eq!(parse_codes("fn f() { x++ }"), vec!["E0201"]);
+        assert_eq!(parse_codes("fn f() { +x }"), vec!["E0202"]);
         assert_eq!(parse_codes("fn f(x) {}"), vec!["E0203"]);
     }
 
@@ -1861,4 +1978,64 @@ fn entry_update(rest: &str) -> Option<String> {
         return None;
     }
     Some(format!("{0}[{1}] = {0}.get_or({1}, {2}) {3} {4}", base, key.trim(), default.trim(), op, value))
+}
+
+/// `cond ? a : b` on one line (`?` at byte `q`) as `if cond { a } else { b }`: the byte range of
+/// the line to replace and its replacement. The condition starts after `= `, `return ` or `(`.
+fn ternary(line: &str, q: usize) -> Option<(usize, usize, String)> {
+    let before = &line[..q];
+    let mut start = None;
+    for pat in [" = ", "return ", "("] {
+        if let Some(p) = before.rfind(pat) {
+            let s = p + pat.len();
+            if start.map_or(true, |x| s > x) {
+                start = Some(s);
+            }
+        }
+    }
+    let start = start?;
+    let cond = before[start..].trim();
+    if cond.is_empty() {
+        return None;
+    }
+    let after = &line[q + 1..];
+    let (mut depth, mut in_str, mut colon) = (0i32, false, None);
+    for (i, c) in after.char_indices() {
+        match c {
+            '"' => in_str = !in_str,
+            '(' | '[' | '{' if !in_str => depth += 1,
+            ')' | ']' | '}' if !in_str => depth -= 1,
+            ':' if !in_str && depth == 0 => {
+                colon = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let colon = colon?;
+    let a = after[..colon].trim();
+    let rest = &after[colon + 1..];
+    // the else value runs to the end of the line, or to a `)` that closes a bracket opened before the condition
+    let (mut depth, mut in_str, mut end) = (0i32, false, rest.len());
+    for (i, c) in rest.char_indices() {
+        match c {
+            '"' => in_str = !in_str,
+            '(' | '[' | '{' if !in_str => depth += 1,
+            ')' | ']' | '}' if !in_str => {
+                depth -= 1;
+                if depth < 0 {
+                    end = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let b = rest[..end].trim_end().trim_end_matches(';').trim();
+    if a.is_empty() || b.is_empty() || b.contains('?') {
+        return None;
+    }
+    let to = q + 1 + colon + 1 + rest[..end].trim_end().trim_end_matches(';').len();
+    let cond_at = start + (before[start..].len() - before[start..].trim_start().len());
+    Some((cond_at, to, format!("if {} {{ {} }} else {{ {} }}", cond, a, b)))
 }

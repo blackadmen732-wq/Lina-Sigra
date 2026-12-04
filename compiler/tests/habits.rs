@@ -157,6 +157,13 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("str_find", "", "5 1\na\n"),
         ("str_misc", "", "olleh\n-1\n3\n"),
         ("palindrome", "", "true false\n"),
+        // round 16: operators from Python, C and JavaScript (`and`, `not in`, `**`, `elif`, `i++`, `c ? a : b`)
+        ("py_ops", "", "3\n1024\n"),
+        ("py_elif", "", "true false\n"),
+        ("js_incr", "", "xy\n1\n"),
+        ("ternary", "", "odd\n"),
+        ("not_in", "", "missing\nnone\n"),
+        ("while_let", "", "6\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

@@ -1,0 +1,7 @@
+fn main() {
+    let xs = [1, 2, 3];
+    if 2 in xs and not (5 in xs) {
+        println!("{}", 7 / 2);
+    }
+    println!("{}", 2 ** 10);
+}

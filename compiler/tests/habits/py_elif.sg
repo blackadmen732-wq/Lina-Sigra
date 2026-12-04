@@ -1,0 +1,12 @@
+fn check(n: i64) -> bool {
+    if n > 3 {
+        return True;
+    } elif n == 3 {
+        return False;
+    }
+    False
+}
+
+fn main() {
+    println!("{} {}", check(5), check(3));
+}

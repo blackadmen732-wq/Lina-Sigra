@@ -1170,7 +1170,12 @@ collection names in types (`Vec`, `HashMap`, `HashSet` and kin → `List`, `Map`
 `mut` before a name in a pattern (removed), `println("x = {}", x)` and Python's `print("x", x)`
 (one f-string), and moving a borrowed parameter of a type parameter without `Clone` into a
 place that keeps it (the parameter is taken `own`). A closure (`|a, b| ...`) is E0202 with a help:
-Sigra 0.4 has none.
+Sigra 0.4 has none. Operators from other languages are E0201 with a fix: `and`, `or` and `not` (`&&`, `||`,
+`!`), `x in xs` and `x not in xs` (`xs.contains(x)`, `!xs.contains(x)`), `a ** b` (`a.pow(b)`),
+`elif` (`else if`), `i++` and `i--` as a statement (`i += 1`, `i -= 1`), and `c ? a : b` on one
+line after `= `, `return ` or `(` (`if c { a } else { b }`); the compiler reads the code as the
+fix writes it and goes on checking. A `;` with another statement after it on the same line
+becomes a line break. Python's `//` cannot be recognised, because it starts a comment.
 
 | Code | Title |
 | --- | --- |

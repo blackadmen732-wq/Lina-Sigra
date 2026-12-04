@@ -1,0 +1,12 @@
+fn main() {
+    let mut i = 0;
+    i++;
+    i++;
+    let s = "x";
+    let t = s + "y";
+    if i >= 2 && t.length == 2 {
+        console.log(t);
+    }
+    i--;
+    println!("{}", i);
+}

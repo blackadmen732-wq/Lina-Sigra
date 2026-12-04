@@ -1,0 +1,11 @@
+fn main() {
+    let words = ["a", "b"];
+    let w = "c";
+    if w not in words {
+        println!("missing");
+    }
+    let none: Option<i64> = None;
+    if none == None {
+        println!("none");
+    }
+}

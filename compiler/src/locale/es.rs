@@ -84,6 +84,15 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0101", "Sigra has no attributes", "Sigra no tiene atributos"),
     ("E0203", "Sigra has no slice or array types", "Sigra no tiene tipos slice ni arreglo"),
     ("E0201", "Sigra has no reference patterns", "Sigra no tiene patrones de referencia"),
+    ("E0201", "Sigra writes `and` as `&&`", "Sigra escribe `and` como `&&`"),
+    ("E0201", "Sigra writes `or` as `||`", "Sigra escribe `or` como `||`"),
+    ("E0201", "Sigra writes `not` as `!`", "Sigra escribe `not` como `!`"),
+    ("E0201", "Sigra writes `elif` as `else if`", "Sigra escribe `elif` como `else if`"),
+    ("E0201", "Sigra has no `++` operator", "Sigra no tiene el operador `++`"),
+    ("E0201", "Sigra has no `--` operator", "Sigra no tiene el operador `--`"),
+    ("E0201", "Sigra has no `**` operator", "Sigra no tiene el operador `**`"),
+    ("E0201", "Sigra has no `? :` operator", "Sigra no tiene el operador `? :`"),
+    ("E0201", "Sigra tests membership with `contains`", "Sigra comprueba la pertenencia con `contains`"),
     ("E0101", "Sigra writes this comparison `{}`", "Sigra escribe esta comparación `{}`"),
     ("E0201", "Sigra has no C-style `for` loops", "Sigra no tiene bucles `for` al estilo de C"),
     ("E0201", "Sigra declares variables with `let` or `var`", "Sigra declara las variables con `let` o `var`"),
@@ -346,6 +355,18 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 16
+    ("use `&&`", "usa `&&`"),
+    ("use `||`", "usa `||`"),
+    ("use `!`", "usa `!`"),
+    ("`xs.contains(x)` for a list, set, map key or substring", "`xs.contains(x)` para una lista, un conjunto, una clave de mapa o una subcadena"),
+    ("raise to a power with `.pow(e)`", "eleva a una potencia con `.pow(e)`"),
+    ("write `x += 1`", "escribe `x += 1`"),
+    ("write `x -= 1`", "escribe `x -= 1`"),
+    ("write `+= 1`", "escribe `+= 1`"),
+    ("write `-= 1`", "escribe `-= 1`"),
+    ("an `if` is an expression: `if c { a } else { b }`", "un `if` es una expresión: `if c { a } else { b }`"),
+    ("write an `if` expression", "escribe una expresión `if`"),
     // round 15
     ("Sigra statements end at the end of a line; put each statement on its own line", "en Sigra las sentencias terminan al final de la línea; pon cada sentencia en su propia línea"),
     ("start a new line", "empieza una línea nueva"),
