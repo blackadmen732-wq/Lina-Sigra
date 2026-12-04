@@ -196,3 +196,35 @@ fn a_semicolon_does_not_hide_the_other_errors_on_its_line() {
     let (code, out, err) = sigra(&["run"], &f);
     assert_eq!((code, out.as_str()), (0, "2\n"), "{}", err);
 }
+
+#[test]
+fn a_similar_name_that_would_change_the_meaning_is_never_a_fix() {
+    // each of these is one edit from a real method, which builds but does something else
+    for (call, near) in [
+        ("xs.pop_front()", "pop"),
+        ("xs.sort_desc()", "sort"),
+        ("xs.last_index()", "last"),
+        ("xs.max_by_key()", "max"),
+    ] {
+        let f = scratch("meaning", &format!("fn main() uses console {{\n    var xs = [3, 1, 2]\n    println({})\n}}\n", call));
+        let (code, _, err) = sigra(&["check"], &f);
+        assert_eq!(code, 1, "{}", err);
+        assert!(!err.contains("= fix:"), "{} must get no fix:\n{}", call, err);
+        let (_, _, err) = sigra(&["fix"], &f);
+        assert!(!std::fs::read_to_string(&f).unwrap().contains(&format!("xs.{}()", near)), "{} was rewritten to {}: {}", call, near, err);
+    }
+    // a one-letter name is close to every other one-letter name
+    let f = scratch("short", "fn main() uses console {\n    let s = 1\n    println(n)\n}\n");
+    let (_, _, err) = sigra(&["check"], &f);
+    assert!(err.contains("did you mean `s`?") && !err.contains("= fix:"), "{}", err);
+}
+
+#[test]
+fn the_front_of_a_list_and_one_side_of_a_string_get_exact_fixes() {
+    let f = scratch("front", "fn main() uses console {\n    var xs = [1, 2]\n    xs.push_front(9)\n    xs.unshift(xs.len())\n    println(xs)\n    println(f\"[{\"  a  \".trim_left()}|{\"  a  \".rstrip()}|{\"abc\".substring(1, 2)}]\")\n}\n");
+    for _ in 0..3 {
+        sigra(&["fix"], &f);
+    }
+    let (code, out, err) = sigra(&["run"], &f);
+    assert_eq!((code, out.as_str()), (0, "[3, 9, 1, 2]\n[a  |  a|b]\n"), "{}", err);
+}

@@ -588,6 +588,11 @@ impl<'a> FnChecker<'a> {
                 let tt = self.check_expr(target, None);
                 if let ExprKind::Name(n) = &target.kind {
                     if self.lookup(&n.name).is_none() {
+                        // an unknown name is already reported; a function or a constant is not a variable
+                        if !matches!(self.shallow(&tt), Ty::Error) {
+                            self.err(Diagnostic::error("E0205", target.span, format!("cannot assign to `{}`: it is not a variable", n.name)).help("declare a variable with `var name = value`"));
+                        }
+                        self.check_expr(value, None);
                         return Ty::Unit;
                     }
                 }
@@ -1883,11 +1888,21 @@ impl<'a> FnChecker<'a> {
                             // a String is bytes; its one-character pieces are `split("")`
                             let call = Span::new(e.span.file, method.span.lo, e.span.hi);
                             d = d.help("a `String` is a sequence of bytes: `s.split(\"\")` gives its one-byte pieces as strings, and `s.byte(i)` the byte at `i` as an `Int`").fix(call, "split(\"\")", "split it into one-byte strings");
+                        } else if matches!(method.name.as_str(), "push_front" | "unshift" | "prepend" | "appendleft") && args.len() == 1 && matches!(rs, Ty::List(_)) {
+                            // adding at the front is `insert(0, x)`
+                            let to = Span::new(method.span.file, method.span.lo, args[0].span.lo);
+                            d = d.help("add at the front with `insert(0, x)`").fix(to, "insert(0, ", "write `insert(0, x)`");
+                        } else if matches!(method.name.as_str(), "pop_front" | "shift" | "popleft" | "remove_first") && args.is_empty() && matches!(rs, Ty::List(_)) {
+                            // `pop` takes the last element; the first is `remove(0)`, which panics on an empty list
+                            d = d.help("`pop()` takes the last element; take the first with `remove(0)`, which stops the program on an empty list, so check `is_empty()` first");
                         } else if let Some(s) = method_synonym(&method.name).iter().copied().find(|s| cands.iter().any(|c| c == s)) {
                             // the same method under the name another language gives it
                             d = d.help(format!("Sigra calls it `{}`", s)).fix(method.span, s, format!("use `{}`", s));
                         } else if let Some(s) = suggest_name(&method.name, cands.iter().map(|s| s.as_str())) {
-                            d = d.help(format!("did you mean `{}`?", s)).fix(method.span, s, "use the similar method");
+                            d = d.help(format!("did you mean `{}`?", s));
+                            if !changes_meaning(&method.name, &s) {
+                                d = d.fix(method.span, s, "use the similar method");
+                            }
                         } else if (method.name == "length" || method.name == "size" || method.name == "count") && args.is_empty() && cands.iter().any(|c| c == "len") {
                             d = d.help("use `.len()`").fix(method.span, "len", "use `len`");
                         } else if (method.name == "append" || method.name == "add") && args.len() == 1 && cands.iter().any(|c| c == "push") {
@@ -2386,9 +2401,41 @@ fn is_num_lit(e: &Expr) -> bool {
 /// The Sigra name of a method that other languages call `name`: Python's `strip` and `upper`,
 /// JavaScript's `toUpperCase`, Rust's `to_uppercase` and `to_owned`. The caller checks that the
 /// receiver has the method.
+/// Would replacing `written` by the similar name `suggested` drop a word that changes what the
+/// call does? `pop_front` is not `pop`, `trim_left` is not `trim` and `sort_desc` is not `sort`,
+/// although each is one edit away; `to_upper_case` and `get_value` keep their meaning.
+fn changes_meaning(written: &str, suggested: &str) -> bool {
+    const MODIFIERS: &[&str] = &["front", "back", "left", "right", "start", "end", "first", "last", "desc", "descending", "asc", "rev", "reverse", "reversed", "index", "idx", "by", "key", "mut", "all", "any", "not", "un", "except", "until", "while", "max", "min", "count", "range"];
+    let words = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        for c in s.chars() {
+            if c == '_' || c.is_ascii_uppercase() {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                if c != '_' {
+                    cur.push(c.to_ascii_lowercase());
+                }
+            } else {
+                cur.push(c);
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    };
+    let have = words(suggested);
+    words(written).iter().any(|w| !have.contains(w) && MODIFIERS.contains(&w.as_str()))
+}
+
 fn method_synonym(name: &str) -> &'static [&'static str] {
     match name {
         "strip" | "trim_whitespace" => &["trim"],
+        "trim_left" | "lstrip" | "trimStart" | "trimLeft" => &["trim_start"],
+        "trim_right" | "rstrip" | "trimEnd" | "trimRight" => &["trim_end"],
+        "substring" => &["slice"],
         "upper" | "to_uppercase" | "toUpperCase" | "uppercase" | "upcase" => &["to_upper"],
         "lower" | "to_lowercase" | "toLowerCase" | "lowercase" | "downcase" => &["to_lower"],
         "startswith" | "startsWith" | "has_prefix" => &["starts_with"],

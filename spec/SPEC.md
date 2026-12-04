@@ -1179,7 +1179,12 @@ becomes a line break. Python's `//` cannot be recognised, because it starts a co
 in a `match` on a plain name is E0201 with a fix to a guard (`_ if n >= a && n <= b`).
 `Ok(x)` and `Err(_)` arms on an `Option`, and `Some(x)` and `None` arms on a `Result`, are E0413
 with a fix to the other pair. A pattern of the wrong type still binds its names. An unknown name of
-one or two letters gets a "did you mean" help but no fix.
+one or two letters gets a "did you mean" help but no fix. A similar method name is never a fix when the
+written name has a word the suggestion lacks that changes what the call does (`front`, `back`,
+`left`, `right`, `start`, `end`, `first`, `last`, `desc`, `index`, `by`, `key` and the like):
+`pop_front` is not `pop` and `sort_desc` is not `sort`. `push_front(x)` and `unshift(x)` on a
+list become `insert(0, x)`; `trim_left` / `lstrip` become `trim_start`, `trim_right` / `rstrip`
+become `trim_end`, and `substring` becomes `slice`.
 
 | Code | Title |
 | --- | --- |

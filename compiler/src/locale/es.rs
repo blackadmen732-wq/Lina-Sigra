@@ -85,6 +85,7 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0203", "Sigra has no slice or array types", "Sigra no tiene tipos slice ni arreglo"),
     ("E0201", "Sigra has no reference patterns", "Sigra no tiene patrones de referencia"),
     ("E0201", "Sigra has no range patterns", "Sigra no tiene patrones de rango"),
+    ("E0205", "cannot assign to `{}`: it is not a variable", "no se puede asignar a `{}`: no es una variable"),
     ("E0201", "Sigra writes `and` as `&&`", "Sigra escribe `and` como `&&`"),
     ("E0201", "Sigra writes `or` as `||`", "Sigra escribe `or` como `||`"),
     ("E0201", "Sigra writes `not` as `!`", "Sigra escribe `not` como `!`"),
@@ -356,6 +357,11 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 18
+    ("declare a variable with `var name = value`", "declara una variable con `var nombre = valor`"),
+    ("add at the front with `insert(0, x)`", "añade al principio con `insert(0, x)`"),
+    ("write `insert(0, x)`", "escribe `insert(0, x)`"),
+    ("`pop()` takes the last element; take the first with `remove(0)`, which stops the program on an empty list, so check `is_empty()` first", "`pop()` saca el último elemento; saca el primero con `remove(0)`, que detiene el programa si la lista está vacía, así que comprueba antes `is_empty()`"),
     // round 17
     ("an `Option` is matched with `Some(x)` and `None`", "un `Option` se compara con `Some(x)` y `None`"),
     ("a `Result` is matched with `Ok(x)` and `Err(e)`", "un `Result` se compara con `Ok(x)` y `Err(e)`"),

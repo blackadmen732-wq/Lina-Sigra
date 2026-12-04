@@ -1073,3 +1073,34 @@ fn main() uses console {
     println("x")
 }
 --- error E0204
+
+=== pop_front has no fix to pop
+fn main() uses console {
+    var xs = [1, 2]
+    println(xs.pop_front())
+}
+--- error E0305
+
+=== push_front is insert at 0
+fn main() uses console {
+    var xs = [1, 2]
+    xs.push_front(0)
+    println(xs)
+}
+--- error E0305
+
+=== assigning to a function
+fn f() -> Int { 1 }
+
+fn main() {
+    f = 3
+}
+--- error E0205
+
+=== assigning to a constant
+const LIMIT: Int = 3
+
+fn main() {
+    LIMIT = 4
+}
+--- error E0205
