@@ -164,6 +164,11 @@ impl<'a> FnChecker<'a> {
     }
 
     fn err(&mut self, d: Diagnostic) {
+        // the same error at the same place is reported once (an expression checked against its
+        // expected type, then the binding checked against it again)
+        if self.diags.list.iter().any(|x| x.code == d.code && x.span == d.span && x.message == d.message) {
+            return;
+        }
         self.diags.push(d);
     }
 
@@ -252,10 +257,34 @@ impl<'a> FnChecker<'a> {
             let (f, e) = (self.show(found), self.show(expected));
             let mut d = Diagnostic::error("E0401", span, format!("mismatched types: expected `{}`, found `{}`", e, f)).label(format!("this is `{}`", f));
             let (fs, es) = (self.shallow(found), self.shallow(expected));
+            // the source text of the value, in parentheses unless it is one operand already
+            let text = self.prog.sources.text(span).to_string();
+            let simple = !text.contains('\n') && (text.chars().all(|c| c == '_' || c == '.' || c.is_ascii_alphanumeric()) || (text.ends_with(')') && !text.contains(' ')) || (text.starts_with('"') && text.ends_with('"')));
+            let operand = if simple { text.clone() } else { format!("({})", text) };
+            let one_line = !text.contains('\n') && !text.is_empty();
             match (&fs, &es) {
-                (Ty::Int, Ty::Float) => d = d.help("write a Float literal like `1.0`, or convert with `.to_float()`"),
+                (Ty::Int, Ty::Float) => {
+                    d = d.help("write a Float literal like `1.0`, or convert with `.to_float()`");
+                    if one_line {
+                        let fixed = if text.bytes().all(|b| b.is_ascii_digit()) { format!("{}.0", text) } else { format!("{}.to_float()", operand) };
+                        d = d.fix(span, fixed.clone(), format!("write `{}`", fixed));
+                    }
+                }
                 (Ty::Float, Ty::Int) => d = d.help("convert with `.to_int()` (truncates toward zero)"),
-                (Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool, Ty::Str) => d = d.help("format it with `.to_string()` or `f\"{x}\"`"),
+                (Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool, Ty::Str) => {
+                    d = d.help("format it with `.to_string()` or `f\"{x}\"`");
+                    if one_line {
+                        d = d.fix(span, format!("{}.to_string()", operand), "convert it with `.to_string()`");
+                    }
+                }
+                (Ty::Adt(o, args), _) if *o == self.prog.option && !matches!(es, Ty::Adt(..)) && args.len() == 1 && self.shallow(&args[0]) == es && one_line => {
+                    // `let n: Int = s.parse_int()`
+                    d = d.help("this is an `Option`; take the value out with `match`, `if let`, `.unwrap_or(..)` or `?`; `.unwrap()` stops the program on `None`").fix(span, format!("{}.unwrap()", operand), "take the value with `.unwrap()`");
+                }
+                (_, Ty::Adt(o, args)) if *o == self.prog.option && args.len() == 1 && self.shallow(&args[0]) == fs && !matches!(fs, Ty::Error | Ty::Var(_)) && one_line => {
+                    // `return x` in a function that returns `Option<Int>`
+                    d = d.help("an `Option` holds a value as `Some(x)`").fix(span, format!("Some({})", text), "wrap it in `Some`");
+                }
                 (Ty::Int | Ty::Float | Ty::Prim(_), Ty::Int | Ty::Float | Ty::Prim(_)) => {
                     let to = match &es {
                         Ty::Int => "int",
@@ -1999,6 +2028,28 @@ impl<'a> FnChecker<'a> {
                     _ => {
                         let (x, y) = (self.prog.display(&a, &self.generics), self.prog.display(&b, &self.generics));
                         let mut d = Diagnostic::error("E0403", e.span, format!("`{}` cannot be applied to `{}` and `{}`", op.symbol(), x, y));
+                        // the operand converted with `method`, as source text
+                        let convert = |ex: &Expr, method: &str| -> Option<(Span, String)> {
+                            let t = self.prog.sources.text(ex.span);
+                            if t.contains('\n') || t.is_empty() {
+                                return None;
+                            }
+                            if method == "to_float" && t.bytes().all(|b| b.is_ascii_digit()) {
+                                return Some((ex.span, format!("{}.0", t)));
+                            }
+                            let simple = matches!(ex.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Index { .. } | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::SelfValue);
+                            Some((ex.span, if simple { format!("{}.{}()", t, method) } else { format!("({}).{}()", t, method) }))
+                        };
+                        let fix = match (&a, &b) {
+                            (Ty::Int, Ty::Float) if !bitwise => convert(lhs, "to_float"),
+                            (Ty::Float, Ty::Int) if !bitwise => convert(rhs, "to_float"),
+                            (Ty::Str, Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool) if op == Add => convert(rhs, "to_string"),
+                            (Ty::Int | Ty::Float | Ty::Prim(_) | Ty::Bool, Ty::Str) if op == Add => convert(lhs, "to_string"),
+                            _ => None,
+                        };
+                        if let Some((at, text)) = fix {
+                            d = d.fix(at, text.clone(), format!("write `{}`", text));
+                        }
                         d = match (&a, &b) {
                             (Ty::Int, Ty::Float) => d.help("convert the Int with `.to_float()`"),
                             (Ty::Float, Ty::Int) => d.help("convert the Int with `.to_float()`, or the Float with `.to_int()`"),

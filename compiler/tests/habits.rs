@@ -141,6 +141,13 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("own_mut_self", "", "[4]\n"),
         ("own_let_loop", "", "6\n"),
         ("own_longest", "", "abc\n"),
+        // round 13: type mistakes: `10.0 / n`, an Int where a Float is declared, `"text" + n`,
+        // an `Option` where its value is expected, a value returned where an `Option` is
+        ("ty_mix", "", "3.33 1.0\n"),
+        ("ty_concat", "", "count: 4\n"),
+        ("ty_option", "4\n", "8\n"),
+        ("ty_return", "", "2.0\n"),
+        ("ty_some", "", "4\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

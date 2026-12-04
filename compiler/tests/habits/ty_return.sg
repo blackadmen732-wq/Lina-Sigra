@@ -1,0 +1,7 @@
+fn half(n: Int) -> Float {
+    n / 2
+}
+
+fn main() uses console {
+    println(half(5))
+}

@@ -1,0 +1,6 @@
+fn main() uses console {
+    let n = 3
+    let avg = 10.0 / n
+    let half: Float = n / 2
+    println(f"{avg:.2} {half}")
+}

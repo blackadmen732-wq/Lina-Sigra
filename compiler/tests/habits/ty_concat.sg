@@ -1,0 +1,5 @@
+fn main() uses console {
+    let count = 4
+    let msg = "count: " + count
+    println(msg)
+}

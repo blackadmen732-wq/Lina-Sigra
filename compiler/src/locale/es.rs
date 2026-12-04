@@ -346,6 +346,12 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 13
+    ("convert it with `.to_string()`", "conviértelo con `.to_string()`"),
+    ("take the value with `.unwrap()`", "toma el valor con `.unwrap()`"),
+    ("wrap it in `Some`", "envuélvelo en `Some`"),
+    ("this is an `Option`; take the value out with `match`, `if let`, `.unwrap_or(..)` or `?`; `.unwrap()` stops the program on `None`", "esto es un `Option`; saca el valor con `match`, `if let`, `.unwrap_or(..)` o `?`; `.unwrap()` detiene el programa con `None`"),
+    ("an `Option` holds a value as `Some(x)`", "un `Option` guarda un valor como `Some(x)`"),
     // round 12
     ("declare `{}` with `var`", "declara `{}` con `var`"),
     ("declare `{}` as `mut`", "declara `{}` como `mut`"),

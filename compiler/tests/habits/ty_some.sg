@@ -1,0 +1,13 @@
+fn first_even(xs: List<Int>) -> Option<Int> {
+    for x in xs {
+        if x % 2 == 0 {
+            return x
+        }
+    }
+    None
+}
+
+fn main() uses console {
+    let r: Int = first_even([3, 4])
+    println(r)
+}
