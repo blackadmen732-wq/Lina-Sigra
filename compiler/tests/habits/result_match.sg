@@ -1,0 +1,16 @@
+fn parse_age(s: &str) -> Result<i64, String> {
+    match s.parse::<i64>() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(format!("bad age: {}", s)),
+    }
+}
+
+fn main() {
+    match parse_age("42") {
+        Ok(n) => println!("{}", n),
+        Err(e) => println!("{}", e),
+    }
+    if let Err(e) = parse_age("x") {
+        println!("{}", e);
+    }
+}

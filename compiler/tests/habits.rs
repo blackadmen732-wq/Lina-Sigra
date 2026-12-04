@@ -164,6 +164,10 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("ternary", "", "odd\n"),
         ("not_in", "", "missing\nnone\n"),
         ("while_let", "", "6\n"),
+        // round 17: `Ok`/`Err` arms on an `Option`, range patterns, `u32`, `println!()`
+        ("result_match", "", "42\nbad age: x\n"),
+        ("range_match", "", "A B C \n"),
+        ("counter_new", "", "2\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

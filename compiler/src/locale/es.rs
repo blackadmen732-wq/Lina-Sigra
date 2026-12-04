@@ -84,6 +84,7 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0101", "Sigra has no attributes", "Sigra no tiene atributos"),
     ("E0203", "Sigra has no slice or array types", "Sigra no tiene tipos slice ni arreglo"),
     ("E0201", "Sigra has no reference patterns", "Sigra no tiene patrones de referencia"),
+    ("E0201", "Sigra has no range patterns", "Sigra no tiene patrones de rango"),
     ("E0201", "Sigra writes `and` as `&&`", "Sigra escribe `and` como `&&`"),
     ("E0201", "Sigra writes `or` as `||`", "Sigra escribe `or` como `||`"),
     ("E0201", "Sigra writes `not` as `!`", "Sigra escribe `not` como `!`"),
@@ -355,6 +356,18 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 17
+    ("an `Option` is matched with `Some(x)` and `None`", "un `Option` se compara con `Some(x)` y `None`"),
+    ("a `Result` is matched with `Ok(x)` and `Err(e)`", "un `Result` se compara con `Ok(x)` y `Err(e)`"),
+    ("match any value and test the range in a guard: `_ if n >= 1 && n <= 9 =>`", "acepta cualquier valor y comprueba el rango en una guarda: `_ if n >= 1 && n <= 9 =>`"),
+    ("an empty line is `println(\"\")`", "una línea vacía es `println(\"\")`"),
+    ("print an empty string", "imprime una cadena vacía"),
+    ("match with `{}`", "compara con `{}`"),
+    ("Sigra 0.4 has no user-defined traits or interfaces; write the methods in `impl Type { ... }` for each type (the built-in bounds are `Eq`, `Ord`, `Clone` and `Show`)", "Sigra 0.4 no tiene traits ni interfaces definidos por el usuario; escribe los métodos en `impl Tipo { ... }` para cada tipo (los límites integrados son `Eq`, `Ord`, `Clone` y `Show`)"),
+    ("Sigra's standard functions and types need no import", "las funciones y los tipos estándar de Sigra no necesitan importarse"),
+    ("remove the line", "quita la línea"),
+    ("other Sigra files are brought in with `import name`", "otros archivos de Sigra se traen con `import nombre`"),
+    ("Sigra 0.4 has no traits to implement; write the methods in `impl Type { ... }` (a type prints with `f\"{x}\"` by its fields)", "Sigra 0.4 no tiene traits que implementar; escribe los métodos en `impl Tipo { ... }` (un tipo se imprime con `f\"{x}\"` según sus campos)"),
     // round 16
     ("use `&&`", "usa `&&`"),
     ("use `||`", "usa `||`"),

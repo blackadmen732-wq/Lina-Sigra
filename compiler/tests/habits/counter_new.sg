@@ -1,0 +1,19 @@
+pub struct Counter {
+    pub count: i64,
+}
+
+impl Counter {
+    pub fn new() -> Self {
+        Counter { count: 0 }
+    }
+    pub fn incr(&mut self) {
+        self.count += 1;
+    }
+}
+
+fn main() {
+    let mut c = Counter::new();
+    c.incr();
+    c.incr();
+    println!("{}", c.count);
+}

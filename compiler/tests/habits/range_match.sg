@@ -1,0 +1,15 @@
+fn grade(n: u32) -> &'static str {
+    match n {
+        90..=100 => "A",
+        80..=89 => "B",
+        _ => "C",
+    }
+}
+
+fn main() {
+    let v: Vec<u32> = vec![95, 85, 10];
+    for n in v.iter() {
+        print!("{} ", grade(*n));
+    }
+    println!();
+}

@@ -1105,7 +1105,7 @@ pub fn resolve_type(prog: &Program, diags: &mut Diags, te: &TypeExpr, m: ModId, 
                     d = d.help(format!("did you mean `{}`?", s)).fix(path[0].span, s, "use the known type");
                 } else if name == "Str" || name == "str" {
                     d = d.help("the string type is `String`").fix(path[0].span, "String", "use `String`");
-                } else if matches!(name, "i64" | "int" | "i32" | "u64" | "usize" | "Integer") {
+                } else if matches!(name, "i64" | "int" | "i32" | "u32" | "u64" | "usize" | "isize" | "long" | "Integer" | "Long") {
                     d = d.help("the integer type is `Int` (64-bit, signed)").fix(path[0].span, "Int", "use `Int`");
                 } else if matches!(name, "f64" | "float" | "Double" | "f32") {
                     d = d.help("the floating-point type is `Float` (64-bit)").fix(path[0].span, "Float", "use `Float`");

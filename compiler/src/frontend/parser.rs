@@ -194,6 +194,9 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
+        if matches!(self.peek(), Tok::For) && expected == "`{`" {
+            d = d.help("Sigra 0.4 has no traits to implement; write the methods in `impl Type { ... }` (a type prints with `f\"{x}\"` by its fields)");
+        }
         self.err(d);
         Err(())
     }
@@ -371,7 +374,17 @@ impl<'a> Parser<'a> {
             _ => {
                 let found = describe(self.peek());
                 let mut d = Diagnostic::error("E0204", self.span(), format!("expected an item (fn, struct, enum, impl, import, const), found {}", found));
-                if matches!(self.peek(), Tok::Let | Tok::Var | Tok::Ident(_) | Tok::If | Tok::While | Tok::For | Tok::Return) {
+                let word = if let Tok::Ident(w) = self.peek() { w.clone() } else { String::new() };
+                if word == "trait" || word == "interface" {
+                    d = d.help("Sigra 0.4 has no user-defined traits or interfaces; write the methods in `impl Type { ... }` for each type (the built-in bounds are `Eq`, `Ord`, `Clone` and `Show`)");
+                } else if word == "use" && matches!(self.peek_at(1), Tok::Ident(w) if w == "std") {
+                    // Rust's `use std::...`: Sigra's prelude needs no import
+                    let sp = self.span();
+                    let eol = self.text[sp.lo as usize..].find('\n').map_or(self.text.len(), |p| sp.lo as usize + p + 1);
+                    d = d.help("Sigra's standard functions and types need no import").fix(Span::new(self.file, sp.lo, eol as u32), "", "remove the line");
+                } else if word == "use" {
+                    d = d.help("other Sigra files are brought in with `import name`");
+                } else if matches!(self.peek(), Tok::Let | Tok::Var | Tok::Ident(_) | Tok::If | Tok::While | Tok::For | Tok::Return) {
                     d = d.help("statements belong inside a function, such as `fn main() { ... }`");
                 }
                 self.err(d);
@@ -1649,8 +1662,38 @@ impl<'a> Parser<'a> {
                 break;
             }
             let alo = self.span();
-            let pat = self.pattern()?;
-            let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+            let mut pat = self.pattern()?;
+            let mut range_guard = None;
+            if matches!(self.peek(), Tok::DotDot | Tok::DotDotEq) && matches!(pat.kind, PatKind::Int(_)) {
+                // Rust's range pattern `90..=100 =>`: a guard on the matched name
+                let inclusive = matches!(self.bump().tok, Tok::DotDotEq);
+                let hi = self.unary(false)?;
+                let span = pat.span.to(hi.span);
+                let mut d = Diagnostic::error("E0201", span, "Sigra has no range patterns").help("match any value and test the range in a guard: `_ if n >= 1 && n <= 9 =>`");
+                if let ExprKind::Name(n) = &scrut.kind {
+                    let lo_text = self.text[pat.span.lo as usize..pat.span.hi as usize].to_string();
+                    let hi_text = self.text[hi.span.lo as usize..hi.span.hi as usize].to_string();
+                    let text = format!("_ if {0} >= {1} && {0} {2} {3}", n.name, lo_text, if inclusive { "<=" } else { "<" }, hi_text);
+                    d = d.fix(span, text.clone(), format!("write `{}`", text));
+                    let lo_val = match pat.kind {
+                        PatKind::Int(v) => v,
+                        _ => unreachable!(),
+                    };
+                    let name = |me: &mut Self| me.mk(ExprKind::Name(n.clone()), n.span);
+                    let lhs_n = name(self);
+                    let lo_e = self.mk(ExprKind::Int(lo_val), pat.span);
+                    let ge = self.mk(ExprKind::Binary { op: BinOp::Ge, lhs: Box::new(lhs_n), rhs: Box::new(lo_e) }, span);
+                    let rhs_n = name(self);
+                    let le = self.mk(ExprKind::Binary { op: if inclusive { BinOp::Le } else { BinOp::Lt }, lhs: Box::new(rhs_n), rhs: Box::new(hi) }, span);
+                    range_guard = Some(self.mk(ExprKind::Binary { op: BinOp::And, lhs: Box::new(ge), rhs: Box::new(le) }, span));
+                    pat = Pattern { kind: PatKind::Wild, span: pat.span, id: pat.id };
+                    self.err(d);
+                } else {
+                    self.err(d);
+                    return Err(());
+                }
+            }
+            let guard = if range_guard.is_some() { range_guard } else if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
             if !self.at(&Tok::FatArrow) {
                 let mut d = Diagnostic::error("E0201", self.span(), format!("expected `=>` after the pattern, found {}", describe(self.peek())));
                 if matches!(self.peek(), Tok::Pipe) {

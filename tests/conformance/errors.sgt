@@ -1017,3 +1017,59 @@ fn main() uses console {
     }
 }
 --- error E0201
+
+=== Ok and Err arms on an Option
+fn main() uses console {
+    match "42".parse_int() {
+        Ok(n) => println(n),
+        Err(_) => println("bad"),
+    }
+}
+--- error E0413 E0413
+
+=== Some and None arms on a Result
+fn half(n: Int) -> Result<Int, String> {
+    if n % 2 == 0 { Ok(n / 2) } else { Err("odd") }
+}
+
+fn main() uses console {
+    match half(4) {
+        Some(n) => println(n),
+        None => println("odd"),
+    }
+}
+--- error E0413 E0413
+
+=== a range pattern
+fn main() uses console {
+    let n = 5
+    match n {
+        1..=9 => println("digit"),
+        _ => println("other"),
+    }
+}
+--- error E0201
+
+=== println with no argument
+fn main() uses console {
+    println()
+}
+--- error E0402
+
+=== a trait declaration
+trait Named {
+    fn name(self) -> String
+}
+
+fn main() uses console {
+    println("x")
+}
+--- error E0204
+
+=== use std
+use std.fmt
+
+fn main() uses console {
+    println("x")
+}
+--- error E0204

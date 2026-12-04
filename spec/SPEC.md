@@ -1175,7 +1175,11 @@ Sigra 0.4 has none. Operators from other languages are E0201 with a fix: `and`, 
 `elif` (`else if`), `i++` and `i--` as a statement (`i += 1`, `i -= 1`), and `c ? a : b` on one
 line after `= `, `return ` or `(` (`if c { a } else { b }`); the compiler reads the code as the
 fix writes it and goes on checking. A `;` with another statement after it on the same line
-becomes a line break. Python's `//` cannot be recognised, because it starts a comment.
+becomes a line break. Python's `//` cannot be recognised, because it starts a comment. A range pattern `a..=b` or `a..b`
+in a `match` on a plain name is E0201 with a fix to a guard (`_ if n >= a && n <= b`).
+`Ok(x)` and `Err(_)` arms on an `Option`, and `Some(x)` and `None` arms on a `Result`, are E0413
+with a fix to the other pair. A pattern of the wrong type still binds its names. An unknown name of
+one or two letters gets a "did you mean" help but no fix.
 
 | Code | Title |
 | --- | --- |

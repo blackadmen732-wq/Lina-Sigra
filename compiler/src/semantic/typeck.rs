@@ -1116,7 +1116,11 @@ impl<'a> FnChecker<'a> {
         if name == "result" && self.in_contract {
             d = d.help("`result` names the return value, so it is only available in `ensures` clauses");
         } else if let Some(s) = suggest_name(name, cands.iter().map(|s| s.as_str())) {
-            d = d.help(format!("did you mean `{}`?", s)).fix(span, s, "use the similar name");
+            // a one- or two-letter name is close to many others, so the guess is only a help
+            d = d.help(format!("did you mean `{}`?", s));
+            if name.len() > 2 {
+                d = d.fix(span, s, "use the similar name");
+            }
         } else if let Some(t) = collection_type_name(name) {
             // `Vec::new()` after the `::` fix, `HashMap.new()`
             d = d.help(format!("the type is `{}`: `{}.new()`", t, t)).fix(span, t, format!("use `{}`", t));
@@ -1383,7 +1387,10 @@ impl<'a> FnChecker<'a> {
                             return Ty::Error;
                         }
                         if let Some(s) = suggest_name(&n.name, cands.iter().map(|s| s.as_str())) {
-                            d = d.help(format!("did you mean `{}`?", s)).fix(n.span, s, "use the similar name");
+                            d = d.help(format!("did you mean `{}`?", s));
+                            if n.name.len() > 2 {
+                                d = d.fix(n.span, s, "use the similar name");
+                            }
                         } else if matches!(n.name.as_str(), "len" | "str" | "int" | "float" | "range" | "sum" | "map" | "filter") {
                             d = d.help("Sigra uses methods for this: `xs.len()`, `x.to_string()`, `s.parse_int()`, `n.to_float()`; ranges are written `0..n`");
                         }
@@ -1537,6 +1544,11 @@ impl<'a> FnChecker<'a> {
                     let whole = Span::new(args[0].span.file, args[0].span.lo, args[args.len() - 1].span.hi);
                     d = d.help("printing takes one value; an f-string puts several values into one: `println(f\"x = {x}\")`").fix(whole, fs, "make one f-string");
                 }
+            }
+            if matches!(fd.kind, FnKind::Builtin(_)) && matches!(fd.name.as_str(), "println" | "eprintln") && args.is_empty() && self.prog.sources.text(e.span).ends_with("()") {
+                // `println()` for an empty line
+                let parens = Span::new(e.span.file, e.span.hi - 2, e.span.hi);
+                d = d.help("an empty line is `println(\"\")`").fix(parens, "(\"\")", "print an empty string");
             }
             self.err(d);
             self.check_args_loosely(args);
@@ -2276,7 +2288,35 @@ impl<'a> FnChecker<'a> {
                 let pty = Ty::Adt(adt, targs.clone());
                 if !self.unify(&pty, expected) {
                     let (x, y) = (self.show(&pty), self.show(expected));
-                    self.err(Diagnostic::error("E0413", p.span, format!("this pattern matches `{}`, but the value is `{}`", x, y)));
+                    let mut d = Diagnostic::error("E0413", p.span, format!("this pattern matches `{}`, but the value is `{}`", x, y));
+                    // `Ok(n)` / `Err(_)` on an `Option`, and `Some(n)` / `None` on a `Result`
+                    let text = self.prog.sources.text(p.span).to_string();
+                    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                    let want = self.shallow(expected);
+                    let on_option = matches!(&want, Ty::Adt(o, _) if *o == self.prog.option) && adt == self.prog.result;
+                    let on_result = matches!(&want, Ty::Adt(r, _) if *r == self.prog.result) && adt == self.prog.option;
+                    let fixed = if on_option && text.starts_with("Ok(") {
+                        Some(format!("Some{}", &text[2..]))
+                    } else if on_option && compact == "Err(_)" {
+                        Some("None".to_string())
+                    } else if on_result && text.starts_with("Some(") {
+                        Some(format!("Ok{}", &text[4..]))
+                    } else if on_result && compact == "None" {
+                        Some("Err(_)".to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(f) = fixed {
+                        d = d.help(if on_option { "an `Option` is matched with `Some(x)` and `None`" } else { "a `Result` is matched with `Ok(x)` and `Err(e)`" }).fix(p.span, f.clone(), format!("match with `{}`", f));
+                    }
+                    self.err(d);
+                    // the names in the pattern still exist, so their uses are not reported as unknown
+                    if let Some(ps) = args {
+                        for q in ps {
+                            let t = Ty::Error;
+                            self.check_pattern(q, &t, names);
+                        }
+                    }
                     return;
                 }
                 self.body.res.insert(p.id, Res::Variant { adt, variant: v, targs: targs.clone() });
@@ -2296,6 +2336,10 @@ impl<'a> FnChecker<'a> {
                         if ps.len() != ftys.len() {
                             let n = ftys.len();
                             self.err(Diagnostic::error("E0413", p.span, format!("variant `{}` holds {} value{}, but the pattern has {}", var.name, n, if n == 1 { "" } else { "s" }, ps.len())));
+                            for q in ps {
+                                let t = Ty::Error;
+                                self.check_pattern(q, &t, names);
+                            }
                             return;
                         }
                         for (q, t) in ps.iter().zip(ftys.iter()) {
