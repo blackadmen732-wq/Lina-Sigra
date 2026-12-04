@@ -1104,3 +1104,15 @@ fn main() {
     LIMIT = 4
 }
 --- error E0205
+
+=== a mut method on a temporary list
+fn main() uses console {
+    [1, 2].swap(0, 1)
+}
+--- error E0504
+
+=== an unterminated string ending in a non-ASCII letter
+fn main() uses console {
+    println("é
+}
+--- error E0102 E0201

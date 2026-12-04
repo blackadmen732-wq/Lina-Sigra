@@ -683,7 +683,12 @@ impl<'a> Lexer<'a> {
     /// braces are printed as they are. Only when every brace is part of such a `{...}` group, so
     /// that adding the `f` is exactly the fix.
     fn missing_f(&mut self, lo: usize) {
-        let raw = &self.text[lo + 1..self.pos.saturating_sub(1).max(lo + 1)];
+        // the closing quote may be missing, so step back to a character boundary
+        let mut end = self.pos.saturating_sub(1).max(lo + 1).min(self.text.len());
+        while !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let raw = &self.text[lo + 1..end.max(lo + 1)];
         let (mut groups, mut i, b) = (0, 0, raw.as_bytes());
         while i < b.len() {
             match b[i] {

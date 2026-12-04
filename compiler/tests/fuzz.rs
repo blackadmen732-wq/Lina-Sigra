@@ -13,6 +13,10 @@ use sigra::diag::Diags;
 use sigra::semantic::analyze;
 use sigra::semantic::collect::MemLoader;
 
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -149,6 +153,8 @@ fn corpus() -> Vec<String> {
     };
     add_dir(&root.join("examples"), "sg");
     add_dir(&root.join("tests/conformance"), "sgt");
+    // programs written with other languages' habits reach the parser's and checker's fix paths
+    add_dir(&root.join("compiler/tests/habits"), "sg");
     out
 }
 
@@ -156,10 +162,12 @@ fn corpus() -> Vec<String> {
 fn mutated_programs_never_crash_the_compiler() {
     let corpus = corpus();
     assert!(corpus.len() > 50);
-    let mut rng = Rng(0x0dd_ba11_5167);
-    let noise = ['{', '}', '(', ')', '[', ']', '"', ':', '.', ',', '?', '\n', ' ', 'x', '1', '=', '<', '>', '!', '&', '|', '-'];
+    // `SIGRA_FUZZ_SEED` and `SIGRA_FUZZ_ROUNDS` run a different or longer search
+    let mut rng = Rng(env_u64("SIGRA_FUZZ_SEED", 0x0dd_ba11_5167));
+    let rounds = env_u64("SIGRA_FUZZ_ROUNDS", 2500);
+    let noise = ['{', '}', '(', ')', '[', ']', '"', ':', '.', ',', '?', '\n', ' ', 'x', '1', '=', '<', '>', '!', '&', '|', '-', 'é', '\t', '\''];
     let mut crashes = Vec::new();
-    for _ in 0..2500 {
+    for _ in 0..rounds {
         let base = &corpus[rng.below(corpus.len())];
         let mut chars: Vec<char> = base.chars().collect();
         let edits = 1 + rng.below(4);

@@ -711,7 +711,16 @@ impl<'a> Checker<'a> {
                 ParamMode::Mut => Use::Mutate,
                 ParamMode::Own => Use::Consume,
             };
-            self.arg(r, how, &mut accesses);
+            if mode == ParamMode::Mut && self.place_of(r).is_none() {
+                // `[1, 2].swap(0, 1)`: the change would be lost with the temporary
+                self.expr(r, Use::Borrow);
+                self.err(
+                    Diagnostic::error("E0504", r.span, format!("`{}` changes its receiver, which must be a variable, a field, a list element or a map entry", self.prog.func(fid).name.rsplit('.').next().unwrap_or("")))
+                        .help("store the value in a `var` first, then call the method on it"),
+                );
+            } else {
+                self.arg(r, how, &mut accesses);
+            }
         }
         for (i, a) in args.iter().enumerate() {
             let mode = fd.params.get(i).map(|p| p.mode).unwrap_or(ParamMode::Borrow);

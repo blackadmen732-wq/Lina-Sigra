@@ -616,8 +616,8 @@ binding, or any list element (`xs[i]`); use `.clone()`, `pop()` or `remove(i)`.
 
 **O5. Mutability.** A **mutable place** is a `var` variable, a `mut` or `own` parameter (including
 `mut self`, `own self`), or a field or element of one. Assigning to anything else is E0503;
-passing it as `mut` or calling a `mut self` method on it is E0504. A `mut` argument must be a
-place (E0504).
+passing it as `mut` or calling a `mut self` method on it is E0504. A `mut` argument, and the receiver of a
+`mut self` method, must be a place (E0504): `[1, 2].swap(0, 1)` is an error.
 
 **O6. `mut` parameters.** The callee may read and change the caller's value but not move it out
 (E0502); the value stays valid for the caller.

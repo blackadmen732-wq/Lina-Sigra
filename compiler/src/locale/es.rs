@@ -86,6 +86,7 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
     ("E0201", "Sigra has no reference patterns", "Sigra no tiene patrones de referencia"),
     ("E0201", "Sigra has no range patterns", "Sigra no tiene patrones de rango"),
     ("E0205", "cannot assign to `{}`: it is not a variable", "no se puede asignar a `{}`: no es una variable"),
+    ("E0504", "`{}` changes its receiver, which must be a variable, a field, a list element or a map entry", "`{}` cambia su receptor, que debe ser una variable, un campo, un elemento de lista o una entrada de mapa"),
     ("E0201", "Sigra writes `and` as `&&`", "Sigra escribe `and` como `&&`"),
     ("E0201", "Sigra writes `or` as `||`", "Sigra escribe `or` como `||`"),
     ("E0201", "Sigra writes `not` as `!`", "Sigra escribe `not` como `!`"),
@@ -357,6 +358,8 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 19
+    ("store the value in a `var` first, then call the method on it", "guarda antes el valor en un `var` y llama al método sobre él"),
     // round 18
     ("declare a variable with `var name = value`", "declara una variable con `var nombre = valor`"),
     ("add at the front with `insert(0, x)`", "añade al principio con `insert(0, x)`"),
