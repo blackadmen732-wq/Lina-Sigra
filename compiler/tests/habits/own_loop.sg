@@ -1,0 +1,9 @@
+fn main() uses console {
+    let base = "row"
+    var rows: List<String> = []
+    for i in 0..3 {
+        rows.push(base)
+    }
+    println(rows)
+    println(base)
+}

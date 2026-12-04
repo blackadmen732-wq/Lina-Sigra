@@ -1,0 +1,10 @@
+fn shout(own s: String) -> String {
+    s.to_upper()
+}
+
+fn main() uses console {
+    let s = "hi"
+    let a = shout(s)
+    let b = shout(s)
+    println(f"{a} {b} {s}")
+}

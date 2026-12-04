@@ -346,6 +346,11 @@ pub const MESSAGES: &[(&str, &str, &str)] = &[
 /// Labels, notes, help and fix descriptions: (English, Spanish), for every code.
 pub const TEXTS: &[(&str, &str)] = &[
     // habits from other languages (round 4)
+    // round 12
+    ("declare `{}` with `var`", "declara `{}` con `var`"),
+    ("declare `{}` as `mut`", "declara `{}` como `mut`"),
+    ("clone `{}.{}` where it is moved", "clona `{}.{}` donde se mueve"),
+    ("if you need it in both places, clone it where it is moved: `{}.{}.clone()`", "si lo necesitas en los dos sitios, clónalo donde se mueve: `{}.{}.clone()`"),
     // round 11
     ("a Sigra `Option` holds the value itself, not a reference to it", "un `Option` de Sigra guarda el valor mismo, no una referencia a él"),
     ("a sequence is a `List<T>`; a function that reads one takes `xs: List<T>`", "una secuencia es un `List<T>`; una función que la lee toma `xs: List<T>`"),

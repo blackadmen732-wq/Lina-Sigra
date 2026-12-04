@@ -1,0 +1,11 @@
+fn longest(a: String, b: String) -> String {
+    if a.len() >= b.len() {
+        a
+    } else {
+        b
+    }
+}
+
+fn main() uses console {
+    println(longest("abc", "de"))
+}

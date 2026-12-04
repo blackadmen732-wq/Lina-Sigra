@@ -1,0 +1,11 @@
+struct User {
+    name: String,
+    tags: List<String>,
+}
+
+fn main() uses console {
+    let u = User { name: "ann", tags: ["a", "b"] }
+    let n = u.name
+    let t = u.tags
+    println(f"{n} {t.len()} {u.name}")
+}

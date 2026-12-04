@@ -1,0 +1,10 @@
+fn main() uses console {
+    var names: List<String> = []
+    var seen: List<String> = []
+    while let Some(line) = read_line() {
+        let w = line.trim()
+        names.push(w)
+        seen.push(w)
+    }
+    println(f"{names.len()} {seen.len()}")
+}

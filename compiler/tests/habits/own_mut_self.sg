@@ -1,0 +1,15 @@
+struct Stack {
+    items: List<Int>,
+}
+
+impl Stack {
+    fn push(self, x: Int) {
+        self.items.push(x)
+    }
+}
+
+fn main() uses console {
+    let s = Stack { items: [] }
+    s.push(4)
+    println(s.items)
+}

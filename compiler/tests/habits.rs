@@ -129,6 +129,18 @@ fn habit_programs_build_and_run_with_sigra_fix_alone() {
         ("counter", "", "7\n"),
         ("largest", "", "9\n1.5\n"),
         ("inventory", "", "5 0\n"),
+        // round 12: ownership mistakes in Sigra syntax: a string pushed twice, a field used after
+        // it moved, an `own` parameter called twice, a borrowed parameter or `self` changed, a
+        // `let` changed
+        ("own_twice", "a\nb\n", "2 2\n"),
+        ("own_field", "", "ann 2 ann\n"),
+        ("own_param", "", "HI HI hi\n"),
+        ("own_return", "", "x\n2\n"),
+        ("own_mut_param", "", "[0, 1]\n"),
+        ("own_loop", "", "[\"row\", \"row\", \"row\"]\nrow\n"),
+        ("own_mut_self", "", "[4]\n"),
+        ("own_let_loop", "", "6\n"),
+        ("own_longest", "", "abc\n"),
     ];
     for (name, input, want) in cases {
         let f = scratch(&format!("corpus-{}", name), &std::fs::read_to_string(dir.join(format!("{}.sg", name))).unwrap());

@@ -328,14 +328,19 @@ impl<'a> Checker<'a> {
                 let Some((fi, at)) = hit else { return true };
                 let name = self.name(p.root).to_string();
                 let fname = self.field_name(p.root, fi);
-                let d = if p.path.is_empty() {
+                let mut d = if p.path.is_empty() {
                     Diagnostic::error("E0501", span, format!("use of partially moved value `{}`", name))
                         .label(format!("`{}` is used here as a whole", name))
                         .secondary(at, format!("field `{}` was moved out here", fname))
                         .help(format!("use the remaining fields one by one, or assign `{}.{}` again first", name, fname))
                 } else {
-                    Diagnostic::error("E0501", span, format!("use of moved value `{}.{}`", name, fname)).label("used here after the move").secondary(at, "moved here")
+                    Diagnostic::error("E0501", span, format!("use of moved value `{}.{}`", name, fname)).label("used here after the move").secondary(at, "moved here").help(format!("if you need it in both places, clone it where it is moved: `{}.{}.clone()`", name, fname))
                 };
+                // where the move is the plain field path, cloning there keeps the program's meaning
+                if self.prog.sources.text(at) == format!("{}.{}", name, fname) && at.hi <= span.lo {
+                    let (at, text) = self.clone_at(at);
+                    d = d.fix(at, text, format!("clone `{}.{}` where it is moved", name, fname));
+                }
                 self.err(d);
                 return false;
             }
@@ -508,6 +513,13 @@ impl<'a> Checker<'a> {
                 match l.kind {
                     LocalKind::Let => {
                         d = d.secondary(l.span, "declared with `let`").help(format!("declare it with `var` to make it mutable: `var {}`", name));
+                        // the `let` right before the name becomes `var`
+                        let text = &self.prog.sources.file(l.span.file).text;
+                        let before = text[..l.span.lo as usize].trim_end();
+                        if before.ends_with("let") && !before[..before.len() - 3].ends_with(|c: char| c == '_' || c.is_ascii_alphanumeric()) {
+                            let lo = before.len() as u32 - 3;
+                            d = d.fix(Span::new(l.span.file, lo, lo + 3), "var", format!("declare `{}` with `var`", name));
+                        }
                     }
                     LocalKind::ForVar => d = d.help("loop variables cannot be changed; copy the value into a `var`"),
                     _ => d = d.help("match bindings cannot be changed; copy the value into a `var`"),
@@ -517,10 +529,25 @@ impl<'a> Checker<'a> {
             Class::Shared => {
                 let l = &self.body.locals[p.root as usize];
                 let d = match l.kind {
-                    LocalKind::Param(_) => Diagnostic::error(code, span, format!("cannot {} `{}`, a borrowed parameter", verb, name))
-                        .secondary(l.span, "borrowed read-only")
-                        .help(format!("declare it `mut {}: ...` to let the function change the caller's value, or `own` to take it", name)),
-                    LocalKind::SelfParam(_) => Diagnostic::error(code, span, format!("cannot {} `self`, which is borrowed read-only", verb)).help("declare the method with `mut self`"),
+                    LocalKind::Param(_) => {
+                        let d = Diagnostic::error(code, span, format!("cannot {} `{}`, a borrowed parameter", verb, name))
+                            .secondary(l.span, "borrowed read-only")
+                            .help(format!("declare it `mut {}: ...` to let the function change the caller's value, or `own` to take it", name));
+                        // only where the parameter's span is its bare name (callers then pass `mut x`)
+                        if self.prog.sources.text(l.span) == name {
+                            d.fix(Span::new(l.span.file, l.span.lo, l.span.lo), "mut ", format!("declare `{}` as `mut`", name))
+                        } else {
+                            d
+                        }
+                    }
+                    LocalKind::SelfParam(_) => {
+                        let d = Diagnostic::error(code, span, format!("cannot {} `self`, which is borrowed read-only", verb)).help("declare the method with `mut self`");
+                        if self.prog.sources.text(l.span) == "self" {
+                            d.fix(Span::new(l.span.file, l.span.lo, l.span.lo), "mut ", "declare the method with `mut self`")
+                        } else {
+                            d
+                        }
+                    }
                     LocalKind::ForVar => Diagnostic::error(code, span, "cannot modify a loop variable that borrows a list element").help("index the list instead: `xs[i] = ...`"),
                     _ => Diagnostic::error(code, span, format!("cannot {} `{}`, which is borrowed read-only", verb, name)),
                 };

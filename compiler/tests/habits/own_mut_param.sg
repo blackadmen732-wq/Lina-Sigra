@@ -1,0 +1,9 @@
+fn add_one(xs: List<Int>) {
+    xs.push(1)
+}
+
+fn main() uses console {
+    let xs = [0]
+    add_one(xs)
+    println(xs)
+}

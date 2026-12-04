@@ -1,0 +1,13 @@
+struct Box {
+    items: List<String>,
+}
+
+fn take_first(b: Box) -> String {
+    b.items[0]
+}
+
+fn main() uses console {
+    let b = Box { items: ["x", "y"] }
+    println(take_first(b))
+    println(b.items.len())
+}
