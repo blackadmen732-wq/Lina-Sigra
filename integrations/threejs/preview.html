@@ -9,18 +9,21 @@ html,body{margin:0;height:100%;background:#1b252c;font:14px system-ui;color:whit
 canvas{display:block;width:100%;height:100%}
 aside{position:fixed;top:16px;left:16px;background:#11202adb;padding:12px 16px;border-radius:8px;max-width:300px}
 h1{font-size:16px;margin:0 0 8px} p{margin:0;line-height:1.5}
+button{margin-top:12px;margin-right:6px;padding:8px 12px;background:#dce9df;border:0;border-radius:5px;color:#163826;cursor:pointer}button:disabled{opacity:.4;cursor:default}
 </style>
 </head>
 <body>
-<aside><h1>Sigra Spatial</h1><p id="status">Loading generated scene…</p></aside>
+<aside><h1>Sigra Spatial</h1><p id="status">Loading generated scene…</p><button id="raise" disabled>Raise center</button><button id="lower" disabled>Lower center</button></aside>
 <script type="module">
-import {createSpatialScene} from "./spatial.mjs";
+import {createSpatialSession} from "./session.mjs";
 const status=document.getElementById("status");
 try {
     const THREE=await import("./node_modules/three/build/three.module.js");
     const response=await fetch("./scene.json");
     if(!response.ok) throw new Error("Generate scene.json using examples/spatial.sg first.");
-    const {scene,summary,dispose}=createSpatialScene(THREE,await response.json());
+    const session=createSpatialSession(THREE,await response.json());
+    const {scene,dispose}=session;
+    const summary=session.inspect();
     scene.background=new THREE.Color(0xaac8d7);
     const renderer=new THREE.WebGLRenderer({antialias:true});
     renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -32,6 +35,17 @@ try {
     };
     resize();addEventListener("resize",resize);
     status.textContent=`${summary.terrainTriangles.toLocaleString()} terrain triangles · ${summary.trees} instanced trees`;
+    const center=Math.floor((summary.resolution-1)/2);
+    function edit(delta){
+        try{
+            const context=session.inspect([{x:center,z:center}]);
+            const result=session.apply({baseRevision:context.revision,heights:[{x:center,z:center,height:context.cells[0].height+delta}]});
+            status.textContent=`Revision ${result.revision} · ${result.recomputedNormals} normals updated · ${result.nominalAttributeBytes} nominal bytes changed`;
+        }catch(e){status.textContent=e.message;}
+    }
+    for(const [id,d] of [["raise",20],["lower",-20]]){
+        const button=document.getElementById(id);button.disabled=false;button.onclick=()=>edit(d);
+    }
     renderer.setAnimationLoop(t=>{
         const a=t*0.00012;
         camera.position.set(Math.cos(a)*78,44,Math.sin(a)*78);

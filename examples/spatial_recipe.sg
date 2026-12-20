@@ -1,0 +1,18 @@
+// A compact procedural description, interpreted deterministically by the Spatial bridge.
+// Equivalent to spatial.sg's full 33x33 height field and tree grid.
+// VERUM can independently verify this native grid-size bound.
+fn grid_cells(n: Int) -> Int
+    requires n >= 2
+    requires n <= 512
+    ensures result >= 4
+    ensures result <= 262144
+{
+    n * n
+}
+fn main() uses console {
+    let n = 33
+    assert(grid_cells(n) <= 262144)
+    print("{\"schema\":\"sigra.spatial.recipe.v1\",\"algorithm\":\"hill-v1\",\"resolution\":")
+    print(f"{n}")
+    println(",\"spacing\":2,\"heightScale\":0.1,\"peak\":110,\"erosionDivisor\":3,\"treeThreshold\":20}")
+}
