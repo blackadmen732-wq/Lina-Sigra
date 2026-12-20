@@ -1,0 +1,46 @@
+-- VERUM preview: scalar source-level contract verification.
+fn bounded_add(x: Int) -> Int
+    requires x >= 0
+    requires x < 100
+    ensures result > x
+    ensures result <= 100
+{
+    let y = x + 1
+    y
+}
+
+fn wrong(x: Int) -> Int
+    requires x >= 0
+    ensures result > x
+{
+    x
+}
+
+fn overflow(x: Int) -> Int
+    ensures result > x
+{
+    x + 1
+}
+
+fn inconsistent(x: Int) -> Int
+    requires x > 0
+    requires x < 0
+    ensures result == 1
+{
+    x
+}
+
+fn clamp(x: Int) -> Int
+    ensures result >= 0
+{
+    if x >= 0 { x } else { 0 }
+}
+
+fn unsupported(x: Int) -> Int
+    requires x > 0
+    ensures result >= 0
+{
+    x / 2
+}
+
+fn main() {}

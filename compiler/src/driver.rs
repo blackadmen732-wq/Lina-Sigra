@@ -21,6 +21,7 @@ usage:
   (inside a project, a directory with a sigra.toml, FILE.sg may be left out: the project's
    entry module is used, with the project's link arguments and granted effects)
   sigra check [--json] FILE.sg            check a program without building it
+  sigra prove [--json] FILE.sg [NAME]      experimental scalar contract verification (requires Z3)
   sigra build [options] FILE.sg           compile to a native executable
       -o PATH          output path (default: the file name without .sg)
       --debug          no optimisation (faster to compile)
@@ -127,6 +128,7 @@ pub fn main(args: Vec<String>) -> i32 {
             0
         }
         Some("check") => cmd_check(&args[1..]),
+        Some("prove") => cmd_prove(&args[1..]),
         Some("explain") => cmd_explain(&args[1..]),
         Some("lsp") => cmd_lsp(&args[1..]),
         Some("effects") => cmd_effects(&args[1..]),
@@ -1754,6 +1756,17 @@ fn file_and_json(cmd: &str, args: &[String]) -> Result<(PathBuf, bool, Option<St
     }
     let (file, _) = entry_file(cmd, given)?;
     Ok((file, json, rest.first().cloned()))
+}
+
+fn cmd_prove(args: &[String]) -> i32 {
+    let (file, json, name) = match file_and_json("prove", args) {
+        Ok(x) => x,
+        Err(c) => return c,
+    };
+    match analyze_file(&file, false) {
+        Ok(prog) => crate::verification::report(&prog, name.as_deref(), json),
+        Err(c) => c,
+    }
 }
 
 fn cmd_effects(args: &[String]) -> i32 {

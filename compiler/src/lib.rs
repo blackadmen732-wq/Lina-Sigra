@@ -31,3 +31,5 @@ pub mod project;
 pub mod repair;
 pub mod review;
 pub mod backend;
+
+pub mod verification;

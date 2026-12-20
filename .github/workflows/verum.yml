@@ -1,0 +1,20 @@
+name: VERUM preview
+on:
+  push:
+    branches: [nexus-verum-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain dependencies
+        run: sudo apt-get update && sudo apt-get install -y z3 clang
+      - name: Build and run actual CLI verification regressions
+        working-directory: compiler
+        env:
+          VERUM_REQUIRE_Z3: "1"
+        run: cargo test --test verum
