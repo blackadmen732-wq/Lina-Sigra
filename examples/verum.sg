@@ -1,4 +1,4 @@
--- VERUM preview: scalar source-level contract verification.
+// VERUM preview: scalar source-level contract verification.
 fn bounded_add(x: Int) -> Int
     requires x >= 0
     requires x < 100
@@ -41,6 +41,62 @@ fn unsupported(x: Int) -> Int
     ensures result >= 0
 {
     x / 2
+}
+
+fn unsafe_requires(x: Int) -> Int
+    requires x + 1 > 0
+    ensures result == x
+{
+    x
+}
+
+fn unsafe_ensures(x: Int) -> Int
+    ensures result + 1 > result
+{
+    x
+}
+
+fn discarded_overflow(x: Int) -> Int
+    ensures result == 0
+{
+    let unused = x + 1
+    0
+}
+
+fn short_circuit(x: Int) -> Bool
+    ensures result
+{
+    x >= 0 || x + 1 <= 0
+}
+
+fn branch_guard(x: Int) -> Int
+    ensures result >= x
+{
+    if x < 9223372036854775807 { x + 1 } else { x }
+}
+
+fn multiply(x: Int) -> Int
+    requires x >= -10
+    requires x <= 10
+    ensures result >= 0
+    ensures result <= 100
+{
+    x * x
+}
+
+fn mutable_local(x: Int) -> Int
+    ensures result >= x
+{
+    var y = x
+    y = 0
+    y
+}
+
+fn with_effect(x: Int) -> Int uses console
+    ensures result == x
+{
+    println("side effect")
+    x
 }
 
 fn main() {}

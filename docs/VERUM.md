@@ -20,4 +20,10 @@ Z3 and the typed frontend, expression translation, driver, and source language s
 ## Research and next steps
 Study Rattle's proof obligations, mathematical models, separate proof checker and transparent assumptions (https://github.com/anthropics/rattle). Investigate AnTT and Lean via adapters after defining Sigra IR semantics and adding differential checks. Keep third-party licensing and notices when porting actual code. Add loop invariants, function composition, independently checked certificates, IR translation checks, and trust manifests before expanding to the proposed Nexus runtime authority layer. Benchmark false acceptance, unknown rate, solver latency and compiler regressions. Never use tests alone as evidence of a mathematical theorem.
 
-The initial CI workflow is scoped to the development branch with read-only permissions. It builds and exercises the actual CLI with Z3, not a separate mock verifier.
+## Independent runner
+You do not need GitHub Actions or a paid runner. With Rust, Z3 and (for native regression tests) clang installed in any Linux environment:
+
+    bash scripts/test-verum.sh
+    bash scripts/test-verum.sh --regression
+
+The script uses Cargo offline, forces the solver tests to run, and exercises the actual CLI. The GitHub workflow is manual-only, not automatically triggered by pushes. No account token or cloud credentials are required by the independent test script.

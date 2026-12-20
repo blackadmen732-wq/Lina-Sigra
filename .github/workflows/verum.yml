@@ -1,7 +1,5 @@
 name: VERUM preview
 on:
-  push:
-    branches: [nexus-verum-preview]
   workflow_dispatch:
 permissions:
   contents: read
