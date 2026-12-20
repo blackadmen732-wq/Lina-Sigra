@@ -2460,7 +2460,22 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let l = self.arg_ptr(&args[0], T_UNIT);
                 let v = self.arg_val(&args[1], el);
                 let sz = self.e.size(el).max(1);
+                // The common append path already has room. Keep the growth routine
+                // out of that path so LLVM can optimize geometry/number buffer loops.
+                // Reload the data pointer after growth: realloc may have moved it.
+                let (lp, cp, len, cap, full) =
+                    (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.line(format!("{} = getelementptr %List, ptr {}, i32 0, i32 1", lp, l));
+                self.line(format!("{} = getelementptr %List, ptr {}, i32 0, i32 2", cp, l));
+                self.line(format!("{} = load i64, ptr {}", len, lp));
+                self.line(format!("{} = load i64, ptr {}", cap, cp));
+                self.line(format!("{} = icmp uge i64 {}, {}", full, len, cap));
+                let (grow, ready) = (self.bb(), self.bb());
+                self.line(format!("br i1 {}, label %{}, label %{}", full, grow, ready));
+                self.start(&grow);
                 self.line(format!("call void @sg_list_reserve(ptr {}, i64 1, i64 {})", l, sz));
+                self.line(format!("br label %{}", ready));
+                self.start(&ready);
                 let (data, lp, len) = self.list_parts(&l);
                 let elt = self.e.lty(el);
                 let (a, n) = (self.tmp(), self.tmp());

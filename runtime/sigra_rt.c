@@ -1248,8 +1248,17 @@ int8_t sg_list_dir(sg_list *out, sg_str *err, const sg_str *path) {
 
 // ----- lists -------------------------------------------------------------------------------
 
+// A capacity is valid only if its entire byte range fits the allocator and the
+// signed size ABI. The generated fast append path relies on this invariant.
+static int64_t list_bytes(int64_t n, int64_t esize) {
+    if (n < 0 || esize <= 0 || n > INT64_MAX / esize ||
+        (uint64_t)n > SIZE_MAX / (uint64_t)esize) out_of_memory();
+    return n * esize;
+}
+
 void sg_list_init(sg_list *l, int64_t n, int64_t esize) {
-    l->ptr = n ? sg_alloc(n * esize) : NULL;
+    int64_t bytes = list_bytes(n, esize);
+    l->ptr = n ? sg_alloc(bytes) : NULL;
     l->len = n;
     l->cap = n;
 }
@@ -1267,7 +1276,8 @@ void sg_list_extend(sg_list *dst, sg_list *src, int64_t esize) {
 
 void sg_list_with_capacity(sg_list *l, int64_t n, int64_t esize, const char *file, int32_t line, int32_t col) {
     if (n < 0) panicf(file, line, col, "negative list capacity %lld", (long long)n, 0);
-    l->ptr = n ? sg_alloc(n * esize) : NULL;
+    int64_t bytes = list_bytes(n, esize);
+    l->ptr = n ? sg_alloc(bytes) : NULL;
     l->len = 0;
     l->cap = n;
 }
@@ -1293,12 +1303,17 @@ void sg_list_filled(sg_list *l, int64_t n, const void *x, int64_t esize, sg_clon
 }
 
 void sg_list_reserve(sg_list *l, int64_t extra, int64_t esize) {
+    if (extra < 0 || l->len < 0 || extra > INT64_MAX - l->len) out_of_memory();
     int64_t need = l->len + extra;
     if (need <= l->cap) return;
-    int64_t cap = l->cap * 2;
-    if (cap < 4) cap = 4;
+    (void)list_bytes(need, esize);
+    int64_t limit = INT64_MAX / esize;
+    if ((uint64_t)limit > SIZE_MAX / (uint64_t)esize)
+        limit = (int64_t)(SIZE_MAX / (uint64_t)esize);
+    int64_t cap = l->cap <= limit / 2 ? l->cap * 2 : need;
+    if (cap < 4 && limit >= 4) cap = 4;
     if (cap < need) cap = need;
-    l->ptr = grow(l->ptr, cap * esize);
+    l->ptr = grow(l->ptr, list_bytes(cap, esize));
     l->cap = cap;
 }
 

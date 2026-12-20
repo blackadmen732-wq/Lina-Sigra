@@ -1,0 +1,33 @@
+// CPU-generated spatial scene: a deterministic terrain and vegetation seed grid.
+// Stream the JSON to a browser adapter; no native graphics dependencies.
+fn height(x: Int, z: Int) -> Int {
+    let dx = x - 16
+    let dz = z - 16
+    let elevation = 110 - (dx * dx + dz * dz) / 3
+    let detail = ((x * 13 + z * 7) % 11) - 5
+    elevation + detail
+}
+
+fn main() uses console {
+    println("{\"schema\":\"sigra.spatial.v1\",\"resolution\":33,\"spacing\":2,\"heightScale\":0.1,\"heights\":[")
+    for z in 0..33 {
+        for x in 0..33 {
+            if z != 0 || x != 0 { println(",") }
+            println(f"{height(x, z)}")
+        }
+    }
+    println("],\"trees\":[")
+    var first = true
+    for z in 1..32 {
+        for x in 1..32 {
+            if (x * 17 + z * 11) % 7 == 0 && height(x, z) > 20 {
+                if !first { println(",") }
+                first = false
+                println("[")
+                println(f"{x},{z}")
+                println("]")
+            }
+        }
+    }
+    println("]}")
+}

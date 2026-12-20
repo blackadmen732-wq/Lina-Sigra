@@ -3,3 +3,5 @@ __pycache__/
 .coverage
 target/
 .sigra/
+/integrations/threejs/node_modules/
+/integrations/threejs/scene.json

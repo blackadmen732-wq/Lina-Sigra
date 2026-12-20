@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigra Spatial — Terrain preview</title>
+<style>
+html,body{margin:0;height:100%;background:#1b252c;font:14px system-ui;color:white}
+canvas{display:block;width:100%;height:100%}
+aside{position:fixed;top:16px;left:16px;background:#11202adb;padding:12px 16px;border-radius:8px;max-width:300px}
+h1{font-size:16px;margin:0 0 8px} p{margin:0;line-height:1.5}
+</style>
+</head>
+<body>
+<aside><h1>Sigra Spatial</h1><p id="status">Loading generated scene…</p></aside>
+<script type="module">
+import {createSpatialScene} from "./spatial.mjs";
+const status=document.getElementById("status");
+try {
+    const THREE=await import("./node_modules/three/build/three.module.js");
+    const response=await fetch("./scene.json");
+    if(!response.ok) throw new Error("Generate scene.json using examples/spatial.sg first.");
+    const {scene,summary,dispose}=createSpatialScene(THREE,await response.json());
+    scene.background=new THREE.Color(0xaac8d7);
+    const renderer=new THREE.WebGLRenderer({antialias:true});
+    renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+    document.body.appendChild(renderer.domElement);
+    const camera=new THREE.PerspectiveCamera(45,1,0.1,500);
+    const resize=()=>{
+        renderer.setSize(innerWidth,innerHeight);
+        camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+    };
+    resize();addEventListener("resize",resize);
+    status.textContent=`${summary.terrainTriangles.toLocaleString()} terrain triangles · ${summary.trees} instanced trees`;
+    renderer.setAnimationLoop(t=>{
+        const a=t*0.00012;
+        camera.position.set(Math.cos(a)*78,44,Math.sin(a)*78);
+        camera.lookAt(0,2,0);
+        renderer.render(scene,camera);
+    });
+    addEventListener("pagehide",()=>{renderer.setAnimationLoop(null);dispose();renderer.dispose();},{once:true});
+} catch(e) {status.textContent=String(e.message||e);}
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+// Build a deterministic point cloud and transform each vertex.
+// Same order, f64 arithmetic and checked integer operations as Rust.
+struct Vertex {
+    x: Float,
+    y: Float,
+    z: Float,
+}
+
+fn main() uses console {
+    let count = 2000000
+    var vertices: List<Vertex> = List.with_capacity(count)
+    for i in 0..count {
+        let x = (i % 1000).to_float()
+        let z = (i / 1000).to_float()
+        let y = ((i % 31) * (i % 17)).to_float() * 0.125
+        vertices.push(Vertex { x: x, y: y, z: z })
+    }
+    var checksum = 0.0
+    for v in vertices {
+        let x = v.x * 0.75 + v.z * 0.25
+        let z = v.z * 0.75 - v.x * 0.25
+        let y = v.y * 1.5 + 2.0
+        checksum += x + y + z
+    }
+    println(f"{checksum:.3}")
+}
