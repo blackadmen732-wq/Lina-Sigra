@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lina Sigra • Pricing demo</title>
+<style>body{font:18px/1.55 system-ui;background:#0d1924;color:#ecf4f4;margin:10vh auto;padding:20px;max-width:550px}small{color:#76dabb;letter-spacing:.12em}select{padding:12px;width:100%;font:inherit;border-radius:8px}output{display:block;font:500 3rem system-ui;margin:22px 0}h1{letter-spacing:-.04em}</style>
+<small>LINA SIGRA / WEB PREVIEW</small><h1>Discount calculator</h1>
+<label>Price and discount<select id="choice"></select></label><output aria-live="polite" id="result"></output>
+<p>Only the four combinations checked during the build can run. The final option tests rejection.</p>
+<script type="module">
+import {run} from './pricing.mjs'
+const choice=document.querySelector('#choice'),result=document.querySelector('#result')
+const cases=[[100,20],[100,0],[35,10],[35,100],[100,25]]
+for(const [price,discount] of cases) choice.add(new Option('$'+price+' at '+discount+'% off'))
+choice.onchange=()=>{
+  try{result.textContent='$'+(run(...cases[choice.selectedIndex])/100).toFixed(2)}
+  catch(e){result.textContent=e.message}
+}
+choice.onchange()
+</script></html>

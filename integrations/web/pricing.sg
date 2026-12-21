@@ -1,0 +1,9 @@
+fn discount(price: Int, percentage: Int) -> Int {
+    price * percentage
+}
+
+fn total(price: Int, percentage: Int) -> Int {
+    price * 100 - discount(price, percentage)
+}
+
+fn unused(x: Int) -> Int { x + 1 }
