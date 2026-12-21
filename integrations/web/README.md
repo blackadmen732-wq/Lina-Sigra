@@ -27,3 +27,19 @@ The external JSON contract lists each allowed tuple followed by the expected ans
 After independent review, node sigra.mjs hash pricing.json prints the digest to pin in protected CI. Keep the expected digest, checker, tests and release permissions outside agent write access. Computing the expected digest from the candidate during CI defeats the check. Use a clean staging directory, stop on any nonzero exit, and promote only the artifact from a successful build. Existing output survives a failed build. This preview does not configure CI or enforce repository permissions.
 
 context reads one source and emits just the requested function, direct callees, transitive callers and a revision digest. For full projects, run the existing native sigra index FILE and sigra index --check FILE first, then run node sigra.mjs trace /path/to/.sigra/index.json NAME with the exact indexed function name. The reader reports up to 20 adjacent edges and rejects incomplete indexes. It does not check freshness itself. Treat output as project-private. Source byte counts do not measure model token savings.
+
+## Reproduce the hackathon demo
+
+Run these from integrations/web with Node.js 22 or newer.
+
+~~~sh
+node tour.mjs
+node --test test.mjs
+node bench.mjs
+~~~
+
+The tour injects a wrong sign in memory, checks for the expected failure and runs the corrected module. It never edits pricing.sg. The browser lab shares core.mjs and loads the contract locally. Its UI is for experimentation, without digest enforcement. Use the CLI and an independently retained digest for reviewed builds.
+
+Small contracts (up to eight cases and four arguments) now use direct comparisons if they fit the byte budget. Otherwise the builder uses the indexed fallback. The generator optimizes the approved input table only. Unused code is excluded from the generated runtime, not deleted from source.
+
+baseline.mjs is the previous emitted pricing module. bench.mjs compares it with pricing.mjs using identical deterministic inputs, two warmups, eleven alternating timed rounds and a checksum comparison. results.json is one recorded run for the lab display. To refresh it after a successful test run, redirect node bench.mjs output to results.json. Numbers depend on the machine. The timing excludes compilation, invalid inputs and UI work. The source excerpt byte count excludes metadata and is not a token count.

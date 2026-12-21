@@ -1,2 +1,1 @@
-const t=new Map([["100,20",8000],["100,0",10000],["35,10",3150],["35,100",0]]);
-export function run(...a){if(a.length!==2||!a.every(Number.isSafeInteger)||!t.has(a.join(",")))throw new RangeError("unapproved input");return t.get(a.join(","))}
+export function run(a0,a1){if(arguments.length===2){if(a0===100&&a1===20)return 8000;if(a0===100&&a1===0)return 10000;if(a0===35&&a1===10)return 3150;if(a0===35&&a1===100)return 0;}throw new RangeError("unapproved input")}

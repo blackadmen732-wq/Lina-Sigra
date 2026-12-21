@@ -1,17 +1,82 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lina Sigra • Pricing demo</title>
-<style>body{font:18px/1.55 system-ui;background:#0d1924;color:#ecf4f4;margin:10vh auto;padding:20px;max-width:550px}small{color:#76dabb;letter-spacing:.12em}select{padding:12px;width:100%;font:inherit;border-radius:8px}output{display:block;font:500 3rem system-ui;margin:22px 0}h1{letter-spacing:-.04em}</style>
-<small>LINA SIGRA / WEB PREVIEW</small><h1>Discount calculator</h1>
-<label>Price and discount<select id="choice"></select></label><output aria-live="polite" id="result"></output>
-<p>Only the four combinations checked during the build can run. The final option tests rejection.</p>
-<script type="module">
-import {run} from './pricing.mjs'
-const choice=document.querySelector('#choice'),result=document.querySelector('#result')
-const cases=[[100,20],[100,0],[35,10],[35,100],[100,25]]
-for(const [price,discount] of cases) choice.add(new Option('$'+price+' at '+discount+'% off'))
-choice.onchange=()=>{
-  try{result.textContent='$'+(run(...cases[choice.selectedIndex])/100).toFixed(2)}
-  catch(e){result.textContent=e.message}
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Lina Sigra • Compiler lab</title>
+<style>
+*{box-sizing:border-box}body{background:#0a1016;color:#f3f5f6;font:18px/1.45 Arial,sans-serif;margin:0;--mint:#8cf3c8;--mut:#afbfcd;--red:#ff9b87}
+main{width:90%;max-width:1320px;margin:3.6vh auto}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{font-size:25px;font-weight:bold;letter-spacing:-1px}b{color:var(--mint)}small,code,.tag{font:16px monospace;letter-spacing:.02em;color:var(--mut)}
+h1{font-size:clamp(34px,3.55vw,60px);letter-spacing:-.042em;margin:3.5vh 0 2.7vh;line-height:1.12}
+section{display:grid;grid-template-columns:1.42fr 1fr;gap:20px}
+article{background:#111b25;border:1px solid #293744;border-radius:17px;padding:25px;min-width:0}
+textarea,pre{font:clamp(15px,1.26vw,21px)/1.7 monospace;white-space:pre;overflow:auto;color:#e7eff6;border:0;width:100%;background:none;resize:none;padding:0;margin:20px 0 0}
+textarea{height:285px}textarea:focus-visible{outline:1px solid var(--mint)}
+button{font:600 17px Arial;padding:13px 20px;border:1px solid #394957;border-radius:10px;background:#1b2936;color:#ecf2fa;cursor:pointer}
+button:hover{border-color:var(--mint)}#check{background:var(--mint);color:#0a1714}
+nav{justify-content:flex-start;margin-top:20px;flex-wrap:wrap}
+h2{font-size:31px;letter-spacing:-1px;margin:21px 0 10px}
+.big{font-size:clamp(42px,4.3vw,72px);letter-spacing:-.05em;line-height:1.25;font-weight:bold}
+p{color:var(--mut);margin:12px 0 20px}hr{border:0;border-top:1px solid #354655;margin:21px 0}
+.bar{background:#607894;height:14px;border-radius:3px;margin:7px 0 18px}
+@media(max-width:850px){section{grid-template-columns:1fr}small{font-size:13px}textarea{font-size:13px}article{padding:14px}main{width:94%}}
+</style>
+<main>
+<header><span><b>∑ /</b> Lina Sigra</span><small>WEB PREVIEW &nbsp; / &nbsp; COMPILER LAB</small></header>
+<h1>Can a discount raise the price?</h1>
+<section><article><div class=row><code>pricing.sg</code><small>INPUT · INT</small></div>
+<textarea aria-label="Sigra source" spellcheck=false id=src></textarea>
+<div class=row><button id=bug>Introduce bug</button><button id=fix>Restore code</button><button id=check>Build ↗</button></div></article>
+<article id=out aria-live=polite></article></section>
+<nav><button id=task>Requirement</button><button id=focusBtn>AI context</button><button id=runBtn>Run module</button><button id=bench>Benchmark</button></nav>
+</main>
+<script type=module>
+import {build,context} from './core.mjs'
+const $=id=>document.getElementById(id)
+const [original,policy,data]=await Promise.all(['pricing.sg','pricing.json','results.json'].map(async(f,i)=>{const r=await fetch(f);return i?r.json():r.text()}))
+const src=$('src'),out=$('out')
+src.value=original
+function show(label,title,body){
+  out.innerHTML='<small></small><h2></h2>'+body
+  out.firstChild.textContent=label
+  out.children[1].textContent=title
 }
-choice.onchange()
+function task(){show('01  /  APPROVED CASE','Take 20% off $100.','<p>Expected checkout price</p><b class=big>$80.00</b><hr><p>The contract lives in a separate file. All four approved prices must match.</p><code>pricing.json · 4 cases</code>')}
+task()
+let artifact
+function changed(){artifact=null;task()}
+src.oninput=changed
+$('task').onclick=task
+$('bug').onclick=()=>{src.value=original.replace('- discount','+ discount');changed()}
+$('fix').onclick=()=>{src.value=original;changed()}
+$('check').onclick=()=>{
+  artifact=null
+  try{
+    artifact=build(src.value,policy)
+    const r=artifact.report
+    show('02  /  BUILD PASSED','All approved prices match.','<b class=big>'+r.checked+' / '+policy.cases.length+'</b><p>Approved cases checked</p><hr>JavaScript output &nbsp; <b>'+r.bytes+' bytes</b><p>'+r.excluded.length+' unused function(s) excluded</p>')
+  }catch(e){
+    const d=e.details||{}
+    show('02  /  BUILD BLOCKED',e.message,d.actual!==undefined?'<span class=big style="color:var(--red)">$'+(d.actual/100).toFixed(2)+'</span><p>Expected $'+(d.expected/100).toFixed(2)+'</p><hr><code>pricing.sg · line '+d.expression.line+'</code><p>Check the result expression in total().</p>':'<p>Check the syntax and supported subset.</p>')
+  }
+}
+$('focusBtn').onclick=()=>{
+  try{
+    const c=context(src.value,'total')
+    show('03  /  FOCUSED SOURCE','Only the relevant function','<b class=big>'+c.snippetBytes+' B</b><p>Source excerpt from '+c.sourceBytes+' bytes</p><pre></pre>')
+    out.lastChild.textContent=c.source.replace('percentage: Int','\n         percentage: Int').replace(' - discount',' -\n      discount').replace(' + discount',' +\n      discount')
+  }catch(e){show('CONTEXT',e.message,'')}
+}
+$('runBtn').onclick=async()=>{
+  if(!artifact)return show('04  /  MODULE','Build the code first.','')
+  const captured=artifact
+  const url=URL.createObjectURL(new Blob([artifact.js],{type:'text/javascript'}))
+  try{
+    const {run}=await import(url)
+    if(artifact!==captured)return
+    const price=run(100,20)
+    let rejected=false
+    try{run(100,25)}catch(e){rejected=e instanceof RangeError}
+    show('04  /  BROWSER EXECUTION','20% off $100','<b class=big>$'+(price/100).toFixed(2)+'</b><p>Actual output from generated JavaScript</p><hr>Unapproved 25% discount<p>'+(rejected?'Rejected by the module':'Accepted')+'</p>')
+  }finally{URL.revokeObjectURL(url)}
+}
+$('bench').onclick=()=>show('05  /  RECORDED NODE.JS TEST','500,000 pricing calls','<b class=big>'+data.speedup.toFixed(1)+'× faster</b><p>Median of 11 rounds · four valid inputs</p>Previous &nbsp; '+data.before.toFixed(2)+' ms<div class=bar></div>Direct checks &nbsp; '+data.after.toFixed(2)+' ms<div class=bar style="background:var(--mint);width:'+100/data.speedup+'%"></div><small>Node '+data.node+' · bench.mjs</small>')
 </script></html>

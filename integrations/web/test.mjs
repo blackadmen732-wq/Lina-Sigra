@@ -49,3 +49,28 @@ test('pinned policy required before emitting',()=>{
     assert.ok(!existsSync(out))
   } finally {rmSync(dir,{recursive:true})}
 })
+import {run as previous} from './baseline.mjs'
+import {run as current} from './pricing.mjs'
+test('checked-in output is reproducible',()=>assert.equal(compile().js,readFileSync('pricing.mjs','utf8')))
+test('small code path matches prior module on 12,321 inputs',()=>{
+  const call=(fn,x,y)=>{try{return fn(x,y)}catch(e){return e.name}}
+  for(let i=-5;i<=105;i++)for(let j=-5;j<=105;j++)
+    assert.equal(call(current,i,j),call(previous,i,j))
+})
+test('strict types and exact arity',()=>{
+  for(const args of [[100,20,1],['100',20],[100,20n],[100,[20]],[100,null],[100,NaN]])
+    assert.throws(()=>current(...args),RangeError)
+})
+test('zero arguments',async()=>{
+  const {js}=compile('fn total() -> Int { 2 - 4 }',{cases:[[-2]]})
+  const mod=await import('data:text/javascript,'+encodeURIComponent(js))
+  assert.equal(mod.run(),-2)
+  assert.throws(()=>mod.run(0))
+})
+test('larger policy retains indexed path',async()=>{
+  const cases=Array.from({length:101},(_,i)=>[100,i,10000-100*i])
+  const {js}=compile(s,{cases,maxBytes:5000})
+  const mod=await import('data:text/javascript,'+encodeURIComponent(js))
+  for(const [x,y,v] of cases)assert.equal(mod.run(x,y),v)
+  assert.throws(()=>mod.run(100,101))
+})
