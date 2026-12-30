@@ -1,0 +1,348 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.crypto: SHA-256 (FIPS 180-4), HMAC-SHA256, Base64, Hex, FNV-1a 64-bit and
+// constant-time comparison, written in pure Sigra with zero external dependencies.
+//
+//     import std.crypto
+//
+//     let h = crypto.sha256("hello")
+//     let mac = crypto.hmac_sha256("secret", "message")
+//     let b64 = crypto.base64_encode("sigra")
+
+const HEX_CHARS: String = "0123456789abcdef"
+const B64_CHARS: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// ----- constant-time equality --------------------------------------------------------------
+
+pub fn ct_eq(a: String, b: String) -> Bool {
+    if a.len() != b.len() {
+        return false
+    }
+    var diff = 0
+    for i in 0..a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+    }
+    diff == 0
+}
+
+// ----- FNV-1a 64-bit -----------------------------------------------------------------------
+
+pub fn fnv1a(s: String) -> UInt64 {
+    var h: UInt64 = 0xcbf29ce484222325
+    for i in 0..s.len() {
+        h = h ^ s.byte(i).to_uint64()
+        h = h.wrapping_mul(0x100000001b3)
+    }
+    h
+}
+
+// ----- Hex encoding ------------------------------------------------------------------------
+
+pub fn hex_encode_bytes(bs: List<UInt8>) -> String {
+    let hex = HEX_CHARS
+    var out = String.with_capacity(bs.len() * 2)
+    for i in 0..bs.len() {
+        let b = bs[i].to_int()
+        out.push_byte(hex.byte((b >> 4) & 15))
+        out.push_byte(hex.byte(b & 15))
+    }
+    out
+}
+
+pub fn hex_encode(s: String) -> String {
+    let hex = HEX_CHARS
+    var out = String.with_capacity(s.len() * 2)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(hex.byte((b >> 4) & 15))
+        out.push_byte(hex.byte(b & 15))
+    }
+    out
+}
+
+fn hex_nibble(c: Int) -> Option<Int> {
+    if c >= '0' && c <= '9' {
+        return Some(c - '0')
+    }
+    if c >= 'a' && c <= 'f' {
+        return Some(c - 'a' + 10)
+    }
+    if c >= 'A' && c <= 'F' {
+        return Some(c - 'A' + 10)
+    }
+    None
+}
+
+pub fn hex_decode(s: String) -> Result<String, String> {
+    if s.len() % 2 != 0 {
+        return Err("hex string must have even length")
+    }
+    var out = String.with_capacity(s.len() / 2)
+    var i = 0
+    while i < s.len() {
+        let hi = match hex_nibble(s.byte(i)) {
+            Some(v) => v
+            None => return Err(f"invalid hex byte at index {i}")
+        }
+        let lo = match hex_nibble(s.byte(i + 1)) {
+            Some(v) => v
+            None => return Err(f"invalid hex byte at index {i + 1}")
+        }
+        out.push_byte((hi << 4) | lo)
+        i += 2
+    }
+    Ok(out)
+}
+
+// ----- Base64 ------------------------------------------------------------------------------
+
+pub fn base64_encode(s: String) -> String {
+    let b64 = B64_CHARS
+    let n = s.len()
+    var out = String.with_capacity(((n + 2) / 3) * 4)
+    var i = 0
+    while i < n {
+        let b0 = s.byte(i)
+        let has1 = i + 1 < n
+        let has2 = i + 2 < n
+        let b1 = if has1 { s.byte(i + 1) } else { 0 }
+        let b2 = if has2 { s.byte(i + 2) } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(b64.byte((triple >> 18) & 63))
+        out.push_byte(b64.byte((triple >> 12) & 63))
+        if has1 {
+            out.push_byte(b64.byte((triple >> 6) & 63))
+        } else {
+            out.push_byte('=')
+        }
+        if has2 {
+            out.push_byte(b64.byte(triple & 63))
+        } else {
+            out.push_byte('=')
+        }
+        i += 3
+    }
+    out
+}
+
+fn b64_val(c: Int) -> Option<Int> {
+    if c >= 'A' && c <= 'Z' {
+        return Some(c - 'A')
+    }
+    if c >= 'a' && c <= 'z' {
+        return Some(c - 'a' + 26)
+    }
+    if c >= '0' && c <= '9' {
+        return Some(c - '0' + 52)
+    }
+    if c == '+' || c == '-' {
+        return Some(62)
+    }
+    if c == '/' || c == '_' {
+        return Some(63)
+    }
+    None
+}
+
+pub fn base64_decode(s: String) -> Result<String, String> {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return Ok("")
+    }
+    if trimmed.len() % 4 != 0 {
+        return Err("base64 length must be a multiple of 4")
+    }
+    var out = String.with_capacity((trimmed.len() / 4) * 3)
+    var i = 0
+    while i < trimmed.len() {
+        let c0 = trimmed.byte(i)
+        let c1 = trimmed.byte(i + 1)
+        let c2 = trimmed.byte(i + 2)
+        let c3 = trimmed.byte(i + 3)
+        let v0 = match b64_val(c0) {
+            Some(v) => v
+            None => return Err(f"invalid base64 character at {i}")
+        }
+        let v1 = match b64_val(c1) {
+            Some(v) => v
+            None => return Err(f"invalid base64 character at {i + 1}")
+        }
+        let pad2 = c2 == '='
+        let pad3 = c3 == '='
+        let v2 = if pad2 {
+            0
+        } else {
+            match b64_val(c2) {
+                Some(v) => v
+                None => return Err(f"invalid base64 character at {i + 2}")
+            }
+        }
+        let v3 = if pad3 {
+            0
+        } else {
+            match b64_val(c3) {
+                Some(v) => v
+                None => return Err(f"invalid base64 character at {i + 3}")
+            }
+        }
+        let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+        out.push_byte((triple >> 16) & 255)
+        if !pad2 {
+            out.push_byte((triple >> 8) & 255)
+        }
+        if !pad3 {
+            out.push_byte(triple & 255)
+        }
+        i += 4
+    }
+    Ok(out)
+}
+
+// ----- SHA-256 (FIPS 180-4) ----------------------------------------------------------------
+
+fn rotr32(x: UInt32, n: UInt32) -> UInt32 {
+    let shift: UInt32 = 32
+    (x >> n) | (x << (shift - n))
+}
+
+fn sha256_k() -> List<UInt32> {
+    [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ]
+}
+
+pub fn sha256_bytes(msg: List<UInt8>) -> List<UInt8> {
+    let k = sha256_k()
+    let orig_len = msg.len()
+    let bit_len = orig_len.to_uint64().wrapping_mul(8)
+    var data = msg.clone()
+    data.push(0x80)
+    while (data.len() % 64) != 56 {
+        data.push(0)
+    }
+    var shift = 56
+    while shift >= 0 {
+        let b = ((bit_len >> shift.to_uint64()) & 0xff).to_uint8()
+        data.push(b)
+        shift -= 8
+    }
+
+    var h0: UInt32 = 0x6a09e667
+    var h1: UInt32 = 0xbb67ae85
+    var h2: UInt32 = 0x3c6ef372
+    var h3: UInt32 = 0xa54ff53a
+    var h4: UInt32 = 0x510e527f
+    var h5: UInt32 = 0x9b05688c
+    var h6: UInt32 = 0x1f83d9ab
+    var h7: UInt32 = 0x5be0cd19
+
+    var w: List<UInt32> = List.filled(64, 0)
+    var chunk = 0
+    while chunk < data.len() {
+        for i in 0..16 {
+            let j = chunk + i * 4
+            let b0 = data[j].to_uint32() << 24
+            let b1 = data[j + 1].to_uint32() << 16
+            let b2 = data[j + 2].to_uint32() << 8
+            let b3 = data[j + 3].to_uint32()
+            w[i] = b0 | b1 | b2 | b3
+        }
+        for i in 16..64 {
+            let w15 = w[i - 15]
+            let w2 = w[i - 2]
+            let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> 3)
+            let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> 10)
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var f = h5
+        var g = h6
+        var h = h7
+        for i in 0..64 {
+            let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+            let ch = (e & f) ^ ((e ^ 0xffffffff) & g)
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k[i]).wrapping_add(w[i])
+            let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let temp2 = s0.wrapping_add(maj)
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(temp1)
+            d = c
+            c = b
+            b = a
+            a = temp1.wrapping_add(temp2)
+        }
+        h0 = h0.wrapping_add(a)
+        h1 = h1.wrapping_add(b)
+        h2 = h2.wrapping_add(c)
+        h3 = h3.wrapping_add(d)
+        h4 = h4.wrapping_add(e)
+        h5 = h5.wrapping_add(f)
+        h6 = h6.wrapping_add(g)
+        h7 = h7.wrapping_add(h)
+        chunk += 64
+    }
+
+    let words: List<UInt32> = [h0, h1, h2, h3, h4, h5, h6, h7]
+    var digest: List<UInt8> = List.with_capacity(32)
+    for i in 0..8 {
+        let wd = words[i]
+        digest.push(((wd >> 24) & 0xff).to_uint8())
+        digest.push(((wd >> 16) & 0xff).to_uint8())
+        digest.push(((wd >> 8) & 0xff).to_uint8())
+        digest.push((wd & 0xff).to_uint8())
+    }
+    digest
+}
+
+fn str_to_bytes(s: String) -> List<UInt8> {
+    var bs: List<UInt8> = List.with_capacity(s.len())
+    for i in 0..s.len() {
+        bs.push(s.byte(i).to_uint8())
+    }
+    bs
+}
+
+pub fn sha256(text: String) -> String {
+    hex_encode_bytes(sha256_bytes(str_to_bytes(text)))
+}
+
+pub fn hmac_sha256(key: String, msg: String) -> String {
+    var kbytes = str_to_bytes(key)
+    if kbytes.len() > 64 {
+        kbytes = sha256_bytes(kbytes)
+    }
+    while kbytes.len() < 64 {
+        kbytes.push(0)
+    }
+    var inner: List<UInt8> = List.with_capacity(64 + msg.len())
+    for i in 0..64 {
+        inner.push(kbytes[i] ^ 0x36)
+    }
+    for i in 0..msg.len() {
+        inner.push(msg.byte(i).to_uint8())
+    }
+    let inner_hash = sha256_bytes(inner)
+    var outer: List<UInt8> = List.with_capacity(96)
+    for i in 0..64 {
+        outer.push(kbytes[i] ^ 0x5c)
+    }
+    for i in 0..inner_hash.len() {
+        outer.push(inner_hash[i])
+    }
+    hex_encode_bytes(sha256_bytes(outer))
+}

@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.http: native HTTP/1.1 request/response parser, router, server and client.
+//
+//     import std.http
+//
+//     let req = http.parse_request("GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+//     let res = http.ok_json("{\"status\":\"ok\"}")
+//     let wire = res.serialize()
+
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: Map<String, String>,
+    pub body: String,
+}
+
+pub struct Response {
+    pub status: Int,
+    pub reason: String,
+    pub content_type: String,
+    pub headers: Map<String, String>,
+    pub body: String,
+}
+
+pub fn response(status: Int, own reason: String, own content_type: String, own body: String) -> Response {
+    Response {
+        status,
+        reason,
+        content_type,
+        headers: Map.new(),
+        body,
+    }
+}
+
+pub fn ok_text(own body: String) -> Response {
+    response(200, "OK", "text/plain; charset=utf-8", body)
+}
+
+pub fn ok_html(own body: String) -> Response {
+    response(200, "OK", "text/html; charset=utf-8", body)
+}
+
+pub fn ok_json(own body: String) -> Response {
+    response(200, "OK", "application/json; charset=utf-8", body)
+}
+
+pub fn ok_css(own body: String) -> Response {
+    response(200, "OK", "text/css; charset=utf-8", body)
+}
+
+pub fn not_found(own msg: String) -> Response {
+    response(404, "Not Found", "text/plain; charset=utf-8", msg)
+}
+
+pub fn bad_request(own msg: String) -> Response {
+    response(400, "Bad Request", "text/plain; charset=utf-8", msg)
+}
+
+impl Response {
+    pub fn with_header(mut self, own name: String, own value: String) {
+        self.headers[name] = value
+    }
+
+    pub fn serialize(self) -> String {
+        var out = String.with_capacity(self.body.len() + 192)
+        out.push(f"HTTP/1.1 {self.status} {self.reason}\r\n")
+        out.push(f"Content-Type: {self.content_type}\r\n")
+        out.push(f"Content-Length: {self.body.len()}\r\n")
+        out.push("Connection: close\r\n")
+        out.push("X-Powered-By: Lina-Sigra\r\n")
+        let ks = self.headers.keys()
+        for i in 0..ks.len() {
+            let k = ks[i].clone()
+            out.push(f"{k}: {self.headers[k]}\r\n")
+        }
+        out.push("\r\n")
+        out.push(self.body)
+        out
+    }
+}
+
+// Parse an HTTP/1.1 request from raw wire text.
+pub fn parse_request(raw: String) -> Result<Request, String> {
+    let split_idx = match raw.find("\r\n\r\n") {
+        Some(i) => i
+        None => raw.len()
+    }
+    let head = raw.slice(0, split_idx)
+    let body = if split_idx + 4 <= raw.len() {
+        raw.slice(split_idx + 4, raw.len())
+    } else {
+        ""
+    }
+    let lines = head.split("\r\n")
+    if lines.is_empty() || lines[0].is_empty() {
+        return Err("empty HTTP request")
+    }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2 {
+        return Err(f"malformed HTTP request line: {lines[0]}")
+    }
+    let method = parts[0].clone()
+    let target = parts[1].clone()
+    var path = target.clone()
+    var query = ""
+    match target.find("?") {
+        Some(q) => {
+            path = target.slice(0, q)
+            query = target.slice(q + 1, target.len())
+        }
+        None => {}
+    }
+    var headers: Map<String, String> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        match line.find(":") {
+            Some(c) => {
+                let k = line.slice(0, c).trim().to_lower()
+                let v = line.slice(c + 1, line.len()).trim()
+                headers[k] = v
+            }
+            None => {}
+        }
+    }
+    Ok(Request { method, path, query, headers, body })
+}
+
+// Parse an HTTP/1.1 response from raw wire text.
+pub fn parse_response(raw: String) -> Result<Response, String> {
+    let split_idx = match raw.find("\r\n\r\n") {
+        Some(i) => i
+        None => raw.len()
+    }
+    let head = raw.slice(0, split_idx)
+    let body = if split_idx + 4 <= raw.len() {
+        raw.slice(split_idx + 4, raw.len())
+    } else {
+        ""
+    }
+    let lines = head.split("\r\n")
+    if lines.is_empty() || lines[0].is_empty() {
+        return Err("empty HTTP response")
+    }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2 {
+        return Err(f"malformed HTTP status line: {lines[0]}")
+    }
+    let status = match parts[1].parse_int() {
+        Some(n) => n
+        None => return Err(f"invalid HTTP status code: {parts[1]}")
+    }
+    var reason = ""
+    if parts.len() >= 3 {
+        var rparts: List<String> = []
+        for i in 2..parts.len() {
+            rparts.push(parts[i].clone())
+        }
+        reason = rparts.join(" ")
+    }
+    var headers: Map<String, String> = Map.new()
+    var ct = "application/octet-stream"
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        match line.find(":") {
+            Some(c) => {
+                let k = line.slice(0, c).trim().to_lower()
+                let v = line.slice(c + 1, line.len()).trim()
+                if k == "content-type" {
+                    ct = v.clone()
+                }
+                headers[k] = v
+            }
+            None => {}
+        }
+    }
+    Ok(Response { status, reason, content_type: ct, headers, body })
+}
+
+// Serve `max_requests` HTTP/1.1 connections (0 = run forever) using pure handler `handle`.
+pub fn serve(host: String, port: Int, max_requests: Int, handle: fn(Request) -> Response) -> Result<(), String>
+    uses net
+{
+    let lfd = net_listen(host, port)?
+    var handled = 0
+    while max_requests == 0 || handled < max_requests {
+        let cfd = net_accept(lfd)?
+        let raw_res = net_read(cfd, 65536)
+        let res = match raw_res {
+            Ok(raw) => match parse_request(raw) {
+                Ok(req) => handle(req)
+                Err(e) => bad_request(e)
+            }
+            Err(e) => bad_request(e)
+        }
+        let wire = res.serialize()
+        let write_res = net_write(cfd, wire)
+        match write_res {
+            Ok(_) => {}
+            Err(_) => {}
+        }
+        net_close(cfd)
+        handled += 1
+    }
+    net_close(lfd)
+    Ok(())
+}
+
+// Perform a simple HTTP/1.1 GET request to `host:port/path`.
+pub fn get(host: String, port: Int, path: String) -> Result<Response, String>
+    uses net
+{
+    let fd = net_connect(host, port)?
+    let req = f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\nUser-Agent: Lina-Sigra/0.5\r\n\r\n"
+    match net_write(fd, req) {
+        Ok(_) => {}
+        Err(e) => {
+            net_close(fd)
+            return Err(e)
+        }
+    }
+    var full = String.with_capacity(1024)
+    while true {
+        match net_read(fd, 65536) {
+            Ok(chunk) => {
+                if chunk.is_empty() {
+                    break
+                }
+                full.push(chunk)
+            }
+            Err(e) => {
+                net_close(fd)
+                return Err(e)
+            }
+        }
+    }
+    net_close(fd)
+    parse_response(full)
+}

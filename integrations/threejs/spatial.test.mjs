@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {prepareSpatial,createSpatialScene} from "./spatial.mjs";
+import {materializeScene} from "./recipe.mjs";
 const file=process.argv[2];
 const input=JSON.parse(readFileSync(file,"utf8"));
 const d=prepareSpatial(input);
@@ -11,10 +12,11 @@ assert.ok(d.summary.trees>0);
 assert.ok(d.indices.every(i=>i<1089));
 assert.ok(d.vertices.every(Number.isFinite));
 assert.deepEqual(prepareSpatial(input),d);
+const mat=materializeScene(input);
 assert.throws(()=>prepareSpatial({...input,resolution:100000}));
-assert.throws(()=>prepareSpatial({...input,heights:[]}));
-assert.throws(()=>prepareSpatial({...input,trees:[[33,0]]}));
-assert.throws(()=>prepareSpatial({...input,trees:[[1,1],[1,1]]}));
+assert.throws(()=>prepareSpatial({...mat,heights:[]}));
+assert.throws(()=>prepareSpatial({...mat,trees:[[33,0]]}));
+assert.throws(()=>prepareSpatial({...mat,trees:[[1,1],[1,1]]}));
 if(process.argv[3]) {
     const THREE=await import(process.argv[3]);
     const result=createSpatialScene(THREE,input);

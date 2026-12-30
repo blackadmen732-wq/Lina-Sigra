@@ -201,6 +201,9 @@ pub enum Rvalue {
     /// Arithmetic and comparison on Int, Float and Bool; integer overflow and division by zero
     /// are checked and reported at the location.
     Bin(BinOp, TyId, Operand, Operand, Loc),
+    /// Proven non-overflowing signed 64-bit integer arithmetic (`add nsw` / `sub nsw` / `mul nsw`),
+    /// emitted only by the optimizer when static range analysis proves overflow is impossible.
+    UncheckedBin(BinOp, TyId, Operand, Operand),
     Un(UnOp, TyId, Operand, Loc),
     Struct(TyId, Vec<Operand>),
     Variant(TyId, u32, Vec<Operand>),
@@ -262,8 +265,16 @@ pub struct IrLocal {
 pub enum PassMode {
     /// The value itself (copied or moved into the callee).
     Value,
-    /// A pointer to the caller's value (`mut` parameters and borrowed non-Copy parameters).
+    /// A read-only pointer to the caller's value (borrowed non-Copy parameters).
     Ref,
+    /// An exclusive mutable pointer to the caller's value (`mut` parameters; guaranteed non-aliasing).
+    MutRef,
+}
+
+impl PassMode {
+    pub fn is_ref(self) -> bool {
+        matches!(self, PassMode::Ref | PassMode::MutRef)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +371,7 @@ fn rv_str(r: &Rvalue, f: &IrFunc, prog: &IrProgram) -> String {
     match r {
         Rvalue::Use(o) => op_str(o, f),
         Rvalue::Bin(op, t, a, b, _) => format!("{:?}<{}>({}, {})", op, prog.ty(*t).name, op_str(a, f), op_str(b, f)),
+        Rvalue::UncheckedBin(op, t, a, b) => format!("{:?}_unchecked<{}>({}, {})", op, prog.ty(*t).name, op_str(a, f), op_str(b, f)),
         Rvalue::Un(op, t, a, _) => format!("{:?}<{}>({})", op, prog.ty(*t).name, op_str(a, f)),
         Rvalue::Struct(t, xs) => format!("{} {{ {} }}", prog.ty(*t).name, ops(xs)),
         Rvalue::Variant(t, v, xs) => {
@@ -469,7 +481,14 @@ pub fn print(prog: &IrProgram) -> String {
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|(l, m)| format!("%{}: {}{}", l, if *m == PassMode::Ref { "&" } else { "" }, prog.ty(f.locals[*l as usize].ty).name))
+            .map(|(l, m)| {
+                let prefix = match m {
+                    PassMode::Value => "",
+                    PassMode::Ref => "&",
+                    PassMode::MutRef => "&mut ",
+                };
+                format!("%{}: {}{}", l, prefix, prog.ty(f.locals[*l as usize].ty).name)
+            })
             .collect();
         let _ = writeln!(out, "\nfn {}({}) -> {} {{", f.name, params.join(", "), prog.ty(f.ret).name);
         for (i, l) in f.locals.iter().enumerate() {

@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.path: pure POSIX-style file path manipulation.
+//
+//     import std.path
+//
+//     let p = path.join("/var/app", "config/site.json")
+//     let dir = path.dirname(p)          // "/var/app/config"
+//     let ext = path.extension(p)        // Some("json")
+
+pub fn is_absolute(p: String) -> Bool {
+    p.starts_with("/")
+}
+
+pub fn normalize(p: String) -> String {
+    if p.is_empty() {
+        return "."
+    }
+    let abs = p.starts_with("/")
+    let parts = p.split("/")
+    var stack: List<String> = []
+    for i in 0..parts.len() {
+        let seg = parts[i].clone()
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if !stack.is_empty() && stack[stack.len() - 1] != ".." {
+                stack.pop()
+            } else if !abs {
+                stack.push("..")
+            }
+        } else {
+            stack.push(seg)
+        }
+    }
+    let joined = stack.join("/")
+    if abs {
+        f"/{joined}"
+    } else if joined.is_empty() {
+        "."
+    } else {
+        joined
+    }
+}
+
+pub fn join(a: String, b: String) -> String {
+    if b.is_empty() {
+        return a.clone()
+    }
+    if b.starts_with("/") || a.is_empty() {
+        return b.clone()
+    }
+    if a.ends_with("/") {
+        return f"{a}{b}"
+    }
+    f"{a}/{b}"
+}
+
+pub fn basename(p: String) -> String {
+    var end = p.len()
+    while end > 1 && p.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == 0 {
+        return ""
+    }
+    let trimmed = p.slice(0, end)
+    match trimmed.rfind("/") {
+        Some(idx) => {
+            if idx + 1 >= trimmed.len() {
+                "/"
+            } else {
+                trimmed.slice(idx + 1, trimmed.len())
+            }
+        }
+        None => trimmed
+    }
+}
+
+pub fn dirname(p: String) -> String {
+    var end = p.len()
+    while end > 1 && p.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == 0 {
+        return "."
+    }
+    let trimmed = p.slice(0, end)
+    match trimmed.rfind("/") {
+        Some(idx) => {
+            if idx == 0 {
+                "/"
+            } else {
+                trimmed.slice(0, idx)
+            }
+        }
+        None => "."
+    }
+}
+
+pub fn extension(p: String) -> Option<String> {
+    let base = basename(p)
+    match base.rfind(".") {
+        Some(idx) => {
+            if idx == 0 || idx + 1 >= base.len() {
+                None
+            } else {
+                Some(base.slice(idx + 1, base.len()))
+            }
+        }
+        None => None
+    }
+}
+
+pub fn stem(p: String) -> String {
+    let base = basename(p)
+    match base.rfind(".") {
+        Some(idx) => {
+            if idx == 0 {
+                base
+            } else {
+                base.slice(0, idx)
+            }
+        }
+        None => base
+    }
+}
+
+pub fn with_extension(p: String, ext: String) -> String {
+    let dir = dirname(p)
+    let st = stem(p)
+    let name = if ext.is_empty() { st } else { f"{st}.{ext}" }
+    if dir == "." && !p.starts_with("./") && !p.starts_with("/") {
+        return name
+    }
+    join(dir, name)
+}

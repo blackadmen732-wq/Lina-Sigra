@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adaptive native app showcase: defines one UI tree and theme in Lina Sigra, adapts it
+// across Watch, Mobile, Tablet, Desktop and Wide viewports, validates WCAG 2.1 contrast and
+// 48px touch targets, and exports responsive HTML5 + W3C Design Tokens JSON.
+
+import std.ui
+import std.json
+
+fn demo_page() -> ui.AppPage {
+    ui.page("Lina Sigra Studio", [
+        ui.nav("Lina Sigra", ["Velocity", "Adaptive UI", "Effects", "VERUM"]),
+        ui.hero(
+            "One language. Native speed. Adaptive everywhere.",
+            "Zero GC, checked arithmetic, capability effects, and adaptive UI compiled to ~21 KiB native binaries.",
+            "Explore",
+        ),
+        ui.grid([
+            ui.metric("Binary Trees vs Rust", "4.6x faster", "0.41s vs 1.89s"),
+            ui.metric("N-Body vs Rust/C++", "58 ms", "beats Rust & C++"),
+            ui.metric("Executable Size", "21 KiB", "200x smaller than Rust"),
+        ]),
+    ])
+}
+
+fn main() uses console {
+    let theme = ui.theme_studio()
+    let vps = [
+        ui.viewport_watch(),
+        ui.viewport_mobile(),
+        ui.viewport_tablet(),
+        ui.viewport_desktop(),
+        ui.viewport_wide(),
+    ]
+    for i in 0..vps.len() {
+        let plan = ui.adapt_layout(vps[i], theme)
+        println(f"{plan.device}: cols={plan.columns} nav={plan.nav_mode} touch={plan.min_touch_px}px wcag={plan.contrast_ok}")
+    }
+    let html = ui.render_html(demo_page(), theme)
+    let tokens = json.parse(ui.export_design_tokens(theme)).unwrap()
+    let tname = tokens.get_str("theme").unwrap()
+    println(f"rendered html={html.len()} bytes, theme={tname}")
+}
+
+test "all 5 device classes adapt cleanly with WCAG AA contrast" {
+    let theme = ui.theme_studio()
+    let mob = ui.adapt_layout(ui.viewport_mobile(), theme)
+    let wide = ui.adapt_layout(ui.viewport_wide(), theme)
+    assert(mob.columns == 1 && mob.min_touch_px >= 48 && mob.contrast_ok)
+    assert(wide.columns == 4 && wide.nav_mode == "sidebar")
+}

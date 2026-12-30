@@ -413,6 +413,10 @@ pub fn find(start: &Path) -> Option<PathBuf> {
 
 /// Create a new project in `dir`: `sigra.toml`, `src/main.sg` and a `.gitignore`.
 pub fn create(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    create_with_template(dir, "cli")
+}
+
+pub fn create_with_template(dir: &Path, template: &str) -> Result<Vec<PathBuf>, String> {
     let name = dir.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("`{}` has no name to give the project", dir.display()))?;
     if !name.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err(format!("`{}` is not a project name: use letters, digits, `_` and `-`, starting with a letter", name));
@@ -420,10 +424,58 @@ pub fn create(dir: &Path) -> Result<Vec<PathBuf>, String> {
     if dir.join(FILE).exists() {
         return Err(format!("{} already has a {}", dir.display(), FILE));
     }
+    let (allow, main_file, main_src) = match template {
+        "cli" => (
+            "[]",
+            "src/main.sg",
+            "fn greeting(name: String) -> String {\n    f\"Hello, {name}!\"\n}\n\nfn main() uses console {\n    println(greeting(\"Sigra\"))\n}\n\ntest \"a greeting names the person\" {\n    assert(greeting(\"Ada\") == \"Hello, Ada!\")\n}\n".to_string(),
+        ),
+        "web" => (
+            "[\"net\"]",
+            "src/main.sg",
+            format!(
+                "import std.ui\nimport std.http\n\nfn build_page() -> ui.AppPage {{\n    ui.page(\"{name}\", [\n        ui.nav(\"{name}\", [\"Overview\", \"Tokens\", \"API\"]),\n        ui.hero(\n            \"{name} — Adaptive Native App\",\n            \"Built in Lina Sigra. Adapts across watch, mobile, tablet, desktop and wide screens.\",\n            \"Inspect Tokens\",\n        ),\n        ui.grid([\n            ui.metric(\"Binary Size\", \"~24 KiB\", \"zero runtime bloat\"),\n            ui.metric(\"Memory\", \"Zero GC\", \"valgrind clean\"),\n            ui.metric(\"Touch Target\", \"48 px\", \"WCAG AA verified\"),\n        ]),\n    ])\n}}\n\nfn route(req: http.Request) -> http.Response {{\n    let theme = ui.theme_studio()\n    if req.path == \"/tokens.json\" {{\n        return http.ok_json(ui.export_design_tokens(theme))\n    }}\n    if req.path == \"/health\" {{\n        return http.ok_json(\"{{\\\"status\\\":\\\"ok\\\"}}\")\n    }}\n    http.ok_html(ui.render_html(build_page(), theme))\n}}\n\nfn main() uses console, net {{\n    println(\"Serving {name} on http://127.0.0.1:8080\")\n    match http.serve(\"127.0.0.1\", 8080, 0, route) {{\n        Ok(_) => {{}}\n        Err(e) => eprintln(f\"server error: {{e}}\")\n    }}\n}}\n\ntest \"adaptive layout enforces mobile touch targets and WCAG AA\" {{\n    let theme = ui.theme_studio()\n    let mob = ui.adapt_layout(ui.viewport_mobile(), theme)\n    let desk = ui.adapt_layout(ui.viewport_desktop(), theme)\n    assert(mob.columns == 1)\n    assert(mob.min_touch_px >= 48)\n    assert(mob.contrast_ok)\n    assert(desk.columns == 3)\n    let html = ui.render_html(build_page(), theme)\n    assert(html.contains(\"<!doctype html>\"))\n}}\n",
+                name = name
+            ),
+        ),
+        "api" => (
+            "[\"net\"]",
+            "src/main.sg",
+            format!(
+                "import std.http\nimport std.json\nimport std.crypto\n\nfn handle(req: http.Request) -> http.Response {{\n    if req.path == \"/health\" {{\n        return http.ok_json(\"{{\\\"service\\\":\\\"{name}\\\",\\\"ok\\\":true}}\")\n    }}\n    if req.path == \"/hash\" {{\n        let digest = crypto.sha256(req.query)\n        var m: Map<String, json.Json> = Map.new()\n        m[\"input\"] = json.str(req.query.clone())\n        m[\"sha256\"] = json.str(digest)\n        return http.ok_json(json.object(m).stringify())\n    }}\n    http.not_found(f\"unknown route: {{req.path}}\")\n}}\n\nfn main() uses console, net {{\n    println(\"{name} API listening on http://127.0.0.1:8081\")\n    match http.serve(\"127.0.0.1\", 8081, 0, handle) {{\n        Ok(_) => {{}}\n        Err(e) => eprintln(f\"api error: {{e}}\")\n    }}\n}}\n\ntest \"health endpoint returns valid json\" {{\n    let req = http.parse_request(\"GET /health HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\").unwrap()\n    let res = handle(req)\n    assert(res.status == 200)\n    let doc = json.parse(res.body).unwrap()\n    assert(doc.get_bool(\"ok\") == Some(true))\n}}\n",
+                name = name
+            ),
+        ),
+        "lib" => (
+            "[]",
+            "src/lib.sg",
+            format!(
+                "// {name} library module\npub fn add(a: Int, b: Int) -> Int {{\n    a + b\n}}\n\ntest \"add sums integers\" {{\n    assert(add(2, 3) == 5)\n}}\n",
+                name = name
+            ),
+        ),
+        "spatial" => (
+            "[]",
+            "src/main.sg",
+            format!(
+                "import std.math\nimport std.json\n\nfn scene_summary() -> String {{\n    let origin = math.vec3(0.0, 1.5, 4.0)\n    let dir = math.vec3(0.0, -0.3, -1.0).normalize()\n    var m: Map<String, json.Json> = Map.new()\n    m[\"project\"] = json.str(\"{name}\")\n    m[\"cam_z\"] = json.float(origin.z)\n    m[\"dir_len\"] = json.float(dir.length())\n    json.object(m).pretty()\n}}\n\nfn main() uses console {{\n    println(scene_summary())\n}}\n\ntest \"camera direction is normalized\" {{\n    let d = math.vec3(3.0, 4.0, 0.0).normalize()\n    assert(math.approx_eq(d.length(), 1.0, 1e-9))\n}}\n",
+                name = name
+            ),
+        ),
+        other => {
+            return Err(format!("unknown template `{}` (expected cli, web, api, lib, or spatial)", other));
+        }
+    };
     std::fs::create_dir_all(dir.join("src")).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let files = [
-        (dir.join(FILE), format!("[package]\nname = \"{}\"\nversion = \"0.1.0\"\nmain = \"src/main.sg\"\n\n[build]\noutput = \"build/{}\"\n\n[run]\nallow = []\n", name, name)),
-        (dir.join("src/main.sg"), "fn greeting(name: String) -> String {\n    f\"Hello, {name}!\"\n}\n\nfn main() uses console {\n    println(greeting(\"Sigra\"))\n}\n\ntest \"a greeting names the person\" {\n    assert(greeting(\"Ada\") == \"Hello, Ada!\")\n}\n".to_string()),
+        (
+            dir.join(FILE),
+            format!(
+                "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nmain = \"{}\"\n\n[build]\noutput = \"build/{}\"\n\n[run]\nallow = {}\n",
+                name, main_file, name, allow
+            ),
+        ),
+        (dir.join(main_file), main_src),
         (dir.join(".gitignore"), "/build/\n/.sigra/\n".to_string()),
     ];
     let mut made = Vec::new();

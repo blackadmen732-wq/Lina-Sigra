@@ -76,11 +76,15 @@ usage:
   sigra task check [--json] [--task PATH] DONE (exit 0), CONTINUE (1) or STOP (3), with the
                                           reasons; each check with new code is an attempt
   sigra task show [--json] [--task PATH]  the task and its attempts
-  sigra new PATH                          start a project: sigra.toml, src/main.sg, .gitignore
+  sigra new PATH [--template cli|web|api|lib|spatial]
+                                          start a project from a template (default: cli)
   sigra add NAME --path DIR | --git URL [--tag T | --branch B | --rev R]
                                           add a dependency to sigra.toml and fetch it
   sigra fetch [--update]                  fetch the git dependencies and pin them in
                                           sigra.lock; --update looks the references up again
+  sigra doc [--out PATH] FILE.sg          generate Markdown API docs (types, functions, effects, contracts)
+  sigra repl                              interactive native-compiled Sigra playground
+  sigra doctor                            check compiler, backend, tools, cache and stdlib health
   sigra fmt [--check | --stdout] PATH...   lay out source files the one canonical way (a
                                           directory means every .sg file in it); --check
                                           changes nothing and exits 1 if a file would change
@@ -144,6 +148,9 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("fix") => cmd_fix(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("new") => cmd_new(&args[1..]),
+        Some("doc") => cmd_doc(&args[1..]),
+        Some("doctor") => cmd_doctor(&args[1..]),
+        Some("repl") => cmd_repl(&args[1..]),
         Some("fetch") => cmd_fetch(&args[1..]),
         Some("add") => cmd_add(&args[1..]),
         Some("repair") => cmd_repair(&args[1..]),
@@ -633,11 +640,38 @@ fn relative(to: &Path, from: &Path) -> PathBuf {
 }
 
 fn cmd_new(args: &[String]) -> i32 {
-    let [dir] = args else {
-        eprintln!("usage: sigra new PATH");
+    let mut dir: Option<String> = None;
+    let mut template = "cli".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--template" | "-t" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("sigra new: --template needs a value (cli, web, api, lib, spatial)");
+                    return 2;
+                }
+                template = args[i].clone();
+            }
+            s if s.starts_with('-') => {
+                eprintln!("sigra new: unknown option `{}`\nusage: sigra new PATH [--template cli|web|api|lib|spatial]", s);
+                return 2;
+            }
+            s => {
+                if dir.is_some() {
+                    eprintln!("usage: sigra new PATH [--template cli|web|api|lib|spatial]");
+                    return 2;
+                }
+                dir = Some(s.to_string());
+            }
+        }
+        i += 1;
+    }
+    let Some(dir) = dir else {
+        eprintln!("usage: sigra new PATH [--template cli|web|api|lib|spatial]");
         return 2;
     };
-    match crate::project::create(Path::new(dir)) {
+    match crate::project::create_with_template(Path::new(&dir), &template) {
         Ok(made) => {
             for f in &made {
                 eprintln!("sigra: created {}", f.display());
@@ -650,6 +684,281 @@ fn cmd_new(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// `sigra doctor`: check compiler, backend toolchain, optional tools, cache and stdlib modules.
+fn cmd_doctor(_args: &[String]) -> i32 {
+    fn probe(cmd: &str, flag: &str) -> String {
+        match std::process::Command::new(cmd).arg(flag).output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let alt = String::from_utf8_lossy(&out.stderr);
+                let line = text.lines().chain(alt.lines()).find(|l| !l.trim().is_empty()).unwrap_or("ok");
+                line.trim().to_string()
+            }
+            Err(_) => "not found".to_string(),
+        }
+    }
+    let cc = toolchain::cc();
+    let cc_ver = probe(&cc, "--version");
+    let cc_ok = cc_ver != "not found";
+    println!("Lina Sigra {} — environment doctor", VERSION);
+    println!("  backend ({}): {}", cc, cc_ver);
+    println!("  runtime:     {}", match toolchain::runtime_object() {
+        Ok(p) => format!("ready ({})", p.display()),
+        Err(e) => format!("error ({})", e),
+    });
+    println!("  valgrind:    {}", probe("valgrind", "--version"));
+    println!("  z3 (verum):  {}", probe("z3", "--version"));
+    println!("  node:        {}", probe("node", "--version"));
+    let mods: Vec<&str> = crate::semantic::collect::STD_MODULES.iter().map(|(n, _)| *n).collect();
+    println!("  stdlib:      prelude + std.{{{}}}", mods.join(", "));
+    println!("  templates:   cli, web (adaptive UI), api, lib, spatial");
+    if cc_ok { 0 } else { 1 }
+}
+
+/// `sigra doc [--out PATH] FILE.sg`: generate Markdown API documentation from the checked AST.
+fn cmd_doc(args: &[String]) -> i32 {
+    let mut out_path: Option<PathBuf> = None;
+    let mut file: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" | "-o" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("sigra doc: --out needs a path");
+                    return 2;
+                }
+                out_path = Some(PathBuf::from(&args[i]));
+            }
+            s if s.starts_with('-') => {
+                eprintln!("sigra doc: unknown option `{}`", s);
+                return 2;
+            }
+            s => file = Some(PathBuf::from(s)),
+        }
+        i += 1;
+    }
+    let (path, _) = match entry_file("doc", file) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let mut diags = Diags::default();
+    let mut loader = FsLoader;
+    let prog = match crate::semantic::analyze_as(&path, &mut loader, &mut diags, false) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("sigra doc: {}", e);
+            return 2;
+        }
+    };
+    use std::fmt::Write as _;
+    let mut md = String::new();
+    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
+    let _ = writeln!(md, "# API Reference: `{}`\n", title);
+    let _ = writeln!(md, "Generated by `sigra doc` (Lina Sigra {}).\n", VERSION);
+
+    let mut has_types = false;
+    for a in &prog.adts {
+        if prog.module(a.module).is_library() {
+            continue;
+        }
+        if !has_types {
+            let _ = writeln!(md, "## Types\n");
+            has_types = true;
+        }
+        let g = &a.generics;
+        let vis = if a.is_pub { "pub " } else { "" };
+        match &a.kind {
+            crate::semantic::types::AdtKind::Struct(fields) => {
+                let _ = writeln!(md, "### `{}struct {}`\n", vis, a.name);
+                if !fields.is_empty() {
+                    let _ = writeln!(md, "| Field | Type | Visibility |\n|---|---|---|");
+                    for f in fields {
+                        let _ = writeln!(md, "| `{}` | `{}` | {} |", f.name, prog.display(&f.ty, g), if f.is_pub { "pub" } else { "private" });
+                    }
+                    let _ = writeln!(md);
+                }
+            }
+            crate::semantic::types::AdtKind::Enum(vs) => {
+                let _ = writeln!(md, "### `{}enum {}`\n", vis, a.name);
+                for v in vs {
+                    if v.fields.is_empty() {
+                        let _ = writeln!(md, "- `{}`", v.name);
+                    } else {
+                        let fs: Vec<String> = v.fields.iter().map(|t| prog.display(t, g)).collect();
+                        let _ = writeln!(md, "- `{}({})`", v.name, fs.join(", "));
+                    }
+                }
+                let _ = writeln!(md);
+            }
+        }
+    }
+
+    let mut has_fns = false;
+    for f in &prog.fns {
+        if !f.is_user() || prog.module(f.module).is_library() || f.is_test {
+            continue;
+        }
+        if !has_fns {
+            let _ = writeln!(md, "## Functions\n");
+            has_fns = true;
+        }
+        let vis = if f.is_pub { "pub " } else { "" };
+        let g = &f.generics;
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| {
+                let m = match p.mode {
+                    crate::frontend::ast::ParamMode::Borrow => "",
+                    crate::frontend::ast::ParamMode::Mut => "mut ",
+                    crate::frontend::ast::ParamMode::Own => "own ",
+                };
+                format!("{}{}: {}", m, p.name, prog.display(&p.ty, g))
+            })
+            .collect();
+        let ret = prog.display(&f.ret, g);
+        let eff = if f.effects.is_empty() {
+            String::new()
+        } else {
+            format!(" uses {}", f.effects.join(", "))
+        };
+        let _ = writeln!(md, "- `{}fn {}({}) -> {}{}`", vis, f.name, params.join(", "), ret, eff);
+    }
+
+    if let Some(out) = out_path {
+        if let Err(e) = std::fs::write(&out, &md) {
+            eprintln!("sigra doc: cannot write {}: {}", out.display(), e);
+            return 2;
+        }
+        eprintln!("sigra: wrote {}", out.display());
+    } else {
+        print!("{}", md);
+    }
+    0
+}
+
+/// `sigra repl`: interactive native-compiled Sigra playground.
+fn cmd_repl(_args: &[String]) -> i32 {
+    use std::io::{self, BufRead, Write};
+    println!("Lina Sigra {} REPL — native compiled (:help, :reset, :quit)", VERSION);
+    let mut imports: Vec<String> = Vec::new();
+    let mut defs: Vec<String> = Vec::new();
+    let mut stmts: Vec<String> = Vec::new();
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    let tmp_dir = std::env::temp_dir().join(format!("sigra-repl-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let src_path = tmp_dir.join("repl.sg");
+    let exe_path = tmp_dir.join("repl_bin");
+
+    loop {
+        print!("sigra> ");
+        let _ = io::stdout().flush();
+        let Some(Ok(raw)) = lines.next() else {
+            break;
+        };
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match line {
+            ":quit" | ":q" | "exit" => break,
+            ":reset" => {
+                imports.clear();
+                defs.clear();
+                stmts.clear();
+                println!("(session reset)");
+                continue;
+            }
+            ":help" | ":h" => {
+                println!("Enter any Sigra expression, let/var binding, import, or fn/struct/enum definition.");
+                println!("Commands: :help, :reset, :quit");
+                continue;
+            }
+            _ => {}
+        }
+        let is_import = line.starts_with("import ");
+        let is_def = line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("struct ") || line.starts_with("enum ") || line.starts_with("const ");
+        let is_stmt = line.starts_with("let ") || line.starts_with("var ") || line.starts_with("println(") || line.starts_with("print(") || line.starts_with("for ") || line.starts_with("while ");
+
+        let mut trial_imports = imports.clone();
+        let mut trial_defs = defs.clone();
+        let mut trial_stmts = stmts.clone();
+        if is_import {
+            trial_imports.push(line.to_string());
+        } else if is_def {
+            trial_defs.push(line.to_string());
+        } else if is_stmt {
+            trial_stmts.push(line.to_string());
+        } else {
+            trial_stmts.push(format!("println({})", line));
+        }
+
+        let mut program = String::new();
+        for im in &trial_imports {
+            program.push_str(im);
+            program.push('\n');
+        }
+        for d in &trial_defs {
+            program.push_str(d);
+            program.push('\n');
+        }
+        program.push_str("fn main() uses console, clock, env, fs.read {\n");
+        for st in &trial_stmts {
+            program.push_str("    ");
+            program.push_str(st);
+            program.push('\n');
+        }
+        program.push_str("}\n");
+
+        if std::fs::write(&src_path, &program).is_err() {
+            eprintln!("repl: failed to write scratch file");
+            continue;
+        }
+        let mut diags = Diags::default();
+        let mut loader = FsLoader;
+        let Ok(prog) = analyze(&src_path, &mut loader, &mut diags) else {
+            eprintln!("repl: analysis failed");
+            continue;
+        };
+        if diags.has_errors() {
+            for d in &diags.list {
+                eprintln!("{}", crate::diag::render(&prog.sources, d));
+            }
+            continue;
+        }
+        let mut ir = crate::ir::lower::lower_program(&prog);
+        crate::optimizer::optimize(&mut ir);
+        let ll = llvm::emit(&ir);
+        if let Err(e) = toolchain::link(&ll, &exe_path, toolchain::OptLevel::Debug, &[]) {
+            eprintln!("repl build error: {}", e);
+            continue;
+        }
+        match std::process::Command::new(&exe_path).output() {
+            Ok(out) => {
+                if !out.stdout.is_empty() {
+                    print!("{}", String::from_utf8_lossy(&out.stdout));
+                }
+                if !out.stderr.is_empty() {
+                    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                }
+                // Persist imports, defs, and bindings; don't re-run one-off prints next turn.
+                if is_import {
+                    imports = trial_imports;
+                } else if is_def {
+                    defs = trial_defs;
+                } else if line.starts_with("let ") || line.starts_with("var ") {
+                    stmts = trial_stmts;
+                }
+            }
+            Err(e) => eprintln!("repl exec error: {}", e),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    0
 }
 
 struct Opts {

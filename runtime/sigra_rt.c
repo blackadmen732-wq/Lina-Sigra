@@ -8,13 +8,17 @@
 // Panics print a message with the Sigra source location and exit with status 101.
 // Generated code calls these functions with pointers and scalars only.
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <math.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -93,6 +97,110 @@ void *sg_alloc(int64_t size) {
 }
 
 void sg_free(void *p) { free(p); }
+
+// ----- O(1) size-classed slab pool for recursive boxes & small strings ---------------------
+// Size classes: 16, 24, 32, 48, 64, 96, 128, 256 bytes.
+// Exposed globals `sg_slab_heads` and `sg_slab_live` let generated LLVM IR pop/push inline in
+// 3 instructions with zero function call overhead. On normal process exit, every class whose
+// live count returned to 0 frees all its 64 KiB backing slabs so valgrind sees zero leaks; any
+// class with a real leak (live > 0) stays unfreed so valgrind still detects leaks.
+#define SG_SLAB_CLASSES 8
+#define SG_SLAB_CHUNK_BYTES (64 * 1024)
+
+static const int64_t SG_SLAB_SIZES[SG_SLAB_CLASSES] = {16, 24, 32, 48, 64, 96, 128, 256};
+
+typedef struct sg_slab_chunk {
+    struct sg_slab_chunk *next;
+} sg_slab_chunk;
+
+void *sg_slab_heads[SG_SLAB_CLASSES] = {0};
+int64_t sg_slab_live[SG_SLAB_CLASSES] = {0};
+static sg_slab_chunk *sg_slab_chunks[SG_SLAB_CLASSES] = {0};
+static int sg_slab_atexit_registered = 0;
+
+static void sg_slab_cleanup(void) {
+    for (int c = 0; c < SG_SLAB_CLASSES; c++) {
+        if (sg_slab_live[c] != 0) continue; // preserve real leaks for valgrind
+        sg_slab_chunk *ch = sg_slab_chunks[c];
+        while (ch) {
+            sg_slab_chunk *next = ch->next;
+            free(ch);
+            ch = next;
+        }
+        sg_slab_chunks[c] = NULL;
+        sg_slab_heads[c] = NULL;
+    }
+}
+
+void *sg_slab_refill(int32_t cls) {
+    if (!sg_slab_atexit_registered) {
+        sg_slab_atexit_registered = 1;
+        atexit(sg_slab_cleanup);
+    }
+    int64_t sz = SG_SLAB_SIZES[cls];
+    size_t hdr = 16; // 16-byte aligned chunk header
+    int64_t count = (SG_SLAB_CHUNK_BYTES - (int64_t)hdr) / sz;
+    uint8_t *raw = (uint8_t *)malloc(SG_SLAB_CHUNK_BYTES);
+    if (!raw) out_of_memory();
+    sg_slab_chunk *ch = (sg_slab_chunk *)raw;
+    ch->next = sg_slab_chunks[cls];
+    sg_slab_chunks[cls] = ch;
+    uint8_t *base = raw + hdr;
+    // Link slots 1..count-1 onto the freelist and return slot 0 directly.
+    void *head = sg_slab_heads[cls];
+    for (int64_t i = count - 1; i >= 1; i--) {
+        void *slot = base + i * sz;
+        *(void **)slot = head;
+        head = slot;
+    }
+    sg_slab_heads[cls] = head;
+    sg_slab_live[cls]++;
+    return base;
+}
+
+static inline int32_t sg_slab_class_for(int64_t sz) {
+    if (sz <= 16) return 0;
+    if (sz <= 24) return 1;
+    if (sz <= 32) return 2;
+    if (sz <= 48) return 3;
+    if (sz <= 64) return 4;
+    if (sz <= 96) return 5;
+    if (sz <= 128) return 6;
+    if (sz <= 256) return 7;
+    return -1;
+}
+
+static inline void *sg_slab_alloc_small(int32_t cls) {
+    void *p = sg_slab_heads[cls];
+    if (__builtin_expect(p != NULL, 1)) {
+        sg_slab_heads[cls] = *(void **)p;
+        sg_slab_live[cls]++;
+        return p;
+    }
+    return sg_slab_refill(cls);
+}
+
+static inline void sg_slab_free_small(void *p, int32_t cls) {
+    *(void **)p = sg_slab_heads[cls];
+    sg_slab_heads[cls] = p;
+    sg_slab_live[cls]--;
+}
+
+void *sg_box_alloc(int64_t size) {
+    int32_t cls = sg_slab_class_for(size);
+    if (cls >= 0) return sg_slab_alloc_small(cls);
+    return sg_alloc(size);
+}
+
+void sg_box_free(void *p, int64_t size) {
+    if (!p) return;
+    int32_t cls = sg_slab_class_for(size);
+    if (cls >= 0) {
+        sg_slab_free_small(p, cls);
+        return;
+    }
+    free(p);
+}
 
 static void *grow(void *p, int64_t size) {
     void *q = realloc(p, size > 0 ? (size_t)size : 1);
@@ -201,9 +309,23 @@ int64_t sg_num_pow(int64_t base, int64_t exp, int32_t kind, const char *file, in
 
 // ----- strings -----------------------------------------------------------------------------
 
+// Strings use `cap == 0` for static literals, `cap > 0` for malloc-owned buffers, and
+// `cap < 0` for O(1) slab-backed small strings (slab class = `-cap - 1`).
 static void str_reserve(sg_str *s, int64_t extra) {
     int64_t need = s->len + extra;
     if (s->cap > 0 && need <= s->cap) return;
+    if (s->cap < 0) {
+        int32_t old_cls = (int32_t)(-s->cap - 1);
+        if (need <= SG_SLAB_SIZES[old_cls]) return;
+        int64_t cap = SG_SLAB_SIZES[old_cls] * 2;
+        while (cap < need) cap *= 2;
+        uint8_t *p = sg_alloc(cap);
+        if (s->len) memcpy(p, s->ptr, (size_t)s->len);
+        sg_slab_free_small(s->ptr, old_cls);
+        s->ptr = p;
+        s->cap = cap;
+        return;
+    }
     int64_t cap = s->cap > 0 ? s->cap : 16;
     while (cap < need) cap *= 2;
     if (s->cap > 0) {
@@ -217,10 +339,33 @@ static void str_reserve(sg_str *s, int64_t extra) {
 }
 
 void sg_str_drop(sg_str *s) {
-    if (s->cap > 0) free(s->ptr);
+    if (s->cap > 0) {
+        free(s->ptr);
+    } else if (s->cap < 0) {
+        sg_slab_free_small(s->ptr, (int32_t)(-s->cap - 1));
+    }
     s->ptr = NULL;
     s->len = 0;
     s->cap = 0;
+}
+
+static inline void str_alloc_owned(sg_str *out, int64_t n) {
+    if (n <= 0) {
+        out->ptr = NULL;
+        out->len = 0;
+        out->cap = 0;
+        return;
+    }
+    if (n <= 64) {
+        int32_t cls = sg_slab_class_for(n);
+        out->ptr = (uint8_t *)sg_slab_alloc_small(cls);
+        out->len = n;
+        out->cap = -(int64_t)(cls + 1);
+        return;
+    }
+    out->ptr = (uint8_t *)sg_alloc(n);
+    out->len = n;
+    out->cap = n;
 }
 
 void sg_str_clone(sg_str *d, const sg_str *s) {
@@ -228,10 +373,8 @@ void sg_str_clone(sg_str *d, const sg_str *s) {
         *d = *s;
         return;
     }
-    d->ptr = sg_alloc(s->len);
+    str_alloc_owned(d, s->len);
     if (s->len) memcpy(d->ptr, s->ptr, (size_t)s->len);
-    d->len = s->len;
-    d->cap = s->len > 0 ? s->len : 1;
 }
 
 void sg_str_append_raw(sg_str *s, const char *p, int64_t n) {
@@ -257,10 +400,10 @@ void sg_str_append(sg_str *s, const sg_str *t) {
 
 void sg_str_concat(sg_str *out, const sg_str *a, const sg_str *b) {
     int64_t n = a->len + b->len;
-    sg_str r = {sg_alloc(n), 0, n > 0 ? n : 1};
+    sg_str r;
+    str_alloc_owned(&r, n);
     if (a->len) memcpy(r.ptr, a->ptr, (size_t)a->len);
     if (b->len) memcpy(r.ptr + a->len, b->ptr, (size_t)b->len);
-    r.len = n;
     *out = r;
 }
 
@@ -280,14 +423,10 @@ int64_t sg_str_byte(const sg_str *s, int64_t i, const char *file, int32_t line, 
     return s->ptr[i];
 }
 
-static void str_from(sg_str *out, const uint8_t *p, int64_t n) {
-    sg_str r = {NULL, 0, 0};
-    if (n > 0) {
-        r.ptr = sg_alloc(n);
-        memcpy(r.ptr, p, (size_t)n);
-        r.len = n;
-        r.cap = n;
-    }
+static inline void str_from(sg_str *out, const uint8_t *p, int64_t n) {
+    sg_str r;
+    str_alloc_owned(&r, n);
+    if (n > 0) memcpy(r.ptr, p, (size_t)n);
     *out = r;
 }
 
@@ -302,8 +441,20 @@ void sg_str_slice(sg_str *out, const sg_str *s, int64_t a, int64_t b, const char
 
 static int64_t find_from(const sg_str *s, const sg_str *t, int64_t from) {
     if (t->len == 0) return from <= s->len ? from : -1;
-    for (int64_t i = from; i + t->len <= s->len; i++) {
-        if (s->ptr[i] == t->ptr[0] && memcmp(s->ptr + i, t->ptr, (size_t)t->len) == 0) return i;
+    if (from + t->len > s->len) return -1;
+    if (t->len == 1) {
+        const uint8_t *hit = (const uint8_t *)memchr(s->ptr + from, t->ptr[0], (size_t)(s->len - from));
+        return hit ? (int64_t)(hit - s->ptr) : -1;
+    }
+    const uint8_t first = t->ptr[0];
+    int64_t limit = s->len - t->len;
+    const uint8_t *cur = s->ptr + from;
+    const uint8_t *end = s->ptr + limit + 1;
+    while (cur < end) {
+        const uint8_t *hit = (const uint8_t *)memchr(cur, first, (size_t)(end - cur));
+        if (!hit) return -1;
+        if (memcmp(hit, t->ptr, (size_t)t->len) == 0) return (int64_t)(hit - s->ptr);
+        cur = hit + 1;
     }
     return -1;
 }
@@ -319,8 +470,8 @@ int8_t sg_str_ends_with(const sg_str *s, const sg_str *t) {
 
 void sg_list_reserve(sg_list *l, int64_t extra, int64_t esize);
 
-static void list_push_str(sg_list *l, const uint8_t *p, int64_t n) {
-    sg_list_reserve(l, 1, (int64_t)sizeof(sg_str));
+static inline void list_push_str(sg_list *l, const uint8_t *p, int64_t n) {
+    if (__builtin_expect(l->len == l->cap, 0)) sg_list_reserve(l, 1, (int64_t)sizeof(sg_str));
     str_from((sg_str *)(l->ptr) + l->len, p, n);
     l->len++;
 }
@@ -328,7 +479,34 @@ static void list_push_str(sg_list *l, const uint8_t *p, int64_t n) {
 void sg_str_split(sg_list *out, const sg_str *s, const sg_str *sep) {
     sg_list r = {NULL, 0, 0};
     if (sep->len == 0) {
+        if (s->len > 0) sg_list_reserve(&r, s->len, (int64_t)sizeof(sg_str));
         for (int64_t i = 0; i < s->len; i++) list_push_str(&r, s->ptr + i, 1);
+        *out = r;
+        return;
+    }
+    if (sep->len == 1) {
+        uint8_t delim = sep->ptr[0];
+        // Pre-count tokens with SIMD memchr so the list buffer allocates exactly once.
+        int64_t count = 1;
+        const uint8_t *p = s->ptr;
+        const uint8_t *end = s->ptr + s->len;
+        while (p < end) {
+            const uint8_t *hit = (const uint8_t *)memchr(p, delim, (size_t)(end - p));
+            if (!hit) break;
+            count++;
+            p = hit + 1;
+        }
+        r.ptr = (uint8_t *)sg_alloc(count * (int64_t)sizeof(sg_str));
+        r.cap = count;
+        r.len = count;
+        sg_str *dst = (sg_str *)r.ptr;
+        p = s->ptr;
+        for (int64_t idx = 0; idx < count - 1; idx++) {
+            const uint8_t *hit = (const uint8_t *)memchr(p, delim, (size_t)(end - p));
+            str_from(dst + idx, p, (int64_t)(hit - p));
+            p = hit + 1;
+        }
+        str_from(dst + (count - 1), p, (int64_t)(end - p));
         *out = r;
         return;
     }
@@ -394,15 +572,37 @@ int8_t sg_str_parse_int(const sg_str *s, int64_t *out) {
     int64_t i = 0, n = s->len;
     int neg = 0;
     if (n == 0) return 0;
-    if (s->ptr[0] == '+' || s->ptr[0] == '-') {
-        neg = s->ptr[0] == '-';
+    const uint8_t *p = s->ptr;
+    if (p[0] == '+' || p[0] == '-') {
+        neg = p[0] == '-';
         i = 1;
     }
     if (i == n) return 0;
+    // Fast path: 1..18 pure ASCII digits always fit in signed 64-bit without overflow.
+    if (n - i <= 18) {
+        int64_t v = 0;
+        int64_t j = i;
+        int has_sep = 0;
+        for (; j < n; j++) {
+            uint8_t d = (uint8_t)(p[j] - '0');
+            if (__builtin_expect(d > 9, 0)) {
+                if (p[j] == '_') {
+                    has_sep = 1;
+                    break;
+                }
+                return 0;
+            }
+            v = v * 10 + (int64_t)d;
+        }
+        if (__builtin_expect(!has_sep, 1)) {
+            *out = neg ? -v : v;
+            return 1;
+        }
+    }
     int64_t v = 0;
     for (; i < n; i++) {
-        uint8_t c = s->ptr[i];
-        if (c == '_' && i > 0 && i + 1 < n && is_digit((uint8_t)s->ptr[i - 1]) && is_digit((uint8_t)s->ptr[i + 1])) continue;
+        uint8_t c = p[i];
+        if (c == '_' && i > 0 && i + 1 < n && is_digit(p[i - 1]) && is_digit(p[i + 1])) continue;
         if (c < '0' || c > '9') return 0;
         if (__builtin_mul_overflow(v, 10, &v)) return 0;
         if (neg ? __builtin_sub_overflow(v, (int64_t)(c - '0'), &v) : __builtin_add_overflow(v, (int64_t)(c - '0'), &v)) return 0;
@@ -527,14 +727,30 @@ void sg_str_push_byte(sg_str *s, int64_t b, const char *file, int32_t line, int3
 
 // ----- text formatting ---------------------------------------------------------------------
 
-// The decimal digits of `v`, written backwards ending at `end`; returns where they start. (Faster
-// than snprintf, which parses its format and consults the locale on every call.)
+// The decimal digits of `v`, written backwards ending at `end`; returns where they start.
+// Processes two digits per division using a 200-byte lookup table.
 static char *u64_digits(char *end, uint64_t v) {
+    static const char PAIRS[201] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
     char *p = end;
-    do {
-        *--p = (char)('0' + v % 10);
-        v /= 10;
-    } while (v);
+    while (v >= 100) {
+        uint64_t q = v / 100;
+        uint64_t r = (v - q * 100) * 2;
+        v = q;
+        *--p = PAIRS[r + 1];
+        *--p = PAIRS[r];
+    }
+    if (v >= 10) {
+        uint64_t r = v * 2;
+        *--p = PAIRS[r + 1];
+        *--p = PAIRS[r];
+    } else {
+        *--p = (char)('0' + v);
+    }
     return p;
 }
 
@@ -1664,13 +1880,170 @@ double sg_list_sum_float(const sg_list *l) {
 }
 
 void sg_list_join(sg_str *out, const sg_list *l, const sg_str *sep) {
-    sg_str r = {NULL, 0, 0};
+    if (l->len == 0) {
+        *out = (sg_str){NULL, 0, 0};
+        return;
+    }
     const sg_str *items = (const sg_str *)l->ptr;
+    int64_t total = (l->len - 1) * sep->len;
+    for (int64_t i = 0; i < l->len; i++) total += items[i].len;
+    sg_str r;
+    str_alloc_owned(&r, total);
+    uint8_t *dst = r.ptr;
     for (int64_t i = 0; i < l->len; i++) {
-        if (i) sg_str_append(&r, sep);
-        sg_str_append(&r, &items[i]);
+        if (i && sep->len) {
+            memcpy(dst, sep->ptr, (size_t)sep->len);
+            dst += sep->len;
+        }
+        if (items[i].len) {
+            memcpy(dst, items[i].ptr, (size_t)items[i].len);
+            dst += items[i].len;
+        }
     }
     *out = r;
+}
+
+// ----- networking (TCP sockets behind `uses net.listen` / `uses net.connect`) --------------
+
+static void net_set_err(sg_str *err, const char *ctx) {
+    char buf[256];
+    int n = snprintf(buf, sizeof buf, "%s: %s", ctx, strerror(errno));
+    str_from(err, (const uint8_t *)buf, n > 0 ? n : 0);
+}
+
+static char *net_cstr(const sg_str *s) {
+    char *c = (char *)sg_alloc(s->len + 1);
+    if (s->len) memcpy(c, s->ptr, (size_t)s->len);
+    c[s->len] = '\0';
+    return c;
+}
+
+int8_t sg_net_listen(int64_t *out_fd, sg_str *err, const sg_str *host, int64_t port) {
+    if (port < 0 || port > 65535) {
+        const char *m = "port must be in 0..=65535";
+        str_from(err, (const uint8_t *)m, (int64_t)strlen(m));
+        return 0;
+    }
+    char *h = net_cstr(host);
+    char pstr[16];
+    snprintf(pstr, sizeof pstr, "%lld", (long long)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    int gai = getaddrinfo(h[0] ? h : "127.0.0.1", pstr, &hints, &res);
+    free(h);
+    if (gai != 0 || !res) {
+        const char *m = gai_strerror(gai);
+        str_from(err, (const uint8_t *)m, (int64_t)strlen(m));
+        return 0;
+    }
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        net_set_err(err, "socket");
+        freeaddrinfo(res);
+        return 0;
+    }
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+    if (bind(fd, res->ai_addr, res->ai_addrlen) < 0) {
+        net_set_err(err, "bind");
+        close(fd);
+        freeaddrinfo(res);
+        return 0;
+    }
+    freeaddrinfo(res);
+    if (listen(fd, 128) < 0) {
+        net_set_err(err, "listen");
+        close(fd);
+        return 0;
+    }
+    *out_fd = (int64_t)fd;
+    return 1;
+}
+
+int8_t sg_net_accept(int64_t *out_fd, sg_str *err, int64_t listen_fd) {
+    int cfd = accept((int)listen_fd, NULL, NULL);
+    if (cfd < 0) {
+        net_set_err(err, "accept");
+        return 0;
+    }
+    *out_fd = (int64_t)cfd;
+    return 1;
+}
+
+int8_t sg_net_connect(int64_t *out_fd, sg_str *err, const sg_str *host, int64_t port) {
+    if (port < 1 || port > 65535) {
+        const char *m = "port must be in 1..=65535";
+        str_from(err, (const uint8_t *)m, (int64_t)strlen(m));
+        return 0;
+    }
+    char *h = net_cstr(host);
+    char pstr[16];
+    snprintf(pstr, sizeof pstr, "%lld", (long long)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int gai = getaddrinfo(h, pstr, &hints, &res);
+    free(h);
+    if (gai != 0 || !res) {
+        const char *m = gai_strerror(gai);
+        str_from(err, (const uint8_t *)m, (int64_t)strlen(m));
+        return 0;
+    }
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        net_set_err(err, "socket");
+        freeaddrinfo(res);
+        return 0;
+    }
+    if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
+        net_set_err(err, "connect");
+        close(fd);
+        freeaddrinfo(res);
+        return 0;
+    }
+    freeaddrinfo(res);
+    *out_fd = (int64_t)fd;
+    return 1;
+}
+
+int8_t sg_net_read(sg_str *out, sg_str *err, int64_t fd, int64_t max_bytes) {
+    if (max_bytes <= 0) max_bytes = 65536;
+    if (max_bytes > 16 * 1024 * 1024) max_bytes = 16 * 1024 * 1024;
+    uint8_t *buf = (uint8_t *)sg_alloc(max_bytes);
+    ssize_t n = recv((int)fd, buf, (size_t)max_bytes, 0);
+    if (n < 0) {
+        free(buf);
+        net_set_err(err, "recv");
+        return 0;
+    }
+    if (n == 0) {
+        free(buf);
+        *out = (sg_str){NULL, 0, 0};
+        return 1;
+    }
+    *out = (sg_str){buf, (int64_t)n, max_bytes};
+    return 1;
+}
+
+int8_t sg_net_write(sg_str *err, int64_t fd, const sg_str *data) {
+    int64_t sent = 0;
+    while (sent < data->len) {
+        ssize_t n = send((int)fd, data->ptr + sent, (size_t)(data->len - sent), 0);
+        if (n <= 0) {
+            net_set_err(err, "send");
+            return 0;
+        }
+        sent += (int64_t)n;
+    }
+    return 1;
+}
+
+void sg_net_close(int64_t fd) {
+    if (fd >= 0) close((int)fd);
 }
 
 // ----- entry -------------------------------------------------------------------------------

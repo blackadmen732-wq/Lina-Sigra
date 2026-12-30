@@ -2,7 +2,7 @@
   "name": "sigra",
   "displayName": "Sigra",
   "description": "Lina Sigra for Visual Studio Code: highlighting, and the compiler's diagnostics, hover, go to definition, outline, formatting and completion through `sigra lsp`.",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
   "license": "Apache-2.0",
   "publisher": "lina-sigra",

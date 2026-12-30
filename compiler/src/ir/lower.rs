@@ -422,7 +422,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let copy = !self.needs_drop(t);
             let (ix, mode) = match p.mode {
                 ParamMode::Borrow if copy => (self.local(&p.name.name, t, false), PassMode::Value),
-                ParamMode::Borrow | ParamMode::Mut => (self.local(&p.name.name, t, true), PassMode::Ref),
+                ParamMode::Borrow => (self.local(&p.name.name, t, true), PassMode::Ref),
+                ParamMode::Mut => (self.local(&p.name.name, t, true), PassMode::MutRef),
                 ParamMode::Own => (self.owned(&p.name.name, t), PassMode::Value),
             };
             self.setup_partial(lid, ix);

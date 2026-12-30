@@ -1,0 +1,531 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.json: RFC-8259 JSON parser, builder, compact/pretty serializer and typed accessors.
+//
+//     import std.json
+//
+//     let doc = json.parse("{\"name\":\"sigra\",\"fast\":true,\"score\":99}")?
+//     let name = doc.get_str("name").unwrap_or("")
+//     println(doc.pretty())
+
+pub enum Json {
+    Null,
+    Bool(Bool),
+    Int(Int),
+    Float(Float),
+    Str(String),
+    Array(List<Json>),
+    Object(Map<String, Json>),
+}
+
+pub fn null() -> Json {
+    Json.Null
+}
+
+pub fn bool(b: Bool) -> Json {
+    Json.Bool(b)
+}
+
+pub fn int(n: Int) -> Json {
+    Json.Int(n)
+}
+
+pub fn float(x: Float) -> Json {
+    Json.Float(x)
+}
+
+pub fn str(own s: String) -> Json {
+    Json.Str(s)
+}
+
+pub fn array(own items: List<Json>) -> Json {
+    Json.Array(items)
+}
+
+pub fn object(own entries: Map<String, Json>) -> Json {
+    Json.Object(entries)
+}
+
+// ----- escaping & serialization ------------------------------------------------------------
+
+pub fn escape_string(s: String) -> String {
+    var out = String.with_capacity(s.len() + 2)
+    out.push("\"")
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push("\\\"")
+        } else if b == '\\' {
+            out.push("\\\\")
+        } else if b == '\n' {
+            out.push("\\n")
+        } else if b == '\r' {
+            out.push("\\r")
+        } else if b == '\t' {
+            out.push("\\t")
+        } else if b < 32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            out.push_byte(hex.byte((b >> 4) & 15))
+            out.push_byte(hex.byte(b & 15))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+fn write_json(v: Json, mut out: String, pretty: Bool, indent: Int) {
+    match v {
+        Null => out.push("null")
+        Bool(b) => out.push(if b { "true" } else { "false" })
+        Int(n) => out.push(f"{n}")
+        Float(x) => out.push(f"{x}")
+        Str(s) => out.push(escape_string(s))
+        Array(xs) => {
+            if xs.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0..xs.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                if pretty {
+                    out.push("\n")
+                    out.push("  ".repeat(indent + 1))
+                }
+                write_json(xs[i], mut out, pretty, indent + 1)
+            }
+            if pretty {
+                out.push("\n")
+                out.push("  ".repeat(indent))
+            }
+            out.push("]")
+        }
+        Object(m) => {
+            if m.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{")
+            let ks = m.keys()
+            for i in 0..ks.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                if pretty {
+                    out.push("\n")
+                    out.push("  ".repeat(indent + 1))
+                }
+                out.push(escape_string(ks[i]))
+                out.push(if pretty { ": " } else { ":" })
+                write_json(m[ks[i]], mut out, pretty, indent + 1)
+            }
+            if pretty {
+                out.push("\n")
+                out.push("  ".repeat(indent))
+            }
+            out.push("}")
+        }
+    }
+}
+
+impl Json {
+    pub fn stringify(self) -> String {
+        var out = String.with_capacity(64)
+        write_json(self, mut out, false, 0)
+        out
+    }
+
+    pub fn pretty(self) -> String {
+        var out = String.with_capacity(128)
+        write_json(self, mut out, true, 0)
+        out
+    }
+
+    pub fn is_null(self) -> Bool {
+        match self {
+            Null => true
+            _ => false
+        }
+    }
+
+    pub fn as_bool(self) -> Option<Bool> {
+        match self {
+            Bool(b) => Some(b)
+            _ => None
+        }
+    }
+
+    pub fn as_int(self) -> Option<Int> {
+        match self {
+            Int(n) => Some(n)
+            _ => None
+        }
+    }
+
+    pub fn as_float(self) -> Option<Float> {
+        match self {
+            Float(x) => Some(x)
+            Int(n) => Some(n.to_float())
+            _ => None
+        }
+    }
+
+    pub fn as_str(self) -> Option<String> {
+        match self {
+            Str(s) => Some(s.clone())
+            _ => None
+        }
+    }
+
+    pub fn get(self, key: String) -> Option<Json> {
+        match self {
+            Object(m) => m.get(key)
+            _ => None
+        }
+    }
+
+    pub fn get_str(self, key: String) -> Option<String> {
+        self.get(key)?.as_str()
+    }
+
+    pub fn get_int(self, key: String) -> Option<Int> {
+        self.get(key)?.as_int()
+    }
+
+    pub fn get_float(self, key: String) -> Option<Float> {
+        self.get(key)?.as_float()
+    }
+
+    pub fn get_bool(self, key: String) -> Option<Bool> {
+        self.get(key)?.as_bool()
+    }
+
+    pub fn at(self, index: Int) -> Option<Json> {
+        match self {
+            Array(xs) => {
+                if index >= 0 && index < xs.len() {
+                    Some(xs[index].clone())
+                } else {
+                    None
+                }
+            }
+            _ => None
+        }
+    }
+
+    pub fn len(self) -> Int {
+        match self {
+            Array(xs) => xs.len()
+            Object(m) => m.len()
+            Str(s) => s.len()
+            _ => 0
+        }
+    }
+}
+
+// ----- recursive-descent parser ------------------------------------------------------------
+
+struct Parser {
+    src: String,
+    pos: Int,
+    depth: Int,
+}
+
+impl Parser {
+    fn skip_ws(mut self) {
+        while self.pos < self.src.len() {
+            let b = self.src.byte(self.pos)
+            if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+                self.pos += 1
+            } else {
+                return
+            }
+        }
+    }
+
+    fn peek(self) -> Option<Int> {
+        if self.pos < self.src.len() {
+            Some(self.src.byte(self.pos))
+        } else {
+            None
+        }
+    }
+
+    fn parse_value(mut self) -> Result<Json, String> {
+        self.skip_ws()
+        if self.depth > 128 {
+            return Err("JSON nesting depth exceeds 128")
+        }
+        let b = match self.peek() {
+            Some(c) => c
+            None => return Err(f"unexpected end of JSON at byte {self.pos}")
+        }
+        if b == '{' {
+            return self.parse_object()
+        }
+        if b == '[' {
+            return self.parse_array()
+        }
+        if b == '"' {
+            let s = self.parse_string()?
+            return Ok(Json.Str(s))
+        }
+        if b == 't' {
+            return self.parse_lit("true", Json.Bool(true))
+        }
+        if b == 'f' {
+            return self.parse_lit("false", Json.Bool(false))
+        }
+        if b == 'n' {
+            return self.parse_lit("null", Json.Null)
+        }
+        if b == '-' || (b >= '0' && b <= '9') {
+            return self.parse_number()
+        }
+        Err(f"unexpected character at byte {self.pos}")
+    }
+
+    fn parse_lit(mut self, word: String, own val: Json) -> Result<Json, String> {
+        let end = self.pos + word.len()
+        if end <= self.src.len() && self.src.slice(self.pos, end) == word {
+            self.pos = end
+            return Ok(val)
+        }
+        Err(f"expected `{word}` at byte {self.pos}")
+    }
+
+    fn parse_string(mut self) -> Result<String, String> {
+        self.pos += 1
+        var out = String.with_capacity(16)
+        while self.pos < self.src.len() {
+            let b = self.src.byte(self.pos)
+            self.pos += 1
+            if b == '"' {
+                return Ok(out)
+            }
+            if b == '\\' {
+                if self.pos >= self.src.len() {
+                    return Err("unterminated escape sequence in JSON string")
+                }
+                let esc = self.src.byte(self.pos)
+                self.pos += 1
+                if esc == '"' {
+                    out.push_byte('"')
+                } else if esc == '\\' {
+                    out.push_byte('\\')
+                } else if esc == '/' {
+                    out.push_byte('/')
+                } else if esc == 'n' {
+                    out.push_byte('\n')
+                } else if esc == 'r' {
+                    out.push_byte('\r')
+                } else if esc == 't' {
+                    out.push_byte('\t')
+                } else if esc == 'b' {
+                    out.push_byte(8)
+                } else if esc == 'f' {
+                    out.push_byte(12)
+                } else if esc == 'u' {
+                    if self.pos + 4 > self.src.len() {
+                        return Err("truncated \\uXXXX escape")
+                    }
+                    let cp = parse_hex4(self.src.slice(self.pos, self.pos + 4))?
+                    self.pos += 4
+                    push_utf8(mut out, cp)
+                } else {
+                    return Err(f"invalid escape in JSON string at byte {self.pos - 1}")
+                }
+            } else if b < 32 {
+                return Err(f"unescaped control byte in JSON string at byte {self.pos - 1}")
+            } else {
+                out.push_byte(b)
+            }
+        }
+        Err("unterminated JSON string")
+    }
+
+    fn parse_number(mut self) -> Result<Json, String> {
+        let start = self.pos
+        var is_float = false
+        if self.pos < self.src.len() && self.src.byte(self.pos) == '-' {
+            self.pos += 1
+        }
+        let digit_start = self.pos
+        while self.pos < self.src.len() {
+            let b = self.src.byte(self.pos)
+            if b >= '0' && b <= '9' {
+                self.pos += 1
+            } else {
+                break
+            }
+        }
+        if self.pos == digit_start {
+            return Err(f"invalid number at byte {start}")
+        }
+        if self.pos < self.src.len() && self.src.byte(self.pos) == '.' {
+            is_float = true
+            self.pos += 1
+            let frac_start = self.pos
+            while self.pos < self.src.len() {
+                let b = self.src.byte(self.pos)
+                if b >= '0' && b <= '9' {
+                    self.pos += 1
+                } else {
+                    break
+                }
+            }
+            if self.pos == frac_start {
+                return Err(f"invalid fraction at byte {start}")
+            }
+        }
+        if self.pos < self.src.len() && (self.src.byte(self.pos) == 'e' || self.src.byte(self.pos) == 'E') {
+            is_float = true
+            self.pos += 1
+            if self.pos < self.src.len() && (self.src.byte(self.pos) == '+' || self.src.byte(self.pos) == '-') {
+                self.pos += 1
+            }
+            let exp_start = self.pos
+            while self.pos < self.src.len() {
+                let b = self.src.byte(self.pos)
+                if b >= '0' && b <= '9' {
+                    self.pos += 1
+                } else {
+                    break
+                }
+            }
+            if self.pos == exp_start {
+                return Err(f"invalid exponent at byte {start}")
+            }
+        }
+        let slice = self.src.slice(start, self.pos)
+        if is_float {
+            match slice.parse_float() {
+                Some(x) => Ok(Json.Float(x))
+                None => Err(f"invalid float `{slice}`")
+            }
+        } else {
+            match slice.parse_int() {
+                Some(n) => Ok(Json.Int(n))
+                None => match slice.parse_float() {
+                    Some(x) => Ok(Json.Float(x))
+                    None => Err(f"invalid integer `{slice}`")
+                }
+            }
+        }
+    }
+
+    fn parse_array(mut self) -> Result<Json, String> {
+        self.pos += 1
+        self.depth += 1
+        var items: List<Json> = []
+        self.skip_ws()
+        if self.peek() == Some(']') {
+            self.pos += 1
+            self.depth -= 1
+            return Ok(Json.Array(items))
+        }
+        while true {
+            let v = self.parse_value()?
+            items.push(v)
+            self.skip_ws()
+            match self.peek() {
+                Some(c) if c == ',' => {
+                    self.pos += 1
+                }
+                Some(c) if c == ']' => {
+                    self.pos += 1
+                    self.depth -= 1
+                    return Ok(Json.Array(items))
+                }
+                _ => return Err(f"expected `,` or `]` at byte {self.pos}")
+            }
+        }
+        Ok(Json.Array(items))
+    }
+
+    fn parse_object(mut self) -> Result<Json, String> {
+        self.pos += 1
+        self.depth += 1
+        var m: Map<String, Json> = Map.new()
+        self.skip_ws()
+        if self.peek() == Some('}') {
+            self.pos += 1
+            self.depth -= 1
+            return Ok(Json.Object(m))
+        }
+        while true {
+            self.skip_ws()
+            if self.peek() != Some('"') {
+                return Err(f"expected string key at byte {self.pos}")
+            }
+            let key = self.parse_string()?
+            self.skip_ws()
+            if self.peek() != Some(':') {
+                return Err(f"expected `:` at byte {self.pos}")
+            }
+            self.pos += 1
+            let val = self.parse_value()?
+            m[key] = val
+            self.skip_ws()
+            match self.peek() {
+                Some(c) if c == ',' => {
+                    self.pos += 1
+                }
+                Some(c) if c == '}' => {
+                    self.pos += 1
+                    self.depth -= 1
+                    return Ok(Json.Object(m))
+                }
+                _ => return Err(f"expected `,` or `}}` at byte {self.pos}")
+            }
+        }
+        Ok(Json.Object(m))
+    }
+}
+
+fn parse_hex4(s: String) -> Result<Int, String> {
+    var acc = 0
+    for i in 0..4 {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return Err(f"invalid hex digit in \\u{s}")
+        }
+        acc = (acc << 4) | d
+    }
+    Ok(acc)
+}
+
+fn push_utf8(mut out: String, cp: Int) {
+    if cp < 0x80 {
+        out.push_byte(cp)
+    } else if cp < 0x800 {
+        out.push_byte(0xc0 | (cp >> 6))
+        out.push_byte(0x80 | (cp & 0x3f))
+    } else {
+        out.push_byte(0xe0 | (cp >> 12))
+        out.push_byte(0x80 | ((cp >> 6) & 0x3f))
+        out.push_byte(0x80 | (cp & 0x3f))
+    }
+}
+
+pub fn parse(text: String) -> Result<Json, String> {
+    var p = Parser { src: text.clone(), pos: 0, depth: 0 }
+    let val = p.parse_value()?
+    p.skip_ws()
+    if p.pos != p.src.len() {
+        return Err(f"trailing characters in JSON at byte {p.pos}")
+    }
+    Ok(val)
+}

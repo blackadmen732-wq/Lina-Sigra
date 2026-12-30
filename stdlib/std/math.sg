@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Jahf Mark Aldonza
+// SPDX-License-Identifier: Apache-2.0
+//
+// std.math: constants, interpolation, 2D/3D/4D vectors, statistics and deterministic PRNG.
+//
+//     import std.math
+//
+//     let p = math.vec3(1.0, 2.0, 3.0).normalize()
+//     let avg = math.mean([10.0, 20.0, 30.0])?
+//     var rng = math.rng(42)
+//     let roll = rng.range(1, 7)
+
+pub const PI: Float = 3.141592653589793
+pub const TAU: Float = 6.283185307179586
+pub const E: Float = 2.718281828459045
+pub const SQRT2: Float = 1.4142135623730951
+pub const DEG_TO_RAD: Float = 0.017453292519943295
+pub const RAD_TO_DEG: Float = 57.29577951308232
+
+// ----- scalar helpers ----------------------------------------------------------------------
+
+pub fn lerp(a: Float, b: Float, t: Float) -> Float {
+    a + (b - a) * t
+}
+
+pub fn inv_lerp(a: Float, b: Float, v: Float) -> Float {
+    if b == a {
+        return 0.0
+    }
+    (v - a) / (b - a)
+}
+
+pub fn clamp01(x: Float) -> Float {
+    x.clamp(0.0, 1.0)
+}
+
+pub fn smoothstep(edge0: Float, edge1: Float, x: Float) -> Float {
+    let t = clamp01(inv_lerp(edge0, edge1, x))
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn remap(v: Float, in_lo: Float, in_hi: Float, out_lo: Float, out_hi: Float) -> Float {
+    lerp(out_lo, out_hi, inv_lerp(in_lo, in_hi, v))
+}
+
+pub fn approx_eq(a: Float, b: Float, eps: Float) -> Bool
+    requires eps >= 0.0
+{
+    (a - b).abs() <= eps
+}
+
+pub fn gcd(a: Int, b: Int) -> Int {
+    var x = a.abs()
+    var y = b.abs()
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+pub fn lcm(a: Int, b: Int) -> Int {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    (a.abs() / gcd(a, b)) * b.abs()
+}
+
+// ----- vectors -----------------------------------------------------------------------------
+
+pub struct Vec2 {
+    pub x: Float,
+    pub y: Float,
+}
+
+pub fn vec2(x: Float, y: Float) -> Vec2 {
+    Vec2 { x, y }
+}
+
+impl Vec2 {
+    pub fn zero() -> Vec2 {
+        Vec2 { x: 0.0, y: 0.0 }
+    }
+
+    pub fn add(self, o: Vec2) -> Vec2 {
+        Vec2 { x: self.x + o.x, y: self.y + o.y }
+    }
+
+    pub fn sub(self, o: Vec2) -> Vec2 {
+        Vec2 { x: self.x - o.x, y: self.y - o.y }
+    }
+
+    pub fn scale(self, s: Float) -> Vec2 {
+        Vec2 { x: self.x * s, y: self.y * s }
+    }
+
+    pub fn dot(self, o: Vec2) -> Float {
+        self.x * o.x + self.y * o.y
+    }
+
+    pub fn length_sq(self) -> Float {
+        self.x * self.x + self.y * self.y
+    }
+
+    pub fn length(self) -> Float {
+        self.length_sq().sqrt()
+    }
+
+    pub fn dist(self, o: Vec2) -> Float {
+        self.sub(o).length()
+    }
+
+    pub fn normalize(self) -> Vec2 {
+        let l = self.length()
+        if l == 0.0 {
+            return Vec2 { x: 0.0, y: 0.0 }
+        }
+        self.scale(1.0 / l)
+    }
+
+    pub fn lerp(self, o: Vec2, t: Float) -> Vec2 {
+        Vec2 { x: lerp(self.x, o.x, t), y: lerp(self.y, o.y, t) }
+    }
+}
+
+pub struct Vec3 {
+    pub x: Float,
+    pub y: Float,
+    pub z: Float,
+}
+
+pub fn vec3(x: Float, y: Float, z: Float) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+impl Vec3 {
+    pub fn zero() -> Vec3 {
+        Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+
+    pub fn add(self, o: Vec3) -> Vec3 {
+        Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+    }
+
+    pub fn sub(self, o: Vec3) -> Vec3 {
+        Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    }
+
+    pub fn scale(self, s: Float) -> Vec3 {
+        Vec3 { x: self.x * s, y: self.y * s, z: self.z * s }
+    }
+
+    pub fn dot(self, o: Vec3) -> Float {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    pub fn cross(self, o: Vec3) -> Vec3 {
+        Vec3 {
+            x: self.y * o.z - self.z * o.y,
+            y: self.z * o.x - self.x * o.z,
+            z: self.x * o.y - self.y * o.x,
+        }
+    }
+
+    pub fn length_sq(self) -> Float {
+        self.x * self.x + self.y * self.y + self.z * self.z
+    }
+
+    pub fn length(self) -> Float {
+        self.length_sq().sqrt()
+    }
+
+    pub fn dist(self, o: Vec3) -> Float {
+        self.sub(o).length()
+    }
+
+    pub fn normalize(self) -> Vec3 {
+        let l = self.length()
+        if l == 0.0 {
+            return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+        }
+        self.scale(1.0 / l)
+    }
+
+    pub fn lerp(self, o: Vec3, t: Float) -> Vec3 {
+        Vec3 { x: lerp(self.x, o.x, t), y: lerp(self.y, o.y, t), z: lerp(self.z, o.z, t) }
+    }
+}
+
+pub struct Vec4 {
+    pub x: Float,
+    pub y: Float,
+    pub z: Float,
+    pub w: Float,
+}
+
+pub fn vec4(x: Float, y: Float, z: Float, w: Float) -> Vec4 {
+    Vec4 { x, y, z, w }
+}
+
+impl Vec4 {
+    pub fn dot(self, o: Vec4) -> Float {
+        self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
+    }
+
+    pub fn scale(self, s: Float) -> Vec4 {
+        Vec4 { x: self.x * s, y: self.y * s, z: self.z * s, w: self.w * s }
+    }
+
+    pub fn add(self, o: Vec4) -> Vec4 {
+        Vec4 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z, w: self.w + o.w }
+    }
+}
+
+// ----- statistics --------------------------------------------------------------------------
+
+pub fn mean(xs: List<Float>) -> Option<Float> {
+    if xs.is_empty() {
+        return None
+    }
+    Some(xs.sum() / xs.len().to_float())
+}
+
+pub fn median(xs: List<Float>) -> Option<Float> {
+    if xs.is_empty() {
+        return None
+    }
+    let s = xs.sorted()
+    let n = s.len()
+    if n % 2 == 1 {
+        Some(s[n / 2])
+    } else {
+        Some((s[n / 2 - 1] + s[n / 2]) * 0.5)
+    }
+}
+
+pub fn variance(xs: List<Float>) -> Option<Float> {
+    let m = mean(xs)?
+    var acc = 0.0
+    for i in 0..xs.len() {
+        let d = xs[i] - m
+        acc += d * d
+    }
+    Some(acc / xs.len().to_float())
+}
+
+pub fn stddev(xs: List<Float>) -> Option<Float> {
+    Some(variance(xs)?.sqrt())
+}
+
+// ----- deterministic PRNG (SplitMix64) -----------------------------------------------------
+
+pub struct Rng {
+    state: UInt64,
+}
+
+pub fn rng(seed: Int) -> Rng {
+    let s = if seed < 0 { 0 - seed } else { seed }
+    Rng { state: s.to_uint64().wrapping_add(0x9e3779b97f4a7c15) }
+}
+
+impl Rng {
+    pub fn next_u64(mut self) -> UInt64 {
+        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15)
+        var z = self.state
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z ^ (z >> 31)
+    }
+
+    // Uniform Float in [0.0, 1.0).
+    pub fn next_float(mut self) -> Float {
+        let bits = (self.next_u64() >> 11).to_int()
+        bits.to_float() / 9007199254740992.0
+    }
+
+    // Uniform Int in [lo, hi).
+    pub fn range(mut self, lo: Int, hi: Int) -> Int
+        requires lo < hi
+    {
+        let span = (hi - lo).to_uint64()
+        let v = (self.next_u64() % span).to_int()
+        lo + v
+    }
+}

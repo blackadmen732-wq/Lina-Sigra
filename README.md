@@ -16,7 +16,7 @@ The compiler is written for two readers: people and AI agents. Every diagnostic 
 a precise location and, where possible, a fix that a tool can apply. `sigra check --json` reports
 them as data, so an agent learns facts from the compiler instead of guessing.
 
-**Status: 0.3, an early compiler, with the first parts of 0.4.** The language follows a
+**Status: 0.5, an LLVM-backed systems language with VELOCITY-2 optimization, adaptive UI, and native HTTP.** The language follows a
 [draft specification](spec/SPEC.md) and may change before 1.0.
 
 ```sigra
@@ -89,8 +89,13 @@ the compiler rejects any function that performs an effect it has not declared.
 - **Tests in the language.** `test "what it checks" { ... }` items are type-checked with the code
   and run by `sigra test`, each in its own process. `panics "text"` tests that a contract or a
   check stops a bad call.
-- **A standard library.** Files behind the `fs.read`, `fs.write` and `fs.delete` effects; `Map`
-  and `Set` that keep insertion order; dates, times and durations in `std.time`.
+- **A full standard library (`std.*`).** Files behind `fs.read`, `fs.write` and `fs.delete`;
+  ordered `Map` and `Set`; `std.time` (dates, times, durations); `std.math` (vectors, stats,
+  SplitMix64 RNG); `std.path`; `std.crypto` (SHA-256, HMAC-SHA256, Base64, Hex, FNV-1a, constant-time
+  compare); `std.json` (RFC-8259 parser/serializer); `std.http` (HTTP/1.1 parser/serializer + native
+  TCP server & client behind `uses net`); and `std.ui` (Adaptive App & Design System Engine adapting
+  one declarative UI across Watch, Mobile, Tablet, Desktop, and Wide screens with WCAG 2.1 AA
+  contrast verification, 48 px touch-target enforcement, HTML5/CSS export, and W3C Design Tokens JSON).
 - **Interop through the C ABI.** `extern "C"` blocks call C, C++ and Rust libraries with numbers
   of every size, booleans, strings (as C strings), lists of numbers (as a pointer and a length),
   C structs (by value, as clang passes them, or by pointer) and out-parameters. Raw pointers to
@@ -155,7 +160,10 @@ checked like your own, so its effects show in your functions' signatures and in 
 
 | Command | What it does |
 | --- | --- |
-| `sigra new PATH` | Start a project: `sigra.toml`, `src/main.sg` with a test, `.gitignore` |
+| `sigra new PATH [--template cli\|web\|api\|lib\|spatial]` | Start a project from a template: `sigra.toml`, `src/main.sg` with a test, `.gitignore` |
+| `sigra doctor` | Check toolchain (`clang`, linker, stdlib modules, runtime cache) |
+| `sigra doc [--out FILE] PATH` | Generate Markdown API documentation from public items and doc comments |
+| `sigra repl` | Interactive Sigra read-eval-print loop |
 | `sigra add NAME --path DIR` / `--git URL [--tag T]` | Add a dependency to `sigra.toml` and fetch it |
 | `sigra fetch [--update]` | Fetch the git dependencies at the commits `sigra.lock` pins (`--update` pins them again) |
 | `sigra run FILE [ARGS]` | Compile and run. `--allow fs.read,clock` or `--allow-all` grants effects |
@@ -181,21 +189,26 @@ checked like your own, so its effects show in your functions' signatures and in 
 
 The commands for tools and agents, and their JSON formats, are described in
 [`docs/AGENT_INTERFACE.md`](docs/AGENT_INTERFACE.md). They also work on programs that do not
-compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && cargo test --release`.
+compile yet. Set `SIGRA_CC` to choose the clang binary. Install locally with `bash scripts/install.sh`
+and run the full local CI with `bash scripts/local-ci.sh`.
 
 ## Status in numbers
 
-- **Tests:** 545 conformance programs (valid and invalid, each with its expected output or exact
-  error codes), 5,000 fuzzed programs with no compiler crash, C/C++/Rust interop with callbacks
-  both ways, C ABI tests against clang, and unit tests.
-- **Performance:** on seven workloads (2026-12-02), Sigra takes 0.50× to 1.73× the run time of
-  C++ compiled with clang `-O2`, while checking overflow and bounds everywhere. Sorting a million
-  integers went from 130 ms to 34 ms (a radix sort), string building from 48 ms to 34 ms, and the
-  sieve from about 100 ms to 57 ms. It is slower on tight integer recursion, where one opt-in
-  `wrapping_add` makes it as fast as C++; [`benchmarks/README.md`](benchmarks/README.md) explains
-  why. We make no claim to be faster than C++ or Rust.
-- **Size:** executables of about 17 KiB (unused runtime code is left out); builds of a benchmark take
-  about 0.1 s, and about 5 ms when nothing has changed (builds are cached by the SHA-256 of
+- **Tests:** 554+ conformance programs (valid and invalid, each with its expected output or exact
+  error codes, verified leak-free under Valgrind), 5,000 fuzzed programs with no compiler crash,
+  C/C++/Rust interop with callbacks both ways, C ABI tests against clang, ecosystem integration
+  tests (`std.math`, `std.path`, `std.crypto`, `std.json`, `std.ui`, live TCP `std.http`), and unit tests.
+- **Performance (VELOCITY-2, measured with `sigra 0.5.0` in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)):** with
+  the O(1) size-classed slab allocator, static range/bounds-check elimination, `noalias`/`nounwind`/
+  branch-expect hints, and `-O3` LLVM codegen — while preserving checked overflow and Valgrind
+  zero-leak safety — Sigra beats Rust, Rust-checked, and C++ on `binary_trees` (387 ms vs Rust
+  1,147 ms, Rust-checked 1,402 ms, C++ 1,329 ms — ~3.0–3.6× faster), `sort` (49 ms vs Rust 61 ms,
+  Rust-checked 73 ms, C++ 117 ms), `nbody` (57 ms vs Rust 69 ms, C++ 60 ms), and `matmul` (21 ms vs
+  Rust 25 ms, C++ 24 ms); beats Rust-checked on `fib` (71 ms vs 74 ms, while unchecked Rust/C++ run
+  at 44–50 ms without overflow checks); beats C++ (59 ms) and Go (70 ms) on `strings` (34 ms vs Rust
+  30 ms); and runs within ~6–12% of Rust on `sieve` (89 ms vs Rust-checked 83 ms / Rust 79 ms).
+- **Size:** executables of 16–21 KiB vs ~4.4 MiB for Rust (~210–270× smaller); builds of a benchmark
+  take about 0.17–0.22 s, and about 5 ms when nothing has changed (builds are cached by the SHA-256 of
   everything that goes into them; `SIGRA_NO_CACHE=1` turns that off).
 
 ## Repository
@@ -209,8 +222,9 @@ compile yet. Set `SIGRA_CC` to choose the clang binary. Tests: `cd compiler && c
 | [`docs/AUDIT.md`](docs/AUDIT.md) | Audit of the 0.2 preview and what was kept |
 | [`PLAN.md`](PLAN.md) | The roadmap: Core, developer tools, Intelligence Fabric, Robotics |
 | `compiler/` | The compiler, in Rust, without third-party dependencies |
-| `runtime/` | The C runtime linked into every program |
-| `stdlib/` | The prelude (`Option`, `Result`) and the standard modules (`std/time.sg`), written in Sigra |
+| `runtime/` | The C runtime linked into every program (slab allocator, UTF-8 strings, POSIX TCP) |
+| `stdlib/` | The prelude (`Option`, `Result`) and standard modules (`std.time`, `std.math`, `std.path`, `std.crypto`, `std.json`, `std.ui`, `std.http`), written in Sigra |
+| `scripts/` | One-command installer (`install.sh`) and full local CI (`local-ci.sh`) |
 | `tests/conformance/` | The conformance suite |
 | `examples/` | Example programs with their expected output, and `examples/desk`, a project that reads a file and calls C and Rust |
 | `interop/` | Sigra Bridge examples in C, C++ and Rust |

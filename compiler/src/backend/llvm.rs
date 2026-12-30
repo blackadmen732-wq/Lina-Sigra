@@ -759,7 +759,7 @@ impl<'a> Emitter<'a> {
                 }
                 CParam::Text | CParam::Slice | CParam::Pointer | CParam::OptFn => unreachable!("a callback takes C data"),
             };
-            if f.params[i].1 == PassMode::Ref {
+            if f.params[i].1.is_ref() {
                 let slot = c.alloca(&lt);
                 c.line(format!("store {} {}, ptr {}", lt, v, slot));
                 args.push(format!("ptr {}", slot));
@@ -1084,10 +1084,82 @@ impl<'e, 'a> FnCx<'e, 'a> {
         self.line("unreachable".into());
     }
 
-    /// Branch to a panic when `cond` (an i1) is true.
+    fn slab_class(sz: u64) -> Option<u32> {
+        if sz <= 16 { Some(0) }
+        else if sz <= 24 { Some(1) }
+        else if sz <= 32 { Some(2) }
+        else if sz <= 48 { Some(3) }
+        else if sz <= 64 { Some(4) }
+        else if sz <= 96 { Some(5) }
+        else if sz <= 128 { Some(6) }
+        else if sz <= 256 { Some(7) }
+        else { None }
+    }
+
+    /// Inline O(1) slab allocation for small recursive boxes (<= 256 bytes); falls back to @sg_alloc.
+    fn slab_box_alloc(&mut self, sz: u64) -> String {
+        let Some(cls) = Self::slab_class(sz) else {
+            let b = self.tmp();
+            self.line(format!("{} = call ptr @sg_alloc(i64 {})", b, sz));
+            return b;
+        };
+        self.e.declare("@sg_slab_heads = external global [8 x ptr]".into());
+        self.e.declare("@sg_slab_live = external global [8 x i64]".into());
+        self.e.declare("declare ptr @sg_slab_refill(i32) cold".into());
+        let slot = self.alloca("ptr");
+        let (hp, head, has, likely) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.line(format!("{} = getelementptr inbounds [8 x ptr], ptr @sg_slab_heads, i64 0, i64 {}", hp, cls));
+        self.line(format!("{} = load ptr, ptr {}", head, hp));
+        self.line(format!("{} = icmp ne ptr {}, null", has, head));
+        self.line(format!("{} = call i1 @llvm.expect.i1(i1 {}, i1 true)", likely, has));
+        let (fast, slow, done) = (self.bb(), self.bb(), self.bb());
+        self.line(format!("br i1 {}, label %{}, label %{}", likely, fast, slow));
+        self.start(&fast);
+        let (next, lp, live, live1) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.line(format!("{} = load ptr, ptr {}", next, head));
+        self.line(format!("store ptr {}, ptr {}", next, hp));
+        self.line(format!("{} = getelementptr inbounds [8 x i64], ptr @sg_slab_live, i64 0, i64 {}", lp, cls));
+        self.line(format!("{} = load i64, ptr {}", live, lp));
+        self.line(format!("{} = add nsw i64 {}, 1", live1, live));
+        self.line(format!("store i64 {}, ptr {}", live1, lp));
+        self.line(format!("store ptr {}, ptr {}", head, slot));
+        self.line(format!("br label %{}", done));
+        self.start(&slow);
+        let refilled = self.tmp();
+        self.line(format!("{} = call ptr @sg_slab_refill(i32 {})", refilled, cls));
+        self.line(format!("store ptr {}, ptr {}", refilled, slot));
+        self.line(format!("br label %{}", done));
+        self.start(&done);
+        let res = self.tmp();
+        self.line(format!("{} = load ptr, ptr {}", res, slot));
+        res
+    }
+
+    /// Inline O(1) slab deallocation for small recursive boxes (<= 256 bytes); falls back to @sg_free.
+    fn slab_box_free(&mut self, p: &str, sz: u64) {
+        let Some(cls) = Self::slab_class(sz) else {
+            self.line(format!("call void @sg_free(ptr {})", p));
+            return;
+        };
+        self.e.declare("@sg_slab_heads = external global [8 x ptr]".into());
+        self.e.declare("@sg_slab_live = external global [8 x i64]".into());
+        let (hp, head, lp, live, live1) = (self.tmp(), self.tmp(), self.tmp(), self.tmp(), self.tmp());
+        self.line(format!("{} = getelementptr inbounds [8 x ptr], ptr @sg_slab_heads, i64 0, i64 {}", hp, cls));
+        self.line(format!("{} = load ptr, ptr {}", head, hp));
+        self.line(format!("store ptr {}, ptr {}", head, p));
+        self.line(format!("store ptr {}, ptr {}", p, hp));
+        self.line(format!("{} = getelementptr inbounds [8 x i64], ptr @sg_slab_live, i64 0, i64 {}", lp, cls));
+        self.line(format!("{} = load i64, ptr {}", live, lp));
+        self.line(format!("{} = sub nsw i64 {}, 1", live1, live));
+        self.line(format!("store i64 {}, ptr {}", live1, lp));
+    }
+
+    /// Branch to a panic when `cond` (an i1) is true, marked unlikely via llvm.expect.
     fn check(&mut self, cond: &str, msg: &str, loc: Loc) {
+        let exp = self.tmp();
+        self.line(format!("{} = call i1 @llvm.expect.i1(i1 {}, i1 false)", exp, cond));
         let (bad, ok) = (self.bb(), self.bb());
-        self.line(format!("br i1 {}, label %{}, label %{}", cond, bad, ok));
+        self.line(format!("br i1 {}, label %{}, label %{}", exp, bad, ok));
         self.start(&bad);
         self.panic_call(msg, loc);
         self.start(&ok);
@@ -1104,13 +1176,20 @@ impl<'e, 'a> FnCx<'e, 'a> {
         }
         for (k, (ix, mode)) in f.params.iter().enumerate() {
             let l = &f.locals[*ix as usize];
-            let ty = if *mode == PassMode::Ref { "ptr".to_string() } else { self.e.lty(l.ty) };
-            ps.push(format!("{} %p{}", ty, k));
-            self.entry.push(format!("  store {} %p{}, ptr %l{}", ty, k, ix));
+            let (param_sig, store_ty) = match *mode {
+                PassMode::MutRef => (format!("ptr noalias nonnull %p{}", k), "ptr".to_string()),
+                PassMode::Ref => (format!("ptr nonnull %p{}", k), "ptr".to_string()),
+                PassMode::Value => {
+                    let t = self.e.lty(l.ty);
+                    (format!("{} %p{}", t, k), t)
+                }
+            };
+            ps.push(param_sig);
+            self.entry.push(format!("  store {} %p{}, ptr %l{}", store_ty, k, ix));
         }
 
         let rt = self.e.lty(f.ret);
-        self.header = format!("define internal {} @{}({}) {{", rt, f.symbol, ps.join(", "));
+        self.header = format!("define internal {} @{}({}) nounwind {{", rt, f.symbol, ps.join(", "));
     }
 
     // ----- statements ----------------------------------------------------------------------
@@ -1151,28 +1230,29 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let Some((last, base)) = p.projs.split_last() else { return };
                 let base = Place { local: p.local, projs: base.to_vec() };
                 let bt = self.place_ty(&base);
-                let (boxed, slot) = match (last, self.e.ty(bt).kind.clone()) {
-                    (Proj::Field(i), TyKind::Struct(_)) if self.e.ty(bt).boxed[0][*i as usize] => {
+                let (boxed_ty, slot) = match (last, self.e.ty(bt).kind.clone()) {
+                    (Proj::Field(i), TyKind::Struct(fs)) if self.e.ty(bt).boxed[0][*i as usize] => {
                         let a = self.place_addr(&base);
                         let lt = self.e.lty(bt);
                         let f = self.tmp();
-                        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", f, lt, a, i));
-                        (true, f)
+                        self.line(format!("{} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", f, lt, a, i));
+                        (Some(fs[*i as usize].1), f)
                     }
-                    (Proj::VariantField(v, i), TyKind::Enum(_)) if self.e.ty(bt).boxed[*v as usize][*i as usize] => {
+                    (Proj::VariantField(v, i), TyKind::Enum(vs)) if self.e.ty(bt).boxed[*v as usize][*i as usize] => {
                         let a = self.place_addr(&base);
                         let lt = self.e.lty(bt);
                         let (pl, f) = (self.tmp(), self.tmp());
-                        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", pl, lt, a));
-                        self.line(format!("{} = getelementptr %T{}.v{}, ptr {}, i32 0, i32 {}", f, bt, v, pl, i));
-                        (true, f)
+                        self.line(format!("{} = getelementptr inbounds {}, ptr {}, i32 0, i32 1", pl, lt, a));
+                        self.line(format!("{} = getelementptr inbounds %T{}.v{}, ptr {}, i32 0, i32 {}", f, bt, v, pl, i));
+                        (Some(vs[*v as usize].1[*i as usize]), f)
                     }
-                    _ => (false, String::new()),
+                    _ => (None, String::new()),
                 };
-                if boxed {
+                if let Some(ft) = boxed_ty {
                     let b = self.tmp();
                     self.line(format!("{} = load ptr, ptr {}", b, slot));
-                    self.line(format!("call void @sg_free(ptr {})", b));
+                    let sz = self.e.size(ft).max(1);
+                    self.slab_box_free(&b, sz);
                 }
             }
             Stmt::SetFlag(l, b) => self.line(format!("store i1 {}, ptr %l{}", b, l)),
@@ -1312,15 +1392,16 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     let TyKind::List(el) = self.e.ty(t).kind.clone() else { break };
                     let idx = self.operand(op, T_INT);
                     let (dp, data) = (self.tmp(), self.tmp());
-                    self.line(format!("{} = getelementptr %List, ptr {}, i32 0, i32 0", dp, addr));
+                    self.line(format!("{} = getelementptr inbounds %List, ptr {}, i32 0, i32 0", dp, addr));
                     self.line(format!("{} = load ptr, ptr {}", data, dp));
                     if let Some(loc) = loc {
-                        let (lp, len, bad) = (self.tmp(), self.tmp(), self.tmp());
-                        self.line(format!("{} = getelementptr %List, ptr {}, i32 0, i32 1", lp, addr));
+                        let (lp, len, bad, exp) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                        self.line(format!("{} = getelementptr inbounds %List, ptr {}, i32 0, i32 1", lp, addr));
                         self.line(format!("{} = load i64, ptr {}", len, lp));
                         self.line(format!("{} = icmp uge i64 {}, {}", bad, idx, len));
+                        self.line(format!("{} = call i1 @llvm.expect.i1(i1 {}, i1 false)", exp, bad));
                         let (no, ok) = (self.bb(), self.bb());
-                        self.line(format!("br i1 {}, label %{}, label %{}", bad, no, ok));
+                        self.line(format!("br i1 {}, label %{}, label %{}", exp, no, ok));
                         self.start(&no);
                         let la = self.loc_args(*loc);
                         self.line(format!("call void @sg_panic_index(i64 {}, i64 {}, {})", idx, len, la));
@@ -1329,7 +1410,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                     }
                     let a = self.tmp();
                     let elt = self.e.lty(el);
-                    self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", a, elt, data, idx));
+                    self.line(format!("{} = getelementptr inbounds {}, ptr {}, i64 {}", a, elt, data, idx));
                     addr = a;
                     t = el;
                 }
@@ -1442,9 +1523,8 @@ impl<'e, 'a> FnCx<'e, 'a> {
     fn store_field(&mut self, fp: &str, v: &str, ft: TyId, boxed: bool) {
         let flt = self.e.lty(ft);
         if boxed {
-            let b = self.tmp();
             let sz = self.e.size(ft).max(1);
-            self.line(format!("{} = call ptr @sg_alloc(i64 {})", b, sz));
+            let b = self.slab_box_alloc(sz);
             self.line(format!("store {} {}, ptr {}", flt, v, b));
             self.line(format!("store ptr {}, ptr {}", b, fp));
         } else {
@@ -1531,6 +1611,19 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let x = self.operand(a, *t);
                 let y = self.operand(b, *t);
                 self.binop(*op, *t, &x, &y, *loc)
+            }
+            Rvalue::UncheckedBin(op, t, a, b) => {
+                let x = self.operand(a, *t);
+                let y = self.operand(b, *t);
+                let r = self.tmp();
+                let inst = match op {
+                    BinOp::Add => "add nsw i64",
+                    BinOp::Sub => "sub nsw i64",
+                    BinOp::Mul => "mul nsw i64",
+                    _ => unreachable!("UncheckedBin only emitted for Add/Sub/Mul"),
+                };
+                self.line(format!("{} = {} {}, {}", r, inst, x, y));
+                r
             }
             Rvalue::Un(op, t, a, loc) => {
                 let x = self.operand(a, *t);
@@ -1627,7 +1720,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let mut parts = Vec::new();
                 for (a, (ix, mode)) in args.iter().zip(callee.params.iter()) {
                     let pt = callee.locals[*ix as usize].ty;
-                    if *mode == PassMode::Ref {
+                    if mode.is_ref() {
                         let ptr = self.arg_ptr(a, pt);
                         parts.push(format!("ptr {}", ptr));
                     } else {
@@ -2988,6 +3081,60 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 self.line(format!("{} = trunc i8 {} to i1", r, x));
                 r
             }
+            // ----- networking
+            B::NetListen | B::NetConnect => {
+                let h = self.arg_ptr(&args[0], T_STR);
+                let port = self.arg_val(&args[1], T_INT);
+                let name = if b == B::NetListen { "sg_net_listen" } else { "sg_net_connect" };
+                let (out, err) = (self.alloca("i64"), self.alloca("%Str"));
+                let (x, ok, v, e) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.e.declare(format!("declare i8 @{}(ptr, ptr, ptr, i64)", name));
+                self.line(format!("{} = call i8 @{}(ptr {}, ptr {}, ptr {}, i64 {})", x, name, out, err, h, port));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load i64, ptr {}", v, out));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                self.result(dest, &ok, &v, T_INT, &e)
+            }
+            B::NetAccept => {
+                let fd = self.arg_val(&args[0], T_INT);
+                let (out, err) = (self.alloca("i64"), self.alloca("%Str"));
+                let (x, ok, v, e) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.e.declare("declare i8 @sg_net_accept(ptr, ptr, i64)".into());
+                self.line(format!("{} = call i8 @sg_net_accept(ptr {}, ptr {}, i64 {})", x, out, err, fd));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load i64, ptr {}", v, out));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                self.result(dest, &ok, &v, T_INT, &e)
+            }
+            B::NetRead => {
+                let fd = self.arg_val(&args[0], T_INT);
+                let maxb = self.arg_val(&args[1], T_INT);
+                let (out, err) = (self.alloca("%Str"), self.alloca("%Str"));
+                let (x, ok, v, e) = (self.tmp(), self.tmp(), self.tmp(), self.tmp());
+                self.e.declare("declare i8 @sg_net_read(ptr, ptr, i64, i64)".into());
+                self.line(format!("{} = call i8 @sg_net_read(ptr {}, ptr {}, i64 {}, i64 {})", x, out, err, fd, maxb));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load %Str, ptr {}", v, out));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                self.result(dest, &ok, &v, T_STR, &e)
+            }
+            B::NetWrite => {
+                let fd = self.arg_val(&args[0], T_INT);
+                let data = self.arg_ptr(&args[1], T_STR);
+                let err = self.alloca("%Str");
+                let (x, ok, e) = (self.tmp(), self.tmp(), self.tmp());
+                self.e.declare("declare i8 @sg_net_write(ptr, i64, ptr)".into());
+                self.line(format!("{} = call i8 @sg_net_write(ptr {}, i64 {}, ptr {})", x, err, fd, data));
+                self.line(format!("{} = trunc i8 {} to i1", ok, x));
+                self.line(format!("{} = load %Str, ptr {}", e, err));
+                self.result(dest, &ok, "0", T_UNIT, &e)
+            }
+            B::NetClose => {
+                let fd = self.arg_val(&args[0], T_INT);
+                self.e.declare("declare void @sg_net_close(i64)".into());
+                self.line(format!("call void @sg_net_close(i64 {})", fd));
+                "0".into()
+            }
             B::Exit => {
                 let c = self.arg_val(&args[0], T_INT);
                 self.line(format!("call void @sg_exit(i64 {})", c));
@@ -3024,7 +3171,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
             return;
         }
         let fp = self.tmp();
-        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", fp, container, base, i));
+        self.line(format!("{} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", fp, container, base, i));
         if boxed {
             let b = self.tmp();
             self.line(format!("{} = load ptr, ptr {}", b, fp));
@@ -3032,7 +3179,8 @@ impl<'e, 'a> FnCx<'e, 'a> {
                 let d = self.e.need(Glue::Drop, ft);
                 self.line(format!("call void {}(ptr {})", d, b));
             }
-            self.line(format!("call void @sg_free(ptr {})", b));
+            let sz = self.e.size(ft).max(1);
+            self.slab_box_free(&b, sz);
         } else {
             let d = self.e.need(Glue::Drop, ft);
             self.line(format!("call void {}(ptr {})", d, fp));
@@ -3041,14 +3189,14 @@ impl<'e, 'a> FnCx<'e, 'a> {
 
     fn clone_field(&mut self, container: &str, dst: &str, src: &str, i: usize, ft: TyId, boxed: bool) {
         let (dp, sp) = (self.tmp(), self.tmp());
-        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", dp, container, dst, i));
-        self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", sp, container, src, i));
+        self.line(format!("{} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", dp, container, dst, i));
+        self.line(format!("{} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", sp, container, src, i));
         let flt = self.e.lty(ft);
         if boxed {
-            let (sb, nb) = (self.tmp(), self.tmp());
+            let sb = self.tmp();
             self.line(format!("{} = load ptr, ptr {}", sb, sp));
             let sz = self.e.size(ft).max(1);
-            self.line(format!("{} = call ptr @sg_alloc(i64 {})", nb, sz));
+            let nb = self.slab_box_alloc(sz);
             if self.e.ty(ft).needs_drop {
                 let c = self.e.need(Glue::Clone, ft);
                 self.line(format!("call void {}(ptr {}, ptr {})", c, nb, sb));
@@ -3423,7 +3571,7 @@ impl<'e, 'a> FnCx<'e, 'a> {
 fn rvalue_ty(rv: &Rvalue) -> TyId {
     match rv {
         Rvalue::Struct(t, _) | Rvalue::Variant(t, _, _) | Rvalue::List(t, _) => *t,
-        Rvalue::Bin(op, t, ..) => match op {
+        Rvalue::Bin(op, t, ..) | Rvalue::UncheckedBin(op, t, ..) => match op {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => T_BOOL,
             _ => *t,
         },
@@ -3434,65 +3582,66 @@ fn rvalue_ty(rv: &Rvalue) -> TyId {
 }
 
 const RUNTIME_DECLS: &str = "
-declare void @sg_panic(ptr, i64, ptr, i32, i32) noreturn
-declare void @sg_panic_str(ptr, ptr, i32, i32) noreturn
-declare void @sg_panic_index(i64, i64, ptr, i32, i32) noreturn
-declare ptr @sg_alloc(i64)
-declare void @sg_free(ptr)
-declare void @sg_exit(i64) noreturn
-declare i64 @sg_int_pow(i64, i64, ptr, i32, i32)
-declare i64 @sg_float_to_int(double, ptr, i32, i32)
-declare void @sg_str_drop(ptr)
-declare void @sg_str_clone(ptr, ptr)
-declare void @sg_str_concat(ptr, ptr, ptr)
-declare void @sg_str_append(ptr, ptr)
-declare void @sg_str_append_raw(ptr, ptr, i64)
-declare i8 @sg_str_eq(ptr, ptr)
-declare i32 @sg_str_cmp(ptr, ptr)
-declare i64 @sg_str_byte(ptr, i64, ptr, i32, i32)
-declare void @sg_str_slice(ptr, ptr, i64, i64, ptr, i32, i32)
-declare i8 @sg_str_contains(ptr, ptr)
-declare i8 @sg_str_starts_with(ptr, ptr)
-declare i8 @sg_str_ends_with(ptr, ptr)
-declare i64 @sg_str_find(ptr, ptr)
-declare void @sg_str_split(ptr, ptr, ptr)
-declare void @sg_str_lines(ptr, ptr)
-declare void @sg_str_split_whitespace(ptr, ptr)
-declare void @sg_str_trim(ptr, ptr)
-declare void @sg_str_to_upper(ptr, ptr)
-declare void @sg_str_to_lower(ptr, ptr)
-declare i8 @sg_str_parse_int(ptr, ptr)
-declare i8 @sg_str_parse_float(ptr, ptr)
-declare void @sg_str_repeat(ptr, ptr, i64, ptr, i32, i32)
-declare void @sg_str_replace(ptr, ptr, ptr, ptr)
-declare void @sg_str_from_byte(ptr, i64, ptr, i32, i32)
-declare void @sg_show_int(ptr, i64)
-declare void @sg_show_float(ptr, double, i32)
-declare void @sg_show_bool(ptr, i8)
-declare void @sg_show_str(ptr, ptr, i32)
-declare void @sg_show_list(ptr, ptr, i64, ptr)
-declare void @sg_print(ptr, i32, i32)
-declare i8 @sg_read_line(ptr)
-declare void @sg_args(ptr)
-declare i64 @sg_clock_ns()
-declare i64 @sg_test_index()
-declare void @sg_list_init(ptr, i64, i64)
-declare void @sg_list_with_capacity(ptr, i64, i64, ptr, i32, i32)
-declare void @sg_list_filled(ptr, i64, ptr, i64, ptr, ptr, i32, i32)
-declare void @sg_list_reserve(ptr, i64, i64)
-declare ptr @sg_list_insert_slot(ptr, i64, i64, ptr, i32, i32)
-declare void @sg_list_remove_slot(ptr, i64, ptr, i64, ptr, i32, i32)
-declare void @sg_list_clear(ptr, i64, ptr)
-declare void @sg_list_free(ptr)
-declare void @sg_list_clone(ptr, ptr, i64, ptr)
-declare i8 @sg_list_eq(ptr, ptr, i64, ptr)
-declare i64 @sg_list_index_of(ptr, ptr, i64, ptr)
-declare void @sg_list_reverse(ptr, i64)
-declare void @sg_list_sort(ptr, i64, ptr)
-declare void @sg_list_swap(ptr, i64, i64, i64, ptr, i32, i32)
-declare void @sg_list_join(ptr, ptr, ptr)
-declare i64 @sg_list_sum_int(ptr, ptr, i32, i32)
-declare double @sg_list_sum_float(ptr)
+declare void @sg_panic(ptr, i64, ptr, i32, i32) cold noreturn nounwind
+declare void @sg_panic_str(ptr, ptr, i32, i32) cold noreturn nounwind
+declare void @sg_panic_index(i64, i64, ptr, i32, i32) cold noreturn nounwind
+declare ptr @sg_alloc(i64) nounwind
+declare void @sg_free(ptr) nounwind
+declare void @sg_exit(i64) cold noreturn nounwind
+declare i64 @sg_int_pow(i64, i64, ptr, i32, i32) nounwind
+declare i64 @sg_float_to_int(double, ptr, i32, i32) nounwind
+declare void @sg_str_drop(ptr) nounwind
+declare void @sg_str_clone(ptr, ptr) nounwind
+declare void @sg_str_concat(ptr, ptr, ptr) nounwind
+declare void @sg_str_append(ptr, ptr) nounwind
+declare void @sg_str_append_raw(ptr, ptr, i64) nounwind
+declare i8 @sg_str_eq(ptr, ptr) nounwind
+declare i32 @sg_str_cmp(ptr, ptr) nounwind
+declare i64 @sg_str_byte(ptr, i64, ptr, i32, i32) nounwind
+declare void @sg_str_slice(ptr, ptr, i64, i64, ptr, i32, i32) nounwind
+declare i8 @sg_str_contains(ptr, ptr) nounwind
+declare i8 @sg_str_starts_with(ptr, ptr) nounwind
+declare i8 @sg_str_ends_with(ptr, ptr) nounwind
+declare i64 @sg_str_find(ptr, ptr) nounwind
+declare void @sg_str_split(ptr, ptr, ptr) nounwind
+declare void @sg_str_lines(ptr, ptr) nounwind
+declare void @sg_str_split_whitespace(ptr, ptr) nounwind
+declare void @sg_str_trim(ptr, ptr) nounwind
+declare void @sg_str_to_upper(ptr, ptr) nounwind
+declare void @sg_str_to_lower(ptr, ptr) nounwind
+declare i8 @sg_str_parse_int(ptr, ptr) nounwind
+declare i8 @sg_str_parse_float(ptr, ptr) nounwind
+declare void @sg_str_repeat(ptr, ptr, i64, ptr, i32, i32) nounwind
+declare void @sg_str_replace(ptr, ptr, ptr, ptr) nounwind
+declare void @sg_str_from_byte(ptr, i64, ptr, i32, i32) nounwind
+declare void @sg_show_int(ptr, i64) nounwind
+declare void @sg_show_float(ptr, double, i32) nounwind
+declare void @sg_show_bool(ptr, i8) nounwind
+declare void @sg_show_str(ptr, ptr, i32) nounwind
+declare void @sg_show_list(ptr, ptr, i64, ptr) nounwind
+declare void @sg_print(ptr, i32, i32) nounwind
+declare i8 @sg_read_line(ptr) nounwind
+declare void @sg_args(ptr) nounwind
+declare i64 @sg_clock_ns() nounwind
+declare i64 @sg_test_index() nounwind
+declare void @sg_list_init(ptr, i64, i64) nounwind
+declare void @sg_list_with_capacity(ptr, i64, i64, ptr, i32, i32) nounwind
+declare void @sg_list_filled(ptr, i64, ptr, i64, ptr, ptr, i32, i32) nounwind
+declare void @sg_list_reserve(ptr, i64, i64) nounwind
+declare ptr @sg_list_insert_slot(ptr, i64, i64, ptr, i32, i32) nounwind
+declare void @sg_list_remove_slot(ptr, i64, ptr, i64, ptr, i32, i32) nounwind
+declare void @sg_list_clear(ptr, i64, ptr) nounwind
+declare void @sg_list_free(ptr) nounwind
+declare void @sg_list_clone(ptr, ptr, i64, ptr) nounwind
+declare i8 @sg_list_eq(ptr, ptr, i64, ptr) nounwind
+declare i64 @sg_list_index_of(ptr, ptr, i64, ptr) nounwind
+declare void @sg_list_reverse(ptr, i64) nounwind
+declare void @sg_list_sort(ptr, i64, ptr) nounwind
+declare void @sg_list_swap(ptr, i64, i64, i64, ptr, i32, i32) nounwind
+declare void @sg_list_join(ptr, ptr, ptr) nounwind
+declare i64 @sg_list_sum_int(ptr, ptr, i32, i32) nounwind
+declare double @sg_list_sum_float(ptr) nounwind
+declare i1 @llvm.expect.i1(i1, i1)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)

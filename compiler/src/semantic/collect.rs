@@ -20,7 +20,15 @@ use crate::semantic::types::*;
 pub const PRELUDE_SOURCE: &str = include_str!("../../../stdlib/prelude.sg");
 
 /// The modules of the standard library, imported as `import std.NAME`.
-pub const STD_MODULES: &[(&str, &str)] = &[("time", include_str!("../../../stdlib/std/time.sg"))];
+pub const STD_MODULES: &[(&str, &str)] = &[
+    ("time", include_str!("../../../stdlib/std/time.sg")),
+    ("math", include_str!("../../../stdlib/std/math.sg")),
+    ("path", include_str!("../../../stdlib/std/path.sg")),
+    ("crypto", include_str!("../../../stdlib/std/crypto.sg")),
+    ("json", include_str!("../../../stdlib/std/json.sg")),
+    ("ui", include_str!("../../../stdlib/std/ui.sg")),
+    ("http", include_str!("../../../stdlib/std/http.sg")),
+];
 
 const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "String", "List", "Map", "Set", "Ptr", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64"];
 

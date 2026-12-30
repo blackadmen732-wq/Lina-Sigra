@@ -77,7 +77,7 @@ fn cache_dir() -> PathBuf {
 /// Path of the compiled runtime object, building it if needed.
 pub fn runtime_object() -> Result<PathBuf, String> {
     let cc = cc();
-    let key = fnv1a(format!("{}\0{}\0-O2 -ffunction-sections -fdata-sections", RUNTIME_SOURCE, cc).as_bytes());
+    let key = fnv1a(format!("{}\0{}\0-O3 -ffunction-sections -fdata-sections", RUNTIME_SOURCE, cc).as_bytes());
     let dir = cache_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create cache directory {}: {}", dir.display(), e))?;
     let obj = dir.join(format!("sigra_rt_{:016x}.o", key));
@@ -90,7 +90,7 @@ pub fn runtime_object() -> Result<PathBuf, String> {
     let tmp = dir.join(format!("sigra_rt_{:016x}.{}.o", key, unique_suffix()));
     let out = Command::new(&cc)
         // one section per function, so that the linker leaves out what a program does not use
-        .args(["-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffp-contract=off", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-c"])
+        .args(["-O3", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-ffp-contract=off", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-c"])
         .arg(&src)
         .arg("-o")
         .arg(&tmp)
@@ -115,7 +115,7 @@ fn build_key(ll: &str, rt: &Path, opt: OptLevel, extra: &[String]) -> Option<Str
         return None;
     }
     let mut h = crate::hash::Sha256::default();
-    h.field(b"sigra build 1");
+    h.field(b"sigra build 2");
     h.field(env!("CARGO_PKG_VERSION").as_bytes());
     h.field(ll.as_bytes());
     h.field(rt.file_name().and_then(|n| n.to_str()).unwrap_or("").as_bytes());
@@ -188,7 +188,7 @@ pub fn link(ll: &str, exe: &Path, opt: OptLevel, extra: &[String]) -> Result<(),
     std::fs::write(&ll_path, ll).map_err(|e| format!("cannot write {}: {}", ll_path.display(), e))?;
     let level = match opt {
         OptLevel::Debug => "-O0",
-        OptLevel::Release => "-O2",
+        OptLevel::Release => "-O3",
     };
     // drop the runtime functions the program never calls
     let gc = if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };

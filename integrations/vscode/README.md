@@ -36,7 +36,7 @@ cd integrations/vscode && npm install && npx @vscode/vsce package
 ```
 
 ```bash
-code --install-extension sigra-0.3.0.vsix
+code --install-extension sigra-0.5.0.vsix
 ```
 
 The extension is not on the Visual Studio Marketplace. Publishing it needs a publisher account,

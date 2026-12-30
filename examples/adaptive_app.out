@@ -1,0 +1,6 @@
+watch: cols=1 nav=compact-drawer touch=48px wcag=true
+mobile: cols=1 nav=bottom-bar touch=48px wcag=true
+tablet: cols=2 nav=rail touch=48px wcag=true
+desktop: cols=3 nav=top-bar touch=40px wcag=true
+wide: cols=4 nav=sidebar touch=40px wcag=true
+rendered html=3776 bytes, theme=studio

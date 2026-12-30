@@ -31,6 +31,13 @@ pub enum Builtin {
     FileExists,
     ListDir,
     CreateDir,
+    // networking (TCP sockets behind `uses net` / `net.listen` / `net.connect`)
+    NetListen,
+    NetAccept,
+    NetConnect,
+    NetRead,
+    NetWrite,
+    NetClose,
     // Int
     IntAbs,
     IntPow,
@@ -281,6 +288,17 @@ pub fn register(prog: &mut Program) {
     def(prog, "file_exists", None, vec![], 0, None, vec![path.clone()], Ty::Bool, &["fs.read"], B::FileExists);
     let r = res(prog, Ty::list(Ty::Str));
     def(prog, "list_dir", None, vec![], 0, None, vec![path], r, &["fs.read"], B::ListDir);
+
+    // networking: TCP sockets behind explicit `net`, `net.listen`, and `net.connect` effects
+    let r_int = res(prog, Ty::Int);
+    let r_str = res(prog, Ty::Str);
+    let r_unit = res(prog, Ty::Unit);
+    def(prog, "net_listen", None, vec![], 0, None, vec![("host", Borrow, Ty::Str), ("port", Borrow, Ty::Int)], r_int.clone(), &["net.listen"], B::NetListen);
+    def(prog, "net_accept", None, vec![], 0, None, vec![("fd", Borrow, Ty::Int)], r_int.clone(), &["net.listen"], B::NetAccept);
+    def(prog, "net_connect", None, vec![], 0, None, vec![("host", Borrow, Ty::Str), ("port", Borrow, Ty::Int)], r_int, &["net.connect"], B::NetConnect);
+    def(prog, "net_read", None, vec![], 0, None, vec![("fd", Borrow, Ty::Int), ("max_bytes", Borrow, Ty::Int)], r_str, &["net"], B::NetRead);
+    def(prog, "net_write", None, vec![], 0, None, vec![("fd", Borrow, Ty::Int), ("data", Borrow, Ty::Str)], r_unit, &["net"], B::NetWrite);
+    def(prog, "net_close", None, vec![], 0, None, vec![("fd", Borrow, Ty::Int)], Ty::Unit, &[], B::NetClose);
 
     // Int
     let int = Some(Owner::Builtin(BuiltinTy::Int));
